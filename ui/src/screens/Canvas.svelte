@@ -626,6 +626,12 @@
     const a = app.project?.areas.find((a) => a.id === id);
     return a?.sample || a?.name || app.pkg?.areas.find((a) => a.id === id)?.name || id;
   }
+  function areaOptionLabel(id: string) {
+    if (isViewer) return areaLabel(id);
+    const name = app.pkg?.areas.find(a => a.id === id)?.name ?? app.project?.areas.find(a => a.id === id)?.name ?? id;
+    // Start with the name so native select type-ahead also finds unoutlined areas.
+    return `${name}${app.grains[id] === undefined ? ' ○' : ''}`;
+  }
   /** "duplicate of HH4 #12" for a grain owned by another area. */
   function ownerNote(g: Grain): string {
     const o = owners.get(g.id);
@@ -1980,6 +1986,18 @@
 {/if}
 <svelte:window onkeydown={key} onkeyup={splitModifier} oncontextmenu={contextSpot} onpointerdown={closeSpotMenu} />
 
+{#snippet areaSelect()}
+  <span class="area-select">
+    <!-- Only the selected label sizes the native control, including in WebKit. -->
+    <span class="area-measure" aria-hidden="true">{areaOptionLabel(app.areaId ?? '')}</span>
+    <select value={app.areaId} onchange={(e) => changeArea(e.currentTarget.value)} aria-label="Area" title={areaOptionLabel(app.areaId ?? '')}>
+      {#each (app.project?.areas.map(a => a.id) ?? Object.keys(app.stitched)) as id (id)}
+        <option value={id} title={!isViewer && app.grains[id] === undefined ? 'no grains yet' : undefined}>{areaOptionLabel(id)}</option>
+      {/each}
+    </select>
+  </span>
+{/snippet}
+
 {#if spotMenu}
   <div class="panel opaque-popover spot-menu" role="menu" data-ui data-testid="spot-action-menu" style:left="{spotMenu.x}px" style:top="{spotMenu.y}px">
     {#if isViewer}
@@ -2199,9 +2217,7 @@
       <div class="glass toolbar viewer-controls" data-ui data-testid="viewer-controls">
         <button onclick={() => viewer?.fitAll()}>Fit</button>
         {#if Object.keys(app.stitched).length > 1}
-          <select value={app.areaId} onchange={(e) => changeArea(e.currentTarget.value)} aria-label="Area">
-            {#each (app.project?.areas.map(a => a.id) ?? Object.keys(app.stitched)) as id (id)}<option value={id}>{areaLabel(id)}</option>{/each}
-          </select>
+          {@render areaSelect()}
         {/if}
         <select bind:value={app.colourBy} aria-label="Colour by">
           {#each metrics as metric (metric)}<option value={metric}>{metric === 'date' ? 'Date' : metric}</option>{/each}
@@ -2236,18 +2252,20 @@
         {#if editImage}{@render extraTools()}{:else}<MoreMenu label="More tools" title={canPluck ? 'More: Outline, Brush, Pluck' : 'More: Outline, Brush'}>{@render extraTools()}</MoreMenu>{/if}
       {/if}
     </div>
-    <div class="glass canvas-entry" data-ui data-mount-inset-top>
+    <div class="glass canvas-entry" data-ui data-mount-inset-top data-testid="canvas-entry">
       <label class="area-picker">Area
-      <select value={app.areaId} onchange={(e) => changeArea(e.currentTarget.value)} aria-label="Area">
-        {#each (app.project?.areas.map(a => a.id) ?? Object.keys(app.stitched)) as id (id)}<option value={id} title={app.grains[id] === undefined ? 'no grains yet' : undefined}>{app.grains[id] === undefined ? '○ ' : ''}{app.pkg?.areas.find((a) => a.id === id)?.name ?? app.project?.areas.find((a) => a.id === id)?.name ?? id}</option>{/each}
-      </select>
+        {@render areaSelect()}
       </label>
       {#if !ro}
-        <span class="sep"></span><span class="faint small">Next spot</span>
-        <span class="mono" class:clash={nextNameClash} data-testid="next-name">{nextName}</span>
-        {#if nextNameClash}<span class="clash" data-testid="next-name-clash">already used</span>{/if}
-        <div class="diam">⌀ <SizeBox value={sizeValue} target={sizeTarget} placeholder={sizeSummary.placeholder} onchange={selectionDiameterChange(sizeTarget)} label={`Spot diameter µm: ${sizeCaption}; keys 1–6 pick a preset`} testid="size-toolbar" /></div>
-        <span class="faint small">{sizeCaption}{sizeSummary.placeholder === 'mixed' ? ` · ${diameterRange}` : ''}</span>
+        <div class="next-spot">
+          <span class="faint small">Next spot</span>
+          <span class="mono" class:clash={nextNameClash} data-testid="next-name" title={nextName}>{nextName}</span>
+          {#if nextNameClash}<span class="clash" data-testid="next-name-clash">already used</span>{/if}
+        </div>
+        <div class="spot-size">
+          <div class="diam">⌀ <SizeBox value={sizeValue} target={sizeTarget} placeholder={sizeSummary.placeholder} onchange={selectionDiameterChange(sizeTarget)} label={`Spot diameter µm: ${sizeCaption}; keys 1–6 pick a preset`} testid="size-toolbar" /></div>
+          <span class="faint small">{sizeCaption}{sizeSummary.placeholder === 'mixed' ? ` · ${diameterRange}` : ''}</span>
+        </div>
       {/if}
       <button class:primary={ro} aria-pressed={!ro} data-testid="edit-copy" title={app.remote?.offlineAt && app.sync.reachable !== true ? 'Offline copy: read-only until the database is reachable' : undefined} disabled={!!app.busy || app.sync.busy || !!app.remote?.offlineAt && app.sync.reachable !== true} onclick={() => setMode(current(), ro ? 'edit' : 'view', true).catch(e => { app.error = e instanceof Error ? e.message : String(e); })}>{ro ? 'Edit' : 'View'}</button>
       {#if app.discardUndo}<button onclick={() => undoDiscard(current())}>Undo discard</button>{/if}
@@ -2477,8 +2495,10 @@
           </div>
         {/if}
         {#if !ro}
-        <div class="two">
-          <label class="field">Sample <input type="text" value={sample} onchange={(e) => setSample(e.currentTarget.value)} data-testid="sample" /></label>
+        <div class="sample-fields">
+          <label class="field">Sample <input type="text" value={sample} title={sample} aria-label="Sample" aria-describedby="sample-full-value" onchange={(e) => setSample(e.currentTarget.value)} data-testid="sample" />
+            <span id="sample-full-value" class="faint small sample-full-value" data-testid="sample-full-value">{sample}</span>
+          </label>
           <label class="field">Pattern <input type="text" bind:value={app.settings.naming_pattern} onchange={() => app.saveSettings()} /></label>
         </div>
         <label class="field">Name pattern for this area
@@ -2809,9 +2829,10 @@
 
   .spot-menu { position:fixed; z-index:60; display:grid; padding:var(--space-1); }
   .spot-menu button { text-align:left; }
-  .viewer-mode .viewer-controls { right:var(--space-2); max-width:none; flex-wrap:nowrap; gap:var(--space-1); padding:var(--space-1); }
-  .viewer-controls select { min-width:0; max-width:30%; font-size:0.75rem; padding:2px; }
-  .viewer-controls button { padding:2px var(--space-2); }
+  .viewer-mode .viewer-controls { right:var(--space-2); max-width:none; flex-wrap:wrap; height:auto; min-height:52px; gap:var(--space-1); padding:var(--space-1); }
+  .viewer-controls > select { min-width:0; max-width:100%; font-size:0.75rem; padding:2px; }
+  .viewer-controls .area-select { font-size:0.75rem; }
+  .viewer-controls button { flex-shrink:0; padding:2px var(--space-2); }
   .viewer-mode .legend { right:var(--space-2); bottom:var(--space-2); width:150px; max-width:45%; padding:var(--space-1); font-size:0.65rem; }
   .viewer-mode .status { max-width:48%; padding:var(--space-1); }
 
@@ -2850,9 +2871,14 @@
   }
   kbd { color: var(--text-faint); font: 11px var(--font-mono); margin-left: 2px; }
   .canvas-entry { position: absolute; top: 60px; left: var(--space-2); max-width: calc(100% - var(--side-width) - 24px); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-1) var(--space-2); font-size: .75rem; }
-  .canvas-entry .mono { overflow-wrap: anywhere; min-width: 0; }
-  .area-picker { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
-  .area-picker select { width: 5rem; min-width: 0; }
+  .canvas-entry .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
+  .area-picker { display: flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; }
+  .area-select { position: relative; display: inline-grid; min-width: 0; max-width: 100%; font-size: .9rem; }
+  .area-measure { visibility: hidden; white-space: pre; overflow: hidden; min-width: 0; padding: .3rem 2.5rem .3rem .5rem; border: 1px solid transparent; }
+  .area-select select { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; font: inherit; }
+  .next-spot, .spot-size { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); min-width: 0; max-width: 100%; }
+  .next-spot { flex-wrap: nowrap; }
+  .next-spot > .faint, .spot-size .diam, .canvas-entry > button { flex-shrink: 0; }
   .canvas-entry .diam { font-size: .75rem; }
   .add-options { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
   .add-options input[type=range] { width: 90px; padding: 0; }
@@ -2910,6 +2936,10 @@
     overflow: hidden;
   }
   .spot-entry, .layers, .tabs, .panel-heading { flex: none; }
+  .sample-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: var(--space-2); min-width: 0; }
+  .sample-fields .field { min-width: 0; }
+  .sample-fields input { width: 100%; min-width: 0; }
+  .sample-full-value { overflow-wrap: anywhere; user-select: text; }
   .spot-entry { font-size: 0.82rem; }
   .entry-body { display: grid; gap: var(--space-1); padding-block: var(--space-1); }
   .next-entry { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: var(--space-2); align-items: end; }

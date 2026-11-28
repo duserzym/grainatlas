@@ -1,8 +1,11 @@
 // Invented print-edit bundle only. The supervisor runs these tests with a preview server.
 import { test, expect } from './mock-session';
-import type { Page, Locator } from '@playwright/test';
+import type { Page, Locator, FrameLocator } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { root, mockImageServer, projectURL } from './support/image-edit';
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { ATLAS_EVENTS, FRAME_NAME_PREFIX, MESSAGE_TAG, PROTOCOL_VERSION } from '@lab/bridge';
+import { root, generated, server, projectId, mockImageServer, projectURL } from './support/image-edit';
 
 test.beforeAll(() => {
   execFileSync('cargo', ['run', '-p', 'grainatlas-core', '--example', 'print_edit_bundle'], { cwd: root, stdio: 'pipe' });
@@ -143,3 +146,138 @@ test('read-only and missing-pixel tool eligibility survives the regrouping', asy
   await page.keyboard.press('o'); await more.click(); await active(page.getByTestId('tool-outline'));
   expect(unexpected).toEqual([]);
 });
+
+const areaNames = ['Ash', 'Invented meadow sample with a longer name', 'Invented_' + 'very_long_name_'.repeat(35)];
+
+for (const viewer of [false, true]) {
+  test(`Area selector fits the selected name and wraps in ${viewer ? 'hosted viewer' : 'editor'}`, async ({ page }) => {
+    const project = JSON.parse(await readFile(`${generated}/project.json`, 'utf8'));
+    const atlas = JSON.parse(await readFile(`${generated}/atlas.json`, 'utf8'));
+    const template = structuredClone(project.areas[0]);
+    const atlasTemplate = structuredClone(atlas.areas[0]);
+    project.areas = areaNames.map((name, i) => ({ ...structuredClone(template), id: ['a', 'b', 'c'][i], name, sample: name,
+      uuid: `30000000-0000-4000-8000-00000000000${i + 1}` }));
+    atlas.areas = project.areas.map((area: { id: string; uuid: string; name: string; sample: string }) => ({ ...structuredClone(atlasTemplate),
+      id: area.id, uuid: area.uuid, name: area.name, sample: area.sample }));
+    const saved = JSON.stringify(project);
+    atlas.files = atlas.files.map((file: { path: string; size: number; sha256: string }) => file.path === 'project.json'
+      ? { ...file, size: Buffer.byteLength(saved), sha256: createHash('sha256').update(saved).digest('hex') } : file);
+    const unexpected = await mockImageServer(page, { saved, syncOnSave: false, webHost: viewer });
+    // Reuse the same invented tile paths at each distinct area, as in viewer-region.spec.ts.
+    await page.route(`${server}/atlas/projects/${projectId}/atlas.json`, route => route.fulfill({ json: atlas,
+      headers: { 'access-control-allow-origin': '*' } }));
+    let surface: Page | FrameLocator = page;
+    if (viewer) {
+      await page.route('**/area-picker-host', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body style="margin:0"><script>
+        window.draftsReady = false;
+        addEventListener('message', e => {
+          const m = e.data;
+          if (e.source !== document.querySelector('iframe')?.contentWindow || m?.tag !== ${JSON.stringify(MESSAGE_TAG)}) return;
+          if (m.op === 'notify') { if (m.event.type === ${JSON.stringify(ATLAS_EVENTS.drafts)}) window.draftsReady = true; return; }
+          e.source.postMessage({ tag:m.tag, v:m.v, id:m.id, ok:true, result:m.op === 'token' ? 'synthetic-token' : null }, location.origin);
+        });
+        </script><iframe name="${FRAME_NAME_PREFIX}grainatlas" src="/" style="display:block;width:100vw;height:100vh;border:0"></iframe></body></html>` }));
+      await page.goto('/area-picker-host');
+      surface = page.frameLocator('iframe');
+      await expect.poll(() => page.evaluate(() => (window as unknown as { draftsReady: boolean }).draftsReady)).toBe(true);
+      for (const command of [{ type: 'set-presentation', presentation: 'viewer' }, { type: 'open-project', project: projectId, server }]) {
+        await page.evaluate(({ command, tag, v }) => document.querySelector('iframe')!.contentWindow!.postMessage({ tag, v, push: 'command', command }, location.origin),
+          { command, tag: MESSAGE_TAG, v: PROTOCOL_VERSION });
+      }
+    } else {
+      await page.goto(projectURL);
+      await expect(surface.getByTestId('edit-copy')).toHaveText('Edit');
+      const readOnlyArea = surface.getByRole('combobox', { name: 'Area', exact: true });
+      await readOnlyArea.selectOption('b');
+      await expect(readOnlyArea).toHaveAttribute('title', new RegExp(areaNames[1]));
+      await surface.getByTestId('edit-copy').click();
+    }
+    const controls = surface.getByTestId(viewer ? 'viewer-controls' : 'canvas-entry');
+    const select = controls.getByRole('combobox', { name: 'Area', exact: true });
+    await expect(select.locator('option')).toHaveCount(3);
+    const width = () => select.evaluate(el => el.getBoundingClientRect().width);
+    const textFits = () => select.evaluate((el: HTMLSelectElement) => {
+      const style = getComputedStyle(el);
+      const context = document.createElement('canvas').getContext('2d')!;
+      context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20 >= context.measureText(el.selectedOptions[0].text).width;
+    });
+    await select.selectOption('a');
+    await expect.poll(textFits).toBe(true);
+    const shortWidth = await width();
+    await select.selectOption('b');
+    await expect.poll(width).toBeGreaterThan(shortWidth + 100);
+    await expect.poll(textFits).toBe(true);
+    const longWidth = await width();
+    await select.focus();
+    await select.selectOption('a');
+    await expect(select).toBeFocused();
+    await expect.poll(width).toBeLessThan(longWidth - 100);
+    // A real native key/type-ahead path, without a replacement combobox or intercepted keys.
+    await select.press('i');
+    await select.press('Enter');
+    await expect(select).toHaveValue('b');
+    await expect(select).toBeFocused();
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: viewer ? 320 : 1024, height: 800 }]) {
+      await page.setViewportSize(viewport);
+      for (const id of ['b', 'c', 'a']) {
+        await select.selectOption(id);
+        await expect(select).toHaveAttribute('title', new RegExp(areaNames[['a', 'b', 'c'].indexOf(id)]));
+        await expect.poll(() => controls.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await expect(controls).toBeInViewport({ ratio: 1 });
+        // Check actual rectangles: no control may cover another when a name is capped.
+        const boxes = await controls.locator('select, button, input, [data-testid="next-name"]').evaluateAll(elements => elements.map(el => {
+          const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        }));
+        for (let i = 0; i < boxes.length; i++) for (const other of boxes.slice(i + 1)) {
+          const box = boxes[i];
+          expect(Math.min(box.right, other.right) - Math.max(box.left, other.left) > 1 &&
+            Math.min(box.bottom, other.bottom) - Math.max(box.top, other.top) > 1).toBe(false);
+        }
+        for (const control of await controls.locator('select, button, input').all()) await expect(control).toBeInViewport({ ratio: 1 });
+        if (viewer) await expect(controls.getByRole('button', { name: 'Fit', exact: true })).toBeEnabled();
+        else {
+          await expect(controls.getByTestId('edit-copy')).toBeEnabled();
+          await expect(controls.getByTestId('size-toolbar')).toBeEnabled();
+        }
+      }
+    }
+    expect(unexpected).toEqual([]);
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1024, height: 640 }]) {
+  test(`Sample name fitting and editing in constrained inspector ${viewport.width}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const unexpected = await open(page);
+    await page.getByTestId('tab-spots').click();
+    const sample = page.getByTestId('sample');
+    const full = page.getByTestId('sample-full-value');
+    const normal = 'Invented meadow sample with a longer name';
+    const exceptional = 'SYNTHETIC_' + 'unbroken_name_'.repeat(25) + 'DISTINCT_END';
+    for (const value of [normal, exceptional]) {
+      await sample.fill(value);
+      await sample.press('Tab');
+      await expect(sample).toHaveValue(value);
+      await expect(sample).toHaveAttribute('title', value);
+      await expect(full).toHaveText(value);
+      await full.scrollIntoViewIfNeeded();
+      expect(await full.evaluate(el => {
+        const range = document.createRange(); range.selectNodeContents(el);
+        const bounds = el.getBoundingClientRect();
+        return [...range.getClientRects()].every(r => r.left >= bounds.left - 1 && r.right <= bounds.right + 1);
+      })).toBe(true);
+      await sample.scrollIntoViewIfNeeded();
+      await expect(sample).toBeInViewport({ ratio: 1 });
+      const layout = await sample.evaluate(el => {
+        const field = el.closest('label')!;
+        const pattern = field.nextElementSibling!;
+        return { width: el.getBoundingClientRect().width, available: field.parentElement!.clientWidth,
+          sampleBottom: field.getBoundingClientRect().bottom, patternTop: pattern.getBoundingClientRect().top };
+      });
+      expect(layout.width).toBeGreaterThan(layout.available * .9);
+      expect(layout.patternTop).toBeGreaterThanOrEqual(layout.sampleBottom);
+    }
+    expect(unexpected).toEqual([]);
+  });
+}

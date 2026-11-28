@@ -10,7 +10,7 @@ export const server='https://upbdb.test';
 export const projectId='10000000-0000-4000-8000-000000000001';
 const mountId='20000000-0000-4000-8000-000000000001';
 export const projectURL=`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`;
-export interface SavedFixture { saved?: string; syncOnSave?: boolean; sync?: { delayMs: number; bodies: string[] } }
+export interface SavedFixture { saved?: string; syncOnSave?: boolean; webHost?: boolean; sync?: { delayMs: number; bodies: string[] } }
 export const mockImageElements = (record: any) => ({
   grains: record.grainatlas_ui.grains.a.map((g: any) => ({ ...g, area_id: 'a', sample: record.areas[0].name, project_uuid: projectId, retired: false, merged_from: [] })),
   spots: record.grainatlas_ui.spots.map((s: any) => ({ ...s, project_uuid: projectId, acquisition_ids: s.acquisition_ids ?? [] })),
@@ -23,15 +23,17 @@ export async function mockImageServer(page: Page, fixture: SavedFixture = {}) {
   const unexpected: string[] = [];
   let revision = 1;
   let currentElements = mockImageElements(project);
-  await page.addInitScript(({ server, syncOnSave }) => {
+  await page.addInitScript(({ server, syncOnSave, webHost }) => {
     const w = window as any;
-    w.__LAB_SHELL__ = { module: 'grainatlas' };
-    w.__TAURI_INTERNALS__ = { invoke: async (cmd: string) => {
-      if (cmd === 'bridge_token') return 'synthetic-token';
-      return null;
-    } };
+    if (!webHost) {
+      w.__LAB_SHELL__ = { module: 'grainatlas' };
+      w.__TAURI_INTERNALS__ = { invoke: async (cmd: string) => {
+        if (cmd === 'bridge_token') return 'synthetic-token';
+        return null;
+      } };
+    }
     localStorage.setItem('grainatlas.upbdb', JSON.stringify({ server, syncOnSave, quality: 100, nasRoot: '' }));
-  }, { server, syncOnSave: fixture.syncOnSave ?? true });
+  }, { server, syncOnSave: fixture.syncOnSave ?? true, webHost: fixture.webHost ?? false });
   await page.route(`${server}/**`, async route => {
     const request = route.request(), pathname = new URL(request.url()).pathname;
     const headers = { 'access-control-allow-origin': '*' };
