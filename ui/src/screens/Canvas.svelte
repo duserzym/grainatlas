@@ -2748,7 +2748,7 @@
             <label class="field" title="Next n counts up across samples unless restart is on; clear it to continue above the highest existing number.">Next n
               <input type="number" min="1" placeholder="auto ({automaticN})" data-testid="next-n" value={app.nextN ?? ''} oninput={(e) => { const n = e.currentTarget.valueAsNumber; app.nextN = Number.isFinite(n) ? Math.max(1, Math.round(n)) : null; }} />
             </label>
-            <div class:clash={nextNameClash}><span class="mono">{nextName}</span>{#if nextNameClash} <span>already used</span>{/if}</div>
+            <div class:clash={nextNameClash}><span class="mono" title={nextName}>{nextName}</span>{#if nextNameClash} <span>already used</span>{/if}</div>
           </div>
           <label class="check"><input type="checkbox" bind:checked={app.settings.snap} onchange={() => app.saveSettings()} /> snap (⌥ = free)</label>
           <label class="check"><input type="checkbox" bind:checked={app.settings.n_per_sample} onchange={() => { app.nextN = null; app.saveSettings(); app.persist(); }} /> restart at 1 for each sample</label>
@@ -2945,7 +2945,7 @@
   .next-entry { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: var(--space-2); align-items: end; }
   .next-entry > div { padding-bottom: 0.45rem; }
   .next-entry .field { min-width: 0; }
-  .next-entry .mono { overflow-wrap: anywhere; }
+  .next-entry .mono { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .clash { color: var(--warning); }
   .row,
   .presets {

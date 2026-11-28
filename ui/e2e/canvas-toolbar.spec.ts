@@ -250,7 +250,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
   test(`Sample name fitting and editing in constrained inspector ${viewport.width}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const unexpected = await open(page);
-    await page.getByTestId('tab-spots').click();
+    await page.getByRole('tab', { name: /^Spots\b/ }).click();
     const sample = page.getByTestId('sample');
     const full = page.getByTestId('sample-full-value');
     const normal = 'Invented meadow sample with a longer name';
@@ -261,6 +261,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
       await expect(sample).toHaveValue(value);
       await expect(sample).toHaveAttribute('title', value);
       await expect(full).toHaveText(value);
+      await expect(page.locator('.next-entry .mono')).toHaveAttribute('title', new RegExp(value));
       await full.scrollIntoViewIfNeeded();
       expect(await full.evaluate(el => {
         const range = document.createRange(); range.selectNodeContents(el);
