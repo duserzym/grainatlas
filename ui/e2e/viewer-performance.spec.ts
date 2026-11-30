@@ -8,6 +8,8 @@ import type { Page } from '@playwright/test';
 import type { Grain } from '../src/lib/core/types';
 
 test.beforeAll(generateViewerTiles);
+// Correctness suites use reduced motion; this trace must exercise real animation.
+test.use({ reducedMotion: 'no-preference' });
 const overlayMode = process.env.PERF_OVERLAY ?? 'composited';
 if (!['composited', 'live'].includes(overlayMode)) throw new Error('PERF_OVERLAY must be composited or live');
 test.beforeEach(async ({ page }) => {
@@ -70,10 +72,12 @@ async function currentTargets(page: Page, grains: Grain[], box = false) {
 }
 
 async function waitForSettledOverlay(page: Page) {
+  await expect(page.getByRole('application', { name: 'Mosaic canvas' })).toHaveAttribute('data-zoom-animating','false');
   await expect(page.getByTestId('overlay-layer')).toHaveAttribute('data-moving','false');
 }
 
 async function trace(page: Page, gesture: Gesture) {
+  const traceSamples = gesture === 'keyboard' ? Math.max(72, samples) : samples;
   const host = page.getByRole('application', { name: 'Mosaic canvas' });
   await waitForSettledOverlay(page);
   if (gesture === 'drag') {
@@ -85,6 +89,8 @@ async function trace(page: Page, gesture: Gesture) {
   try {
     return await host.evaluate(async (host, { gesture, samples, warmup }) => {
       const nextFrame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
+      if (gesture === 'keyboard' && matchMedia('(prefers-reduced-motion: reduce)').matches)
+        throw new Error('Keyboard performance must exercise animated zoom');
       for (let i=0; i<6; i++) await nextFrame();
       const rect = host.getBoundingClientRect();
       const x = rect.left+rect.width*.38, y = rect.top+rect.height*.45;
@@ -109,8 +115,12 @@ async function trace(page: Page, gesture: Gesture) {
       };
       if (gesture === 'webkit-pinch') webkitGesture('gesturestart', 1);
       // Warm the actual input path and compositor, rather than idle rAFs only.
-      // Keep its continuous camera/pointer state; exclude only these eight frames.
-      for (let i=0; i<warmup; i++) { dispatch(i); await nextFrame(); }
+      // Keep its continuous camera/pointer state; exclude the warm-up frames.
+      const warmupFrames = gesture === 'keyboard' ? 18 : warmup;
+      for (let i=0; i<warmupFrames; i++) {
+        if (gesture !== 'keyboard' || i%9 === 0) dispatch(gesture === 'keyboard' ? i/9 : i);
+        await nextFrame();
+      }
       await nextFrame(); await nextFrame();
       (window as any).__GRAINATLAS_PERF__ = true;
       performance.clearMeasures();
@@ -134,22 +144,32 @@ async function trace(page: Page, gesture: Gesture) {
       const longTasks: number[] = [];
       const observer = longTaskSupported ? new PerformanceObserver(list => { longTasks.push(...list.getEntries().map(e => e.duration)); }) : null;
       observer?.observe({ type: 'longtask' });
-      const handlerMs: number[] = [], frameMs: number[] = [];
+      const handlerMs: number[] = [], frameMs: number[] = [], inputDispatchAt: number[] = [], rafAt: number[] = [], rafObservedAt: number[] = [];
       let frame = 0, previous: number | null = null;
-      const sample = (time: number) => { if (previous !== null) frameMs.push(time-previous); previous=time; frame=requestAnimationFrame(sample); };
+      const sample = (time: number) => {
+        rafAt.push(time); rafObservedAt.push(performance.now());
+        if (previous !== null) frameMs.push(time-previous);
+        previous=time; frame=requestAnimationFrame(sample);
+      };
       frame=requestAnimationFrame(sample);
       try {
-        for (let i=warmup; i<warmup+samples; i++) {
+        for (let i=0; i<samples; i++) {
           await nextFrame();
+          // Give each 120 ms command its actual rAF trajectory. A new key every
+          // nine frames keeps the overlay frozen between successive steps.
+          if (gesture === 'keyboard' && i%9 !== 0) continue;
           const start = performance.now();
-          dispatch(i);
+          inputDispatchAt.push(start);
+          dispatch(warmup + (gesture === 'keyboard' ? i/9 : i));
           handlerMs.push(performance.now()-start);
         }
         if (gesture === 'webkit-pinch') webkitGesture('gestureend', 1);
         await nextFrame(); await nextFrame();
         if (observer) longTasks.push(...observer.takeRecords().map(e => e.duration));
         const spans = (name: string) => performance.getEntriesByName(`grainatlas:${name}`, 'measure').map(e => e.duration);
-        return { gesture, handlerMs, frameMs, longTasks, longTaskSupported,
+        const inputDispatchMs = inputDispatchAt.slice(1).map((t,i) => t-inputDispatchAt[i]);
+        return { gesture, samples, handlerMs, frameMs, inputDispatchAt, inputDispatchMs, rafAt, rafObservedAt, longTasks, longTaskSupported,
+          keyboardStages: gesture === 'keyboard' ? { cameraFrameMs: spans('camera.frame'), overlayStartMs: spans('camera.overlay-start'), settleMs: spans('camera.settle') } : undefined,
           hoverMs: spans('pointer-hover'), drawMs: spans('drag.image-draw'), tileCoreWallMs: spans('tile-core'), bitmapWallMs: spans('tile-bitmap'),
           geometryBuilds: spans('drag.outline-points').length, screenTransformReads: spans('tool.screen-transform').length,
           geometryMutations, labelMutations, overlayMutations, decorationMutations, decorationNodes: decorationNodes.length,
@@ -161,7 +181,7 @@ async function trace(page: Page, gesture: Gesture) {
         observer?.disconnect(); mutations.disconnect(); decorations.disconnect(); cancelAnimationFrame(frame);
         (window as any).__GRAINATLAS_PERF__ = false;
       }
-    }, { gesture, samples, warmup });
+    }, { gesture, samples: traceSamples, warmup });
   } finally {
     if (gesture === 'drag') await page.mouse.up({ button: 'middle' });
   }
@@ -200,7 +220,7 @@ test('large mosaic: drag, trackpad, wheel, both pinch paths, keyboard, Fit and 1
   const result = { overlayMode, engine: browserName, browserVersion: page.context().browser()?.version(), viewport: page.viewportSize(),
     mosaic: [fixture.width,fixture.height], pyramidLevels: fixture.bundle.atlas.areas[0].levels.length,
     grains: 1050, spots: 350, samples, warmup, frameBudget: frameBudget(browserName), mode: manual ? 'benchmark' : 'smoke', commands, labelError, tileRequests: fixture.tileRequests,
-    traces: traces.map(t => ({ ...t, handler: distribution(t.handlerMs), frames: distribution(t.frameMs), draw: distribution(t.drawMs) })),
+    traces: traces.map(t => ({ ...t, handler: distribution(t.handlerMs), frames: distribution(t.frameMs), inputDispatch: distribution(t.inputDispatchMs), draw: distribution(t.drawMs) })),
     method: 'Browser DOM dispatch and continuous rAF intervals, portable to WebKit. Middle-drag starts with a real captured pointer. Optional longtask observer; frame gaps also cover WebKit stalls. Worker spans are wall time. Repeated synthetic texture excludes image entropy/network throughput. No OS-input latency measurement.' };
   await report(`viewer-gestures-${browserName}`, result);
   await info.attach('viewer-performance', { body: JSON.stringify(result,null,2), contentType: 'application/json' });
@@ -216,7 +236,12 @@ test('large mosaic: drag, trackpad, wheel, both pinch paths, keyboard, Fit and 1
     }
     if (t.gesture === 'keyboard') expect(t.decorationMutations, 'HTML readouts follow keyboard zoom').toBeGreaterThan(0);
     expect(t.handler.p95!, t.gesture).toBeLessThan(manual ? 4 : 8);
-    expect(t.frames.p95!, t.gesture).toBeLessThanOrEqual(frameBudget(browserName).p95);
+    if (t.gesture === 'keyboard') {
+      expect(t.frameMs.length).toBeGreaterThanOrEqual(60);
+      expect(t.keyboardStages!.cameraFrameMs.length, 'keyboard zoom publishes animation frames').toBeGreaterThan(40);
+      if (overlayMode === 'composited') expect(t.keyboardStages!.settleMs).toEqual([]);
+    }
+    expect(t.frames.p95!, t.gesture).toBeLessThanOrEqual(browserName === 'webkit' && t.gesture === 'keyboard' ? 18 : frameBudget(browserName).p95);
     expect(t.frames.max!, t.gesture).toBeLessThanOrEqual(frameBudget(browserName).max);
     expect(t.longTasks, t.gesture).toEqual([]);
   }

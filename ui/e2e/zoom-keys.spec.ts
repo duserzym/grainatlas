@@ -65,6 +65,7 @@ async function waitForPrintIdle(page: Page) {
 async function pressZoom(page: Page, read: () => Promise<number>, key: string, expected: number) {
   await stableScale(read);
   await page.keyboard.press(key);
+  await expect(page.locator('[data-view]:visible')).toHaveAttribute('data-zoom-animating', 'false');
   await expect.poll(read).toBeCloseTo(expected, 4);
 }
 
@@ -80,6 +81,56 @@ for (const windows of [false, true]) {
       }, windows);
     });
     const mod = windows ? 'Control' : 'Meta';
+
+    test('animated plain, modified and toolbar commands retarget and Fit cancels', async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const unexpected = await openCanvas(page);
+      const host = page.getByRole('application', { name: 'Mosaic canvas' });
+      await host.focus();
+      const fitted = await canvasScale(page);
+      const motion = await host.evaluate(async (host, windows) => {
+        const space = host.querySelector('[data-testid="canvas-um-space"]') as SVGGraphicsElement;
+        const rect = host.getBoundingClientRect(), x = rect.left+rect.width/2, y = rect.top+rect.height/2;
+        const point = new DOMPoint(x,y).matrixTransform(space.getScreenCTM()!.inverse());
+        const scales: number[] = [], focalErrors: number[] = [];
+        // Plain key + platform command + repeat all accumulate the same target.
+        for (const props of [{}, { metaKey: !windows, ctrlKey: windows }, { repeat: true }])
+          host.dispatchEvent(new KeyboardEvent('keydown', { key: '+', code: 'Equal', bubbles: true, cancelable: true, ...props }));
+        await Promise.resolve();
+        const started = host.getAttribute('data-zoom-animating');
+        for (let i=0; i<30; i++) {
+          await new Promise(requestAnimationFrame); await Promise.resolve();
+          const m=space.getScreenCTM()!, p=point.matrixTransform(m);
+          scales.push(Math.hypot(m.a,m.b)); focalErrors.push(Math.hypot(p.x-x,p.y-y));
+          if (host.getAttribute('data-zoom-animating') === 'false') break;
+        }
+        return {started,scales,focalErrors};
+      }, windows);
+      expect(motion.started).toBe('true');
+      expect(motion.scales.length).toBeGreaterThan(1);
+      expect(Math.max(...motion.focalErrors)).toBeLessThan(.1);
+      await expect(host).toHaveAttribute('data-zoom-animating','false');
+      expect(await canvasScale(page)).toBeCloseTo(fitted*1.5**3,4);
+      await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+      await expect(host).toHaveAttribute('data-zoom-animating','false');
+      await expect.poll(() => canvasScale(page)).toBeCloseTo(fitted*1.5**2,4);
+      // Fit wins even when the animation has not published its first frame.
+      const cancelled = await page.getByRole('button', {name:'Fit',exact:true}).evaluate(async button => {
+        const host = document.querySelector<HTMLElement>('[aria-label="Mosaic canvas"]')!;
+        host.focus();
+        host.dispatchEvent(new KeyboardEvent('keydown', {key:'+',bubbles:true,cancelable:true}));
+        await Promise.resolve();
+        const started = host.getAttribute('data-zoom-animating');
+        (button as HTMLButtonElement).click();
+        return started;
+      });
+      expect(cancelled).toBe('true');
+      await expect(host).toHaveAttribute('data-zoom-animating','false');
+      await expect.poll(() => canvasScale(page)).toBeCloseTo(fitted,4);
+      await page.waitForTimeout(200);
+      expect(await canvasScale(page)).toBeCloseTo(fitted,4);
+      expect(unexpected).toEqual([]);
+    });
 
     for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }]) {
       test(`Canvas zoom, fit, numpad and text-field focus (${viewport.width} x ${viewport.height})`, async ({ page }) => {

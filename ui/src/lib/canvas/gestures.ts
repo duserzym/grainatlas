@@ -20,7 +20,7 @@
 // Firefox has no wheelDeltaY and reports mouse notches in lines (deltaMode 1).
 
 import { applyAffine, type Affine } from '../image-edits.ts';
-import { frameView } from './frame-view.ts';
+import { animatedView } from './animated-view.ts';
 import { type View, panBy, rotateAt, toMosaic, zoomAt } from './view.ts';
 
 export interface ViewPoint {
@@ -66,6 +66,8 @@ export interface GestureOptions {
   canNudge?(): boolean;
   /** A held pan/pinch cannot refresh its cached overlay during an input pause. */
   oncameraactive?(active: boolean): void;
+  /** Shared by plain keys, exported commands and native input. */
+  navigation?: ReturnType<typeof animatedView>;
 }
 
 /** Zoom speed for one pixel of wheel delta (mouse) and for pinch deltas. */
@@ -108,7 +110,8 @@ function isTyping(t: EventTarget | null) {
 /** Attaches the gestures to `o.host`; returns the detach function. */
 export function attachGestures(o: GestureOptions): () => void {
   const host = o.host;
-  const view = frameView(o.getView, next => { o.setView(next); o.onviewframe?.(); });
+  const navigation = o.navigation ?? animatedView(o.getView, next => { o.setView(next); o.onviewframe?.(); });
+  const view = navigation.frame;
   if (!host.hasAttribute('tabindex')) host.tabIndex = 0;
   let spaceDown = false;
   let inside = false;
@@ -145,7 +148,9 @@ export function attachGestures(o: GestureOptions): () => void {
   const set = (v: View) => view.set(v);
 
   function down(e: PointerEvent) {
-    if (onUi(e) || (e.button !== 0 && e.button !== 1)) return;
+    if (onUi(e)) return;
+    navigation.cancelZoom();
+    if (e.button !== 0 && e.button !== 1) return;
     invalidateBounds();
     view.flush();
     host.focus({ preventScroll: true });
@@ -175,6 +180,7 @@ export function attachGestures(o: GestureOptions): () => void {
   }
 
   function move(e: PointerEvent) {
+    if (!onUi(e)) navigation.cancelZoom();
     if (cancelIfCaptureLost(e)) return;
     if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pinch && touches.size === 2) {
@@ -205,6 +211,7 @@ export function attachGestures(o: GestureOptions): () => void {
   }
 
   function up(e: PointerEvent) {
+    if (!onUi(e)) navigation.cancelZoom();
     if (!touches.has(e.pointerId)) return;
     if (cancelIfCaptureLost(e)) return;
     touches.delete(e.pointerId);
@@ -232,6 +239,7 @@ export function attachGestures(o: GestureOptions): () => void {
   }
 
   function cancel(e: PointerEvent) {
+    navigation.cancelZoom();
     if (!touches.has(e.pointerId)) return;
     const tool = mode === 'tool';
     touches.delete(e.pointerId);
@@ -242,6 +250,7 @@ export function attachGestures(o: GestureOptions): () => void {
   }
 
   function blur() {
+    navigation.cancelZoom();
     for (const pointerId of [...touches.keys()]) cancel({ pointerId } as PointerEvent);
     gesture = null;
     cameraActivity();
@@ -254,6 +263,7 @@ export function attachGestures(o: GestureOptions): () => void {
 
   function wheel(e: WheelEvent) {
     if (onUi(e)) return;
+    navigation.cancelZoom();
     e.preventDefault();
     const r = rect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
@@ -280,11 +290,13 @@ export function attachGestures(o: GestureOptions): () => void {
 
   // WebKit trackpad gestures (Safari, WKWebView in Tauri on macOS): pinch and rotate.
   function gstart(e: Event) {
+    navigation.cancelZoom();
     e.preventDefault();
     gesture = { scale: 1, rot: 0 };
     cameraActivity();
   }
   function gchange(e: Event) {
+    navigation.cancelZoom();
     e.preventDefault();
     const g = e as unknown as { scale: number; rotation: number; clientX?: number; clientY?: number };
     if (!gesture) return;
@@ -296,6 +308,7 @@ export function attachGestures(o: GestureOptions): () => void {
     set(nv);
   }
   function gend(e: Event) {
+    navigation.cancelZoom();
     e.preventDefault();
     gesture = null;
     cameraActivity();
@@ -303,6 +316,7 @@ export function attachGestures(o: GestureOptions): () => void {
 
   function dbl(e: MouseEvent) {
     if (onUi(e)) return;
+    navigation.cancelZoom();
     view.flush();
     if (o.ondblclick?.(pt(e, o.contentTransform?.(rect())))) return;
     view.clear();
@@ -323,17 +337,18 @@ export function attachGestures(o: GestureOptions): () => void {
     if (nudge[e.key]) {
       if (o.canNudge && !o.canNudge()) return;
       e.preventDefault();
+      navigation.cancelZoom();
       set(panBy(view.get(), ...nudge[e.key]));
     } else if (e.key === '+' || e.key === '=') {
       e.preventDefault();
-      set(zoomAt(view.get(), r.width / 2, r.height / 2, 1.5));
+      navigation.zoomBy(1.5, r.width / 2, r.height / 2);
     } else if (e.key === '-' || e.key === '_') {
       e.preventDefault();
-      set(zoomAt(view.get(), r.width / 2, r.height / 2, 1 / 1.5));
+      navigation.zoomBy(1 / 1.5, r.width / 2, r.height / 2);
     } else if (e.key === '0') {
       e.preventDefault();
-      view.clear();
-    o.fit();
+      navigation.clear();
+      o.fit();
     }
   }
 
@@ -361,7 +376,7 @@ export function attachGestures(o: GestureOptions): () => void {
   window.addEventListener('blur', blur);
   return () => {
     blur();
-    view.clear();
+    if (!o.navigation) navigation.dispose(); else navigation.clear();
     resize?.disconnect();
     window.removeEventListener('resize', invalidateBounds);
     window.removeEventListener('scroll', invalidateBounds, true);

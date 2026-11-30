@@ -22,6 +22,7 @@
   import { framePaint } from './frame-paint';
   import { overlayCamera, overlayDelta, OVERLAY_MARGIN } from './overlay-camera';
   import { screenTransform } from './screen-transform';
+  import { animatedView } from './animated-view';
 
   /** A point on the canvas: `x`, `y` in mosaic pixels, `sx`, `sy` on screen. */
   export type CanvasPoint = ViewPoint;
@@ -158,6 +159,8 @@
     });
   });
   const rendered = $derived(overlayView ?? v);
+  // Keep tile detail with the frozen paint, then select final detail at settle.
+  const lodZoom = $derived(composite ? rendered.zoom : v.zoom);
   const m = $derived(matrix(rendered));
   const delta = $derived(overlayDelta(v, rendered));
   const toolTransform = screenTransform(() => {
@@ -175,7 +178,7 @@
   const camera = overlayCamera({
     read: () => untrack(() => v),
     publish: (next) => { view = next; },
-    render: (next, moving) => { overlayView = next; cameraMoving = moving; },
+    render: (next, moving) => timed(moving ? 'camera.overlay-start' : 'camera.settle', () => { overlayView = next; cameraMoving = moving; }),
   });
   $effect(() => { if (!cameraMoving) overlayView = v; });
 
@@ -183,8 +186,18 @@
     if (composite) camera.move(nv); else camera.immediate(nv);
   }
 
+  let zoomAnimating = $state(false);
+  let gestureActive = false;
+  const navigation = animatedView(() => untrack(() => v), next => {
+    setView(next);
+    imageFrame.flush();
+  }, { onanimating: active => {
+    zoomAnimating = active;
+    camera.hold(active || gestureActive);
+  } });
+
   const imageFrame = framePaint(
-    () => [v, cache, tileScene, size, lut, mosaic, previewBmp, preview, version, areaId], draw);
+    () => [v, lodZoom, cache, tileScene, size, lut, mosaic, previewBmp, preview, version, areaId], draw);
   function schedule() { imageFrame.schedule(); }
 
   function draw() {
@@ -213,7 +226,7 @@
     if (!levels.length) return;
     const vv = v;
     const maxL = levels.length - 1;
-    const L = Math.max(0, Math.min(maxL, Math.floor(Math.log2(1 / (vv.zoom * dpr)))));
+    const L = Math.max(0, Math.min(maxL, Math.floor(Math.log2(1 / (lodZoom * dpr)))));
     if (L !== lastLevel) {
       lastLevel = L;
       onlevel?.(L);
@@ -311,6 +324,7 @@
   });
   $effect(() => {
     v;
+    lodZoom;
     schedule();
   });
 
@@ -325,18 +339,20 @@
       const r = host.getBoundingClientRect();
       const old = size;
       size = { w: Math.max(1, r.width), h: Math.max(1, r.height) };
+      navigation.clear();
       camera.immediate(view ? { ...view, w: size.w, h: size.h } : fittedView());
       if (old.w !== size.w || old.h !== size.h) schedule();
     });
     ro.observe(host);
     const detach = attachGestures({
       host,
+      navigation,
       getView: () => v,
       setView,
       onviewframe: () => imageFrame.flush(),
       fit: () => fitAll(),
       rotate,
-      oncameraactive: (active) => camera.hold(active),
+      oncameraactive: (active) => { gestureActive = active; camera.hold(active || zoomAnimating); },
       beforepress: () => flushSync(() => camera.settle()),
       contentTransform: bounds => toolTransform(v, rendered, bounds),
       onpress: (p) => onpress?.(p) ?? false,
@@ -352,6 +368,7 @@
       unregisterZoom();
       ro.disconnect();
       detach();
+      navigation.dispose();
       camera.dispose();
       imageFrame.dispose();
       ringPixels.clear();
@@ -367,12 +384,16 @@
     return canvas ? ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1, ringPixels) : null;
   }
   export function settleOverlay() {
+    navigation.cancelZoom();
+    navigation.frame.flush();
     camera.settle();
   }
   export function zoomBy(f: number) {
-    setView(zoomAt(v, size.w / 2, size.h / 2, f));
+    navigation.zoomBy(f, size.w / 2, size.h / 2);
   }
   export function rotateBy(rad: number) {
+    navigation.cancelZoom();
+    navigation.frame.flush();
     setView(rotateAt(v, size.w / 2, size.h / 2, rad));
   }
   function fittedView(): View {
@@ -380,14 +401,19 @@
     return {...fit(size.w,size.h,b[2]-b[0],b[3]-b[1]),cx:(b[0]+b[2])/2,cy:(b[1]+b[3])/2,image:orientation};
   }
   export function fitAll() {
+    navigation.clear();
     camera.immediate(fittedView());
   }
   export function centerOn(x: number, y: number, zoom?: number) {
+    navigation.clear();
     const p=applyAffine(orientation,[x,y]);
     camera.immediate({ ...v, cx: p[0], cy: p[1], zoom: zoom ?? v.zoom });
   }
   export function oneToOne() {
-    setView(zoomAt(v, size.w / 2, size.h / 2, 1 / (v.zoom * (window.devicePixelRatio || 1))));
+    navigation.cancelZoom();
+    const current = navigation.frame.get();
+    navigation.clear();
+    camera.immediate(zoomAt(current, size.w / 2, size.h / 2, 1 / (current.zoom * (window.devicePixelRatio || 1))));
   }
 </script>
 
@@ -399,6 +425,7 @@
   aria-label="Mosaic canvas"
   tabindex="-1"
   data-view
+  data-zoom-animating={zoomAnimating}
 >
   <canvas bind:this={canvas} style:width="{size.w}px" style:height="{size.h}px"></canvas>
   <div class="overlay-layer" class:composited={composite} data-testid="overlay-layer" data-moving={cameraMoving} data-renderer={composite ? 'composited-svg' : 'live-svg'}

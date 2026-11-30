@@ -4,6 +4,7 @@ import { attachGestures } from './canvas/gestures.ts';
 import { applyAffine, inverseAffine } from './image-edits.ts';
 import { matrix } from './canvas/view.ts';
 import { screenTransform } from './canvas/screen-transform.ts';
+import { animatedView } from './canvas/animated-view.ts';
 
 function harness(t, takesDrag = true, options = {}) {
   const previous = Object.fromEntries(['window', 'document', 'requestAnimationFrame', 'cancelAnimationFrame']
@@ -299,4 +300,35 @@ test('empty-space pan and touch/native pinches hold the camera until their actua
   h.send('gesturestart'); h.send('gesturechange', { scale: 1.2, rotation: 0 }); h.send('gestureend');
   h.send('gesturestart'); h.window.dispatchEvent(new Event('blur'));
   assert.deepEqual(h.calls.camera, [true, false, true, false, true, false, true, false]);
+});
+
+test('accepted plain keys share command targets; typing/unfocused keys do not animate; native input cancels', t => {
+  let current={cx:0,cy:0,w:800,h:600,zoom:1,rot:0}, id=0;
+  const frames=new Map();
+  const navigation=animatedView(()=>current,next=>{current=next;},{request:cb=>{frames.set(++id,cb);return id;},
+    cancel:key=>frames.delete(key),now:()=>0,reducedMotion:()=>false});
+  const h=harness(t,false,{navigation,getView:()=>current,setView:next=>{current=next;}});
+  const key=(symbol,props={},target)=>{
+    const event=new Event('keydown',{cancelable:true});Object.assign(event,{key:symbol,...props});
+    if(target) Object.defineProperty(event,'target',{value:target});
+    h.window.dispatchEvent(event);return event;
+  };
+  assert.equal(key('+').defaultPrevented,false);assert.equal(navigation.animating,false);
+  h.send('pointerenter');
+  for(const target of [{tagName:'INPUT'},{tagName:'TEXTAREA'},{tagName:'SELECT'},{isContentEditable:true}]) {
+    assert.equal(key('+',{},target).defaultPrevented,false); assert.equal(navigation.animating,false);
+  }
+  for(const props of [{metaKey:true},{ctrlKey:true},{altKey:true}]) assert.equal(key('+',props).defaultPrevented,false);
+  assert.equal(key('=').defaultPrevented,true);
+  navigation.zoomBy(1.5,400,300); // The same controller is used by toolbar/native commands.
+  let callbacks=[...frames.values()];frames.clear();callbacks.forEach(cb=>cb(130));
+  assert.equal(current.zoom,2.25);assert.equal(frames.size,0);
+  for(const event of ['pointermove','pointerdown','wheel','gesturestart']) {
+    navigation.zoomBy(1.5,400,300);assert.equal(navigation.animating,true);
+    h.send(event,{deltaX:0,deltaY:2,deltaMode:0,ctrlKey:true});
+    assert.equal(navigation.animating,false,event);
+    h.window.dispatchEvent(new Event('blur'));navigation.frame.clear();
+  }
+  navigation.zoomBy(1.5,400,300);key('ArrowLeft');assert.equal(navigation.animating,false);
+  navigation.zoomBy(1.5,400,300);key('0');assert.equal(navigation.animating,false);assert.equal(frames.size,0);
 });
