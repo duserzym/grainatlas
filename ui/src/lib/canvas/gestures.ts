@@ -19,6 +19,7 @@
 // -3 × deltaY for trackpads and a multiple of 120 for mouse notches;
 // Firefox has no wheelDeltaY and reports mouse notches in lines (deltaMode 1).
 
+import { applyAffine, type Affine } from '../image-edits.ts';
 import { frameView } from './frame-view.ts';
 import { type View, panBy, rotateAt, toMosaic, zoomAt } from './view.ts';
 
@@ -45,6 +46,11 @@ export interface GestureOptions {
   fit(): void;
   /** Rotation gestures (alt+wheel, two-finger rotate); off for the layout preview. */
   rotate?: boolean;
+  /** Publish/settle pending camera changes before sampling a tool press. */
+  beforepress?(): void;
+  /** Cached inverse rendered screen CTM for tool input. Bounds identity changes
+   * on entry, press, scroll and resize; continuous hover stays cheap. */
+  contentTransform?(bounds: DOMRect): Affine | null;
   /** A press on content: return true when a tool takes the drag (no pan). */
   onpress?(p: ViewPoint): boolean;
   ondrag?(p: ViewPoint): void;
@@ -129,10 +135,10 @@ export function attachGestures(o: GestureOptions): () => void {
   resize?.observe(host);
   window.addEventListener('resize', invalidateBounds);
   window.addEventListener('scroll', invalidateBounds, true);
-  const pt = (e: PointerEvent | MouseEvent): ViewPoint => {
+  const pt = (e: PointerEvent | MouseEvent, transform?: Affine | null): ViewPoint => {
     const r = rect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
-    const [x, y] = toMosaic(view.get(), sx, sy);
+    const [x, y] = transform ? applyAffine(transform, [e.clientX, e.clientY]) : toMosaic(view.get(), sx, sy);
     return { x, y, sx, sy, ev: e };
   };
   const onUi = (e: Event) => !!(e.target as Element | null)?.closest?.('[data-ui]');
@@ -164,7 +170,8 @@ export function attachGestures(o: GestureOptions): () => void {
       e.preventDefault();
       return;
     }
-    mode = o.onpress?.(pt(e)) ? 'tool' : 'maybe';
+    o.beforepress?.();
+    mode = o.onpress?.(pt(e, o.contentTransform?.(rect()))) ? 'tool' : 'maybe';
   }
 
   function move(e: PointerEvent) {
@@ -183,8 +190,10 @@ export function attachGestures(o: GestureOptions): () => void {
     }
     if (activePointer !== null && e.pointerId !== activePointer) return;
     if (mode === 'tool') {
-      const p = pt(e);
-      p.coalesced = e.getCoalescedEvents?.().map(pt);
+      view.flush();
+      const transform = o.contentTransform?.(rect());
+      const p = pt(e, transform);
+      p.coalesced = e.getCoalescedEvents?.().map(sample => pt(sample, transform));
       o.ondrag?.(p);
     } else if (mode === 'maybe' && Math.hypot(e.clientX - start.x, e.clientY - start.y) > CLICK_SLOP) {
       mode = 'pan';
@@ -205,8 +214,11 @@ export function attachGestures(o: GestureOptions): () => void {
     activePointer = null;
     cameraActivity();
     if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
-    if (finished === 'tool') o.onrelease?.(pt(e));
-    else if (finished === 'maybe') o.onclick?.(pt(e));
+    if (finished === 'tool' || finished === 'maybe') {
+      view.flush();
+      const p = pt(e, o.contentTransform?.(rect()));
+      if (finished === 'tool') o.onrelease?.(p); else o.onclick?.(p);
+    }
   }
 
   function cancelIfCaptureLost(e: PointerEvent): boolean {
@@ -291,7 +303,8 @@ export function attachGestures(o: GestureOptions): () => void {
 
   function dbl(e: MouseEvent) {
     if (onUi(e)) return;
-    if (o.ondblclick?.(pt(e))) return;
+    view.flush();
+    if (o.ondblclick?.(pt(e, o.contentTransform?.(rect())))) return;
     view.clear();
     o.fit();
   }

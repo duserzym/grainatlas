@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
 });
 const manual = !!process.env.PERF;
 const samples = manual ? 180 : 24;
-const frameBudgets = { chromium: { p95: 20, max: 34 }, webkit: { p95: 20, max: 34 } };
+const frameBudgets = { chromium: { p95: 17, max: 34 }, webkit: { p95: 20, max: 34 } };
 function frameBudget(engine: string) {
   if (!(engine in frameBudgets)) throw new Error(`No performance budget for ${engine}`);
   return frameBudgets[engine as keyof typeof frameBudgets];
@@ -116,7 +116,7 @@ async function trace(page: Page, gesture: Gesture) {
       performance.clearMeasures();
       const polygons = [...host.querySelectorAll('polygon.grain')], points = polygons.map(p => p.getAttribute('points'));
       const labels = [...host.querySelectorAll('.gnum')], styles = labels.map(p => p.getAttribute('style'));
-      let labelMutations = 0, geometryMutations = 0, overlayMutations = 0;
+      let labelMutations = 0, geometryMutations = 0, overlayMutations = 0, decorationMutations = 0;
       const mutations = new MutationObserver(records => {
         for (const r of records) {
           overlayMutations++;
@@ -125,6 +125,11 @@ async function trace(page: Page, gesture: Gesture) {
         }
       });
       for (const surface of host.querySelectorAll('[data-testid=overlay-layer] svg.overlay')) mutations.observe(surface, { attributes: true, childList: true, characterData: true, subtree: true });
+      // Track live HTML readouts separately from the frozen SVG decorations.
+      const decorations = new MutationObserver(records => { decorationMutations += records.length; });
+      const decorationNodes = host.parentElement!.querySelectorAll('[data-testid=zoom-percentage], .status .muted, .status .bar');
+      for (const node of decorationNodes)
+        decorations.observe(node, { attributes: true, childList: true, characterData: true, subtree: true });
       const longTaskSupported = typeof PerformanceObserver !== 'undefined' && PerformanceObserver.supportedEntryTypes.includes('longtask');
       const longTasks: number[] = [];
       const observer = longTaskSupported ? new PerformanceObserver(list => { longTasks.push(...list.getEntries().map(e => e.duration)); }) : null;
@@ -146,13 +151,14 @@ async function trace(page: Page, gesture: Gesture) {
         const spans = (name: string) => performance.getEntriesByName(`grainatlas:${name}`, 'measure').map(e => e.duration);
         return { gesture, handlerMs, frameMs, longTasks, longTaskSupported,
           hoverMs: spans('pointer-hover'), drawMs: spans('drag.image-draw'), tileCoreWallMs: spans('tile-core'), bitmapWallMs: spans('tile-bitmap'),
-          geometryBuilds: spans('drag.outline-points').length, geometryMutations, labelMutations, overlayMutations,
+          geometryBuilds: spans('drag.outline-points').length, screenTransformReads: spans('tool.screen-transform').length,
+          geometryMutations, labelMutations, overlayMutations, decorationMutations, decorationNodes: decorationNodes.length,
           sameGeometry: polygons.every((p,i) => p.isConnected && p.getAttribute('points') === points[i]),
           sameLabelStyles: labels.every((p,i) => p.isConnected && p.getAttribute('style') === styles[i]),
           renderer: (host.querySelector('[data-testid="overlay-layer"]') as HTMLElement).dataset.renderer,
           dpr: devicePixelRatio, userAgent: navigator.userAgent };
       } finally {
-        observer?.disconnect(); mutations.disconnect(); cancelAnimationFrame(frame);
+        observer?.disconnect(); mutations.disconnect(); decorations.disconnect(); cancelAnimationFrame(frame);
         (window as any).__GRAINATLAS_PERF__ = false;
       }
     }, { gesture, samples, warmup });
@@ -201,9 +207,14 @@ test('large mosaic: drag, trackpad, wheel, both pinch paths, keyboard, Fit and 1
   expect(after.grains).toEqual(before.grains); expect(after.spots).toEqual(before.spots); expect(fixture.unexpected).toEqual([]);
   expect(labelError).toBeLessThan(1e-5);
   for (const t of result.traces) {
+    expect(t.decorationNodes, `${t.gesture}: zoom, rotation and scale readouts observed`).toBe(3);
+    expect(t.screenTransformReads, `${t.gesture}: navigation and hover never read the SVG CTM`).toBe(0);
     expect(t.sameGeometry, t.gesture).toBe(true); expect(t.geometryBuilds).toBe(0); expect(t.geometryMutations).toBe(0);
     if (t.gesture === 'drag' || t.gesture === 'trackpad') { expect(t.labelMutations).toBe(0); expect(t.sameLabelStyles).toBe(true); }
-    if (overlayMode === 'composited') expect(t.overlayMutations, `${t.gesture}: frozen SVG attributes`).toBe(0);
+    if (overlayMode === 'composited') {
+      expect(t.overlayMutations, `${t.gesture}: frozen SVG attributes`).toBe(0);
+    }
+    if (t.gesture === 'keyboard') expect(t.decorationMutations, 'HTML readouts follow keyboard zoom').toBeGreaterThan(0);
     expect(t.handler.p95!, t.gesture).toBeLessThan(manual ? 4 : 8);
     expect(t.frames.p95!, t.gesture).toBeLessThanOrEqual(frameBudget(browserName).p95);
     expect(t.frames.max!, t.gesture).toBeLessThanOrEqual(frameBudget(browserName).max);

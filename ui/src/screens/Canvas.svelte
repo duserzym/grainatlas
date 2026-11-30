@@ -1392,6 +1392,9 @@
         lasso.pts.push([x, y]);
         lasso.clicks += 1;
       }
+      // The pending hover used the mathematical camera. Anchor the trailing
+      // preview to this accepted rendered corner, without adding a path sample.
+      lassoHover = [x, y];
       return true;
     }
     if (app.tool === 'grain-brush') {

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { attachGestures } from './canvas/gestures.ts';
+import { applyAffine, inverseAffine } from './image-edits.ts';
+import { matrix } from './canvas/view.ts';
+import { screenTransform } from './canvas/screen-transform.ts';
 
-function harness(t, takesDrag = true) {
+function harness(t, takesDrag = true, options = {}) {
   const previous = Object.fromEntries(['window', 'document', 'requestAnimationFrame', 'cancelAnimationFrame']
     .map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const window = new EventTarget(), document = { activeElement: null };
@@ -13,7 +16,7 @@ function harness(t, takesDrag = true) {
     hasAttribute() { return false; }
     bounds = { left: 0, top: 0, width: 800, height: 600 };
     boundsReads = 0;
-    getBoundingClientRect() { this.boundsReads++; return this.bounds; }
+    getBoundingClientRect() { this.boundsReads++; return { ...this.bounds }; }
     focus() { document.activeElement = this; }
     contains(el) { return el === this; }
     setPointerCapture(id) { captures.add(id); }
@@ -27,6 +30,7 @@ function harness(t, takesDrag = true) {
     onpress: p => { calls.press.push(p); return takesDrag; }, ondrag: p => calls.drag.push(p),
     onhover: p => calls.hover.push(p), onrelease: p => calls.release.push(p), oncancel: () => calls.cancel++, onclick: p => calls.click.push(p),
     oncameraactive: active => calls.camera.push(active),
+    ...options,
   });
   t.after(() => {
     detach();
@@ -177,6 +181,98 @@ test('continuous wheel/pinch and hover reuse bounds; scroll, resize, entry and f
   h.send('pointerenter'); h.send('pointermove'); assert.equal(h.host.boundsReads, 4);
   h.send('pointerdown'); assert.equal(h.host.boundsReads, 5);
   h.send('pointermove', { clientX: 150 }); h.send('pointerup'); assert.equal(h.host.boundsReads, 5);
+});
+
+test('repeated keyboard zoom reuses host bounds and does not sample SVG transforms', t => {
+  let reads = 0;
+  const h = harness(t, true, { contentTransform: () => { reads++; return null; } });
+  h.send('pointerenter');
+  for (let i=0;i<180;i++) {
+    const event = new Event('keydown', { cancelable: true });
+    Object.assign(event, { key: i%2 ? '-' : '+' });
+    h.window.dispatchEvent(event);
+  }
+  assert.equal(h.host.boundsReads, 1);
+  assert.equal(reads, 0);
+});
+
+test('tool input caches the rendered screen transform for the drag, including coalesced samples', t => {
+  const rendered = { cx: 12000, cy: 9000, w: 800, h: 600, zoom: .2, rot: .7, image: [-1,.1,.2,1,900,40] };
+  // The SVG origin includes fractional CSS layout/compositor offsets that are
+  // absent from the ideal camera and the host's top-left corner.
+  const screen = matrix(rendered); screen[4] += 33.375; screen[5] += 47.625;
+  const inverse = inverseAffine(screen);
+  let reads = 0;
+  const cached = screenTransform(() => { reads++; return inverse; });
+  const h = harness(t, true, { contentTransform: bounds => cached(rendered, rendered, bounds) });
+  h.host.bounds = { ...h.host.bounds, left: 33, top: 47 };
+  const point = [12345, 9876], end = [point[0]-3, point[1]-3];
+  const eventAt = point => { const [clientX,clientY] = applyAffine(screen, point); return { clientX,clientY }; };
+  h.send('pointerdown', eventAt(point));
+  h.send('pointermove', { ...eventAt(end), getCoalescedEvents: () => [eventAt(point), eventAt(end)] });
+  h.send('pointerup', eventAt(end));
+  assert.equal(reads, 1, 'one rendered transform for an unchanged camera and bounds');
+  for (const [actual, expected] of [[h.calls.press[0],point],[h.calls.drag[0],end],[h.calls.release[0],end],
+    ...h.calls.drag[0].coalesced.map((p,i) => [p,i ? end : point])]) {
+    assert.ok(Math.abs(actual.x-expected[0]) < 1e-9);
+    assert.ok(Math.abs(actual.y-expected[1]) < 1e-9);
+  }
+  h.send('pointermove'); assert.equal(reads, 1, 'hover uses the live mathematical view without an SVG read');
+});
+
+test('180 tool moves reuse the CTM; camera, settlement, scroll, resize and a new press refresh it', t => {
+  let live = { cx: 0, cy: 0, w: 800, h: 600, zoom: 1, rot: 0 }, rendered = live;
+  let reads = 0;
+  const cached = screenTransform(() => { reads++; return inverseAffine(matrix(live)); });
+  const h = harness(t, true, { getView: () => live, contentTransform: bounds => cached(live, rendered, bounds) });
+  h.send('pointerdown');
+  for (let i=0; i<180; i++) h.send('pointermove', { clientX: i, clientY: i });
+  h.send('pointerup'); assert.equal(reads, 1);
+  h.send('pointerdown'); assert.equal(reads, 2, 'new interaction refreshes repositioned hosts');
+  live = { ...live, zoom: 2 };
+  h.send('pointermove'); assert.equal(reads, 3);
+  assert.deepEqual([h.calls.drag.at(-1).x,h.calls.drag.at(-1).y], [-150,-100]);
+  rendered = live;
+  h.send('pointermove'); assert.equal(reads, 4, 'settling the SVG also invalidates browser precision');
+  for (const event of ['scroll','resize']) {
+    h.window.dispatchEvent(new Event(event));
+    h.send('pointermove');
+  }
+  assert.equal(reads, 6);
+  h.send('pointerup'); assert.equal(reads, 6);
+});
+
+test('an unavailable rendered transform is retried rather than cached', () => {
+  const view = { cx: 0, cy: 0, w: 800, h: 600, zoom: 1, rot: 0 }, bounds = {};
+  let reads = 0;
+  const cached = screenTransform(() => ++reads === 1 ? null : inverseAffine(matrix(view)));
+  assert.equal(cached(view, view, bounds), null);
+  assert.deepEqual(cached(view, view, bounds), inverseAffine(matrix(view)));
+  cached(view, view, bounds);
+  assert.equal(reads, 2);
+});
+
+test('a tool press flushes pending navigation, settles rendering, then samples its transform', t => {
+  let current = { cx: 0, cy: 0, w: 800, h: 600, zoom: 1, rot: 0 };
+  const order = [];
+  const h = harness(t, false, {
+    getView: () => current,
+    setView: next => { current = next; order.push('publish'); },
+    beforepress: () => order.push('settle'),
+    contentTransform: () => { order.push('transform'); return inverseAffine(matrix(current)); },
+  });
+  h.send('wheel', { clientX: 100, clientY: 100, deltaX: 0, deltaY: 2, deltaMode: 0, ctrlKey: true });
+  assert.deepEqual(order, []);
+  h.send('pointerdown');
+  assert.deepEqual(order, ['publish','settle','transform']);
+  const expected = applyAffine(inverseAffine(matrix(current)), [100,100]);
+  assert.deepEqual([h.calls.press[0].x,h.calls.press[0].y], expected);
+  // Navigation may also arrive while a click is held; release samples the
+  // newly published rendered camera instead of stale pointerdown coordinates.
+  h.send('wheel', { deltaX: 0, deltaY: -2, deltaMode: 0, ctrlKey: true });
+  h.send('pointerup');
+  const released = applyAffine(inverseAffine(matrix(current)), [100,100]);
+  assert.deepEqual([h.calls.click[0].x,h.calls.click[0].y], released);
 });
 
 for (const end of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {

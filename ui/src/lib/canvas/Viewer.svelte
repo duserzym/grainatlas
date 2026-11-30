@@ -7,7 +7,7 @@
   // zooms about the cursor, two-finger scroll pans, pinch zooms (ctrl+wheel in
   // Chromium, gesture events in WebKit), drag pans, double-click fits, arrows
   // nudge; a click without movement goes to the active tool.
-  import { onMount, untrack, type Snippet } from 'svelte';
+  import { flushSync, onMount, untrack, type Snippet } from 'svelte';
   import { registerZoomView } from '../zoom';
   import type { Core, RawImage } from '../core/core';
   import { imageTransform, identity, applyAffine, pointBounds } from '../image-edits';
@@ -21,6 +21,7 @@
   import { ringLuminance, RingPixels } from './contrast';
   import { framePaint } from './frame-paint';
   import { overlayCamera, overlayDelta, OVERLAY_MARGIN } from './overlay-camera';
+  import { screenTransform } from './screen-transform';
 
   /** A point on the canvas: `x`, `y` in mosaic pixels, `sx`, `sy` on screen. */
   export type CanvasPoint = ViewPoint;
@@ -104,6 +105,7 @@
 
   let host: HTMLDivElement;
   let canvas: HTMLCanvasElement;
+  let overlayRoot: SVGGElement;
   let cache: TileCache | null = null;
   let size = $state({ w: 800, h: 600 });
   let tileScene = 0;
@@ -158,6 +160,18 @@
   const rendered = $derived(overlayView ?? v);
   const m = $derived(matrix(rendered));
   const delta = $derived(overlayDelta(v, rendered));
+  const toolTransform = screenTransform(() => {
+    // Flush/read only when a camera or the host bounds changed, never for each
+    // vertex/path sample. Retain the rendered origin and browser precision.
+    return timed('tool.screen-transform', () => {
+      flushSync();
+      const inverse = overlayRoot?.getScreenCTM()?.inverse();
+      if (!inverse) return null;
+      const transform: [number, number, number, number, number, number] =
+        [inverse.a, inverse.b, inverse.c, inverse.d, inverse.e, inverse.f];
+      return transform.every(Number.isFinite) ? transform : null;
+    });
+  });
   const camera = overlayCamera({
     read: () => untrack(() => v),
     publish: (next) => { view = next; },
@@ -323,7 +337,9 @@
       fit: () => fitAll(),
       rotate,
       oncameraactive: (active) => camera.hold(active),
-      onpress: (p) => { camera.settle(); return onpress?.(p) ?? false; },
+      beforepress: () => flushSync(() => camera.settle()),
+      contentTransform: bounds => toolTransform(v, rendered, bounds),
+      onpress: (p) => onpress?.(p) ?? false,
       ondrag: (p) => ondrag?.(p),
       onrelease: (p) => onrelease?.(p),
       oncancel: () => oncancel?.(),
@@ -397,7 +413,7 @@
     {/if}
     <div class:paint-surface={!!grainOverlay} data-testid="spot-paint-surface">
       <svg class="overlay" width={size.w} height={size.h}>
-        <g transform="matrix({m.join(' ')})">
+        <g bind:this={overlayRoot} transform="matrix({m.join(' ')})">
           {@render overlay?.(rendered)}
           {#if imageEdits}<g transform="scale({1/umPerPx})"><ImageEditOverlay edits={imageEdits} width={ext.w*umPerPx} height={ext.h*umPerPx} /></g>{/if}
           {@render imageControls?.(rendered)}

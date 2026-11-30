@@ -66,6 +66,7 @@ export function create(app) {
     set mode(v){changeAddMode(v);}, get mode(){return effectiveAddMode;}, get options(){return addModeOptions;},
     set pixels(v){addNeedsPixels=!v;}, activate:activateTool, get preview(){return addPreview;}, get box(){return addBox;},
     get points(){return vertexDrag?.points;}, finish:finishLasso,
+    get lasso(){return lasso;}, get hover(){return lassoHover;}, set hover(p){lassoHover=p;},
     defer(){core.grainAt=()=>new Promise(r=>{resolver=r;});}, resolve(){resolver(polygonGrain([[0,0],[80,0],[80,80],[0,80]]));},
   };
 }`;
@@ -74,6 +75,30 @@ const compiled=compileModule(js,{filename:'add-grain-gesture.svelte.ts',generate
   .replaceAll("'svelte/internal/client'",JSON.stringify(import.meta.resolve('svelte/internal/client')));
 const {create}=await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 const point=([x,y],ev={})=>({x,y,sx:x,sy:y,ev});
+
+test('two rendered Add grain corners replace the approximate hover endpoint and retain the short draft', async () => {
+  const app=current(), project=syncFixture();
+  app.loadingProject=true;app.project=project;app.adopt(project);app.viewMode=false;
+  app.link.syncAutomatically=false;app.areaId='a';app.tool='grain-add';app.loadingProject=false;app.clearHistory();
+  const before=copy(app.fullProject().grainatlas_ui);
+  const h=create(app);h.pixels=false;h.mode='draw';
+  h.press(point([0,0]));await h.release(point([0,0]));
+  // Hover and the rendered SVG inverse can disagree by a floating-point unit.
+  // This is a drawing endpoint, never a third accepted corner.
+  h.hover=[80+1e-7,0];
+  h.press(point([80,0]));await h.release(point([80,0]));
+  assert.deepEqual(h.lasso.pts,[[0,0],[80,0]]);
+  assert.deepEqual(h.hover,[80,0]);
+  assert.equal(new Set([...h.lasso.pts,h.hover].map(p=>p.join(','))).size,2);
+  await h.finish();
+  assert.deepEqual(h.lasso.pts,[[0,0],[80,0]]);
+  assert.equal(h.preview.status,'idle');assert.equal(app.canUndo,false);
+  assert.deepEqual(copy(app.fullProject().grainatlas_ui),before);
+  for (const p of [[80,80],[0,80]]) { h.press(point(p));await h.release(point(p)); }
+  await h.finish();assert.equal(h.preview.status,'ready');
+  assert.deepEqual(copy(app.fullProject().grainatlas_ui),before);
+  h.cancel();assert.equal(app.canUndo,false);
+});
 
 test('Canvas Add grain modes preview, adjust, append one outbox grain and undo exactly without changing registered data',async()=>{
   const app=current(), project=syncFixture(), memory=new Map();
