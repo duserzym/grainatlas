@@ -5,14 +5,24 @@
 // so a re-tone can never leave stale tiles behind.
 
 import type { Core, RawImage } from '../core/core';
+import { tileBitmap } from './tile-pixels';
+import { timedAsync } from '../sync-perf';
 
 export const BITMAP_BUDGET = 96 * 1024 * 1024;
 export const RAW_BUDGET = 32 * 1024 * 1024;
+export const TILE_CONCURRENCY = 2;
+export type Tile = { area: string; level: number; col: number; row: number };
+const keyOf = (t: Tile) => `${t.area}/${t.level}/${t.col}/${t.row}`;
+type Job = { tile: Tile; finish: () => void; required: boolean };
 
 export class TileCache {
   private raw = new Map<string, RawImage>();
   private bmp = new Map<string, ImageBitmap>();
   private inflight = new Map<string, Promise<void>>();
+  private queued = new Map<string, Job>();
+  private active = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private priority = new Map<string, number>();
   private lut: Uint8Array = identity();
   private lutKey = 'id';
   private gen = 0;
@@ -24,14 +34,26 @@ export class TileCache {
   private bitmapBudget: number;
   private rawBudget: number;
 
-  constructor(core: Pick<Core, 'pyramidTile'>, bitmapBudget = BITMAP_BUDGET, rawBudget = RAW_BUDGET) {
+  constructor(core: Pick<Core, 'pyramidTile'>, bitmapBudget = BITMAP_BUDGET, rawBudget = RAW_BUDGET,
+    private bitmap = tileBitmap) {
     this.core = core;
     this.bitmapBudget = bitmapBudget;
     this.rawBudget = rawBudget;
   }
 
   memoryReport() {
-    return { bitmapBytes: this.bitmapBytes, rawBytes: this.rawBytes };
+    return { bitmapBytes: this.bitmapBytes, rawBytes: this.rawBytes, active: this.active, queued: this.queued.size };
+  }
+
+  /** Latest viewport, centre first. Drop obsolete queued work before starting
+   * another core/decode task; already running work remains bounded to two. */
+  viewport(tiles: Tile[]) {
+    this.priority = new Map(tiles.map((tile, i) => [keyOf(tile), i]));
+    for (const [key, job] of this.queued) if (!job.required && !this.priority.has(key)) {
+      this.queued.delete(key);
+      this.inflight.delete(key);
+      job.finish();
+    }
   }
 
   /** Only use already cached tiles for coarser-level fallback. Never request a level here. */
@@ -49,7 +71,7 @@ export class TileCache {
   setLut(lut: Uint8Array) {
     const key = Array.from(lut.subarray(0, 256)).join(',');
     if (key === this.lutKey) return;
-    this.lut = lut;
+    this.lut = lut.slice();
     this.lutKey = key;
     for (const b of this.bmp.values()) b.close();
     this.bmp.clear();
@@ -64,6 +86,11 @@ export class TileCache {
     this.bitmapBytes = 0;
     this.raw.clear();
     this.rawBytes = 0;
+    for (const job of this.queued.values()) job.finish();
+    this.queued.clear();
+    this.priority.clear();
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
     this.inflight.clear();
   }
 
@@ -72,10 +99,11 @@ export class TileCache {
     const b = this.peek(area, level, col, row);
     if (b) return b;
     if (!this.inflight.has(k)) {
-      const p: Promise<void> = this.load(k, area, level, col, row).finally(() => {
-        if (this.inflight.get(k) === p) this.inflight.delete(k);
-      });
+      let finish!: () => void;
+      const p = new Promise<void>(resolve => { finish = resolve; });
       this.inflight.set(k, p);
+      this.queued.set(k, { tile: { area, level, col, row }, finish, required: false });
+      this.pump();
     }
     return null;
   }
@@ -84,10 +112,35 @@ export class TileCache {
   async ready(area: string, level: number, col: number, row: number): Promise<ImageBitmap> {
     const bitmap = this.get(area, level, col, row);
     if (bitmap) return bitmap;
-    await this.inflight.get(`${area}/${level}/${col}/${row}`);
+    const key = `${area}/${level}/${col}/${row}`;
+    const job = this.queued.get(key);
+    if (job) job.required = true;
+    await this.inflight.get(key);
     const loaded = this.peek(area, level, col, row);
     if (!loaded) throw new Error(`Image tile ${area}/${level}/${col}/${row} could not be loaded`);
     return loaded;
+  }
+
+  private pump() {
+    if (this.timer !== null || this.active >= TILE_CONCURRENCY || !this.queued.size) return;
+    // Task boundaries also let WebKit deliver input between completed tiles.
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const next = [...this.queued].sort(([a, x], [b, y]) =>
+        (x.required ? -1 : this.priority.get(a) ?? Infinity) - (y.required ? -1 : this.priority.get(b) ?? Infinity))[0];
+      if (!next) return;
+      const [key, job] = next, pending = this.inflight.get(key);
+      this.queued.delete(key);
+      this.active++;
+      const { area, level, col, row } = job.tile;
+      void this.load(key, area, level, col, row).catch(() => {}).finally(() => {
+        this.active--;
+        if (this.inflight.get(key) === pending) this.inflight.delete(key);
+        job.finish();
+        this.pump();
+      });
+      this.pump();
+    }, 0);
   }
 
   private async load(k: string, area: string, level: number, col: number, row: number) {
@@ -95,7 +148,7 @@ export class TileCache {
     let r = this.raw.get(k);
     if (!r) {
       try {
-        r = await this.core.pyramidTile(area, level, col, row);
+        r = await timedAsync('tile-core', () => this.core.pyramidTile(area, level, col, row));
       } catch {
         return;
       }
@@ -111,16 +164,8 @@ export class TileCache {
     }
     if (this.raw.has(k)) { this.raw.delete(k); this.raw.set(k, r); }
     const lut = this.lut;
-    const rgba = new Uint8ClampedArray(r.w * r.h * 4);
-    const d = r.data;
-    for (let i = 0, j = 0; i < d.length; i++, j += 4) {
-      const v = lut[d[i]];
-      rgba[j] = v;
-      rgba[j + 1] = v;
-      rgba[j + 2] = v;
-      rgba[j + 3] = 255;
-    }
-    const bmp = await createImageBitmap(new ImageData(rgba, r.w, r.h));
+    const raw = r;
+    const bmp = await timedAsync('tile-bitmap', () => this.bitmap(raw, lut));
     if (lut !== this.lut || gen !== this.gen) {
       bmp.close();
       if (gen === this.gen) this.onLoad();

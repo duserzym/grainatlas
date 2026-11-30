@@ -39,6 +39,8 @@ export interface GestureOptions {
   host: HTMLElement;
   getView(): View;
   setView(v: View): void;
+  /** Image paint in the same coalesced camera frame, after publishing the view. */
+  onviewframe?(): void;
   /** Fit the content (double-click, key 0). */
   fit(): void;
   /** Rotation gestures (alt+wheel, two-finger rotate); off for the layout preview. */
@@ -56,6 +58,8 @@ export interface GestureOptions {
   onhover?(p: ViewPoint | null): void;
   /** Arrow keys nudge the view unless this returns false (e.g. a selection moves instead). */
   canNudge?(): boolean;
+  /** A held pan/pinch cannot refresh its cached overlay during an input pause. */
+  oncameraactive?(active: boolean): void;
 }
 
 /** Zoom speed for one pixel of wheel delta (mouse) and for pinch deltas. */
@@ -98,7 +102,7 @@ function isTyping(t: EventTarget | null) {
 /** Attaches the gestures to `o.host`; returns the detach function. */
 export function attachGestures(o: GestureOptions): () => void {
   const host = o.host;
-  const view = frameView(o.getView, o.setView);
+  const view = frameView(o.getView, next => { o.setView(next); o.onviewframe?.(); });
   if (!host.hasAttribute('tabindex')) host.tabIndex = 0;
   let spaceDown = false;
   let inside = false;
@@ -109,8 +113,22 @@ export function attachGestures(o: GestureOptions): () => void {
   let last = { x: 0, y: 0 };
   const touches = new Map<number, { x: number; y: number }>();
   let pinch: { d: number; a: number } | null = null;
+  let cameraActive = false;
+  function cameraActivity() {
+    const active = mode === 'pan' || pinch !== null || gesture !== null;
+    if (active !== cameraActive) { cameraActive = active; o.oncameraactive?.(active); }
+  }
 
-  const rect = () => host.getBoundingClientRect();
+  // SVG/style updates must not force layout in the next wheel/pinch handler.
+  // Bounds change on resize/scroll/entry, not on camera movement. A fresh press
+  // also handles a host repositioned between unrelated tool interactions.
+  let bounds: DOMRect | undefined;
+  const invalidateBounds = () => { bounds = undefined; };
+  const rect = () => bounds ??= host.getBoundingClientRect();
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(invalidateBounds);
+  resize?.observe(host);
+  window.addEventListener('resize', invalidateBounds);
+  window.addEventListener('scroll', invalidateBounds, true);
   const pt = (e: PointerEvent | MouseEvent): ViewPoint => {
     const r = rect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
@@ -122,6 +140,8 @@ export function attachGestures(o: GestureOptions): () => void {
 
   function down(e: PointerEvent) {
     if (onUi(e) || (e.button !== 0 && e.button !== 1)) return;
+    invalidateBounds();
+    view.flush();
     host.focus({ preventScroll: true });
     // Keep focus here and suppress native text/image drags (especially WebView2).
     e.preventDefault();
@@ -133,12 +153,14 @@ export function attachGestures(o: GestureOptions): () => void {
       activePointer = null;
       const [a, b] = [...touches.values()];
       pinch = touches.size === 2 ? { d: Math.hypot(b.x - a.x, b.y - a.y), a: Math.atan2(b.y - a.y, b.x - a.x) } : null;
+      cameraActivity();
       return;
     }
     activePointer = e.pointerId;
     start = last = { x: e.clientX, y: e.clientY };
     if (e.button === 1 || spaceDown) {
       mode = 'pan';
+      cameraActivity();
       e.preventDefault();
       return;
     }
@@ -164,7 +186,10 @@ export function attachGestures(o: GestureOptions): () => void {
       const p = pt(e);
       p.coalesced = e.getCoalescedEvents?.().map(pt);
       o.ondrag?.(p);
-    } else if (mode === 'maybe' && Math.hypot(e.clientX - start.x, e.clientY - start.y) > CLICK_SLOP) mode = 'pan';
+    } else if (mode === 'maybe' && Math.hypot(e.clientX - start.x, e.clientY - start.y) > CLICK_SLOP) {
+      mode = 'pan';
+      cameraActivity();
+    }
     if (mode === 'pan') set(panBy(view.get(), e.clientX - last.x, e.clientY - last.y));
     last = { x: e.clientX, y: e.clientY };
     if (mode === 'none' && !onUi(e)) o.onhover?.(pt(e));
@@ -178,6 +203,7 @@ export function attachGestures(o: GestureOptions): () => void {
     const finished = e.pointerId === activePointer ? mode : 'none';
     mode = 'none';
     activePointer = null;
+    cameraActivity();
     if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
     if (finished === 'tool') o.onrelease?.(pt(e));
     else if (finished === 'maybe') o.onclick?.(pt(e));
@@ -198,12 +224,15 @@ export function attachGestures(o: GestureOptions): () => void {
     const tool = mode === 'tool';
     touches.delete(e.pointerId);
     mode = 'none'; activePointer = null; pinch = null;
+    cameraActivity();
     if (host.hasPointerCapture?.(e.pointerId)) host.releasePointerCapture(e.pointerId);
     if (tool) o.oncancel?.();
   }
 
   function blur() {
     for (const pointerId of [...touches.keys()]) cancel({ pointerId } as PointerEvent);
+    gesture = null;
+    cameraActivity();
     spaceDown = false;
   }
 
@@ -241,6 +270,7 @@ export function attachGestures(o: GestureOptions): () => void {
   function gstart(e: Event) {
     e.preventDefault();
     gesture = { scale: 1, rot: 0 };
+    cameraActivity();
   }
   function gchange(e: Event) {
     e.preventDefault();
@@ -256,6 +286,7 @@ export function attachGestures(o: GestureOptions): () => void {
   function gend(e: Event) {
     e.preventDefault();
     gesture = null;
+    cameraActivity();
   }
 
   function dbl(e: MouseEvent) {
@@ -293,7 +324,7 @@ export function attachGestures(o: GestureOptions): () => void {
     }
   }
 
-  const enter = () => (inside = true);
+  const enter = () => { inside = true; invalidateBounds(); };
   const leave = () => {
     inside = false;
     o.onhover?.(null);
@@ -318,6 +349,9 @@ export function attachGestures(o: GestureOptions): () => void {
   return () => {
     blur();
     view.clear();
+    resize?.disconnect();
+    window.removeEventListener('resize', invalidateBounds);
+    window.removeEventListener('scroll', invalidateBounds, true);
     host.removeEventListener('pointerdown', down);
     host.removeEventListener('pointermove', move);
     host.removeEventListener('pointerup', up);

@@ -16,8 +16,14 @@ export function frameView(read: () => View, publish: (view: View) => void,
     if (pending && current !== base) clear();
     return pending ?? current;
   };
+  const flush = () => {
+    const next = get(), changed = pending !== null;
+    clear();
+    if (changed) publish(next);
+  };
   return {
     get,
+    flush,
     set(view: View) {
       get();
       base ??= read();

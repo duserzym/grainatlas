@@ -62,7 +62,7 @@ function budgets(value: Awaited<ReturnType<typeof moves>>, trace: Awaited<Return
 async function blankPoints(page: Page, count: number) {
   return page.getByRole('application',{name:'Mosaic canvas'}).evaluate((host,count)=>{
     const rect=host.getBoundingClientRect(),space=document.querySelector('[data-testid="canvas-um-space"]') as SVGGElement;
-    const matrix=space.getScreenCTM()!,inverse=matrix.inverse(),spots=[...space.querySelectorAll('[data-testid="spot"]')].map(el=>el.getBoundingClientRect());
+    const matrix=space.getScreenCTM()!,inverse=matrix.inverse(),spots=[...host.querySelectorAll('[data-testid="spot"]')].map(el=>el.getBoundingClientRect());
     const result:{x:number;y:number}[]=[];
     for(let row=0;row<18;row++)for(let col=0;col<12;col++) {
       const x=rect.left+rect.width*(.12+col*.045),y=rect.top+rect.height*(.26+row*.03),point=new DOMPoint(x,y).matrixTransform(inverse);

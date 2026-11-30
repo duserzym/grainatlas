@@ -25,7 +25,7 @@ export function create(app) {
   let collapseSpot=null, pressScreen=null, dragCrossedSlop=false, livePrevious=null,
       pendingMoveSnap=null, lastHover=null, snapHint=null, gesture=null, previousSpot=null,
       splitStroke=null, lasso=null, stroke=null, imageDrag=null, imageDraft=null,
-      rectangle=null, drawing=null, queued=null;
+      rectangle=null, drawing=null, queued=null, moveOffset=[0,0];
   const imagePress=()=>false, hoverFrame={flush(){},clear(){}};
   const dragFrame=latestFrame(dragNow,fn=>{queued=fn;return 1;},()=>{queued=null;});
   ${canvas.match(/let vertexDrag = [^\n]+/)[0]}

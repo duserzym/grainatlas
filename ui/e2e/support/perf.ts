@@ -31,7 +31,7 @@ export async function report(kind: string, value: unknown) {
 export function distribution(values: number[]) {
   const sorted = [...values].sort((a, b) => a - b);
   const percentile = (p: number) => sorted.length ? sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)] : null;
-  return { n: sorted.length, median: percentile(0.5), p90: percentile(0.9), max: sorted.at(-1) ?? null };
+  return { n: sorted.length, median: percentile(0.5), p90: percentile(0.9), p95: percentile(0.95), max: sorted.at(-1) ?? null };
 }
 
 export interface TileRequest {
@@ -102,6 +102,14 @@ export async function mockLargeServer(page: Page, options: { measuredSpotIndex?:
       };
       const json = (value: unknown) => fulfill(Buffer.from(JSON.stringify(value)), 'application/json');
       if (request.method === 'OPTIONS') { await fulfill(Buffer.alloc(0), 'text/plain', 204); return; }
+      if (request.method === 'POST' && pathname === '/v1/atlas/projects/revisions') {
+        const { projects } = JSON.parse(request.postData ?? '{}');
+        if (!Array.isArray(projects) || projects.length < 1 || projects.length > 500) {
+          throw new Error('Invalid synthetic project revision request');
+        }
+        await json(projects.includes(projectId) ? [{ project_uuid: projectId, mount_id: mountId, revision: 1 }] : []);
+        return;
+      }
       const session = mockSessionRead(request.method, pathname);
       if (session !== undefined) { await json(session); return; }
       if (request.method === 'GET') {

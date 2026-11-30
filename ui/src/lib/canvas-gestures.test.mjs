@@ -7,11 +7,13 @@ function harness(t, takesDrag = true) {
     .map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const window = new EventTarget(), document = { activeElement: null };
   Object.assign(globalThis, { window, document, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} });
-  const captures = new Set(), calls = { press: [], drag: [], release: [], cancel: 0, click: [] };
+  const captures = new Set(), calls = { press: [], drag: [], release: [], cancel: 0, click: [], hover: [], camera: [] };
   class Host extends EventTarget {
     closest() { return null; }
     hasAttribute() { return false; }
-    getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600 }; }
+    bounds = { left: 0, top: 0, width: 800, height: 600 };
+    boundsReads = 0;
+    getBoundingClientRect() { this.boundsReads++; return this.bounds; }
     focus() { document.activeElement = this; }
     contains(el) { return el === this; }
     setPointerCapture(id) { captures.add(id); }
@@ -23,7 +25,8 @@ function harness(t, takesDrag = true) {
     getView: () => ({ cx: 0, cy: 0, w: 800, h: 600, zoom: 1, rot: 0 }),
     setView: () => {}, fit: () => {},
     onpress: p => { calls.press.push(p); return takesDrag; }, ondrag: p => calls.drag.push(p),
-    onrelease: p => calls.release.push(p), oncancel: () => calls.cancel++, onclick: p => calls.click.push(p),
+    onhover: p => calls.hover.push(p), onrelease: p => calls.release.push(p), oncancel: () => calls.cancel++, onclick: p => calls.click.push(p),
+    oncameraactive: active => calls.camera.push(active),
   });
   t.after(() => {
     detach();
@@ -158,4 +161,46 @@ test('tool drags expose all coalesced pointer samples in view coordinates', t =>
   // The view is centred on 0,0 with a viewport of 800 × 600 at zoom 1.
   assert.deepEqual(h.calls.drag[0].coalesced.map(p => [p.x, p.y]), [[-290, -180], [-250, -140]]);
   assert.deepEqual([h.calls.drag[0].x, h.calls.drag[0].y], [-200, -80]);
+});
+
+
+test('continuous wheel/pinch and hover reuse bounds; scroll, resize, entry and fresh presses revalidate', t => {
+  const h = harness(t);
+  for (let i=0;i<180;i++) h.send('wheel', { deltaX: 0, deltaY: 2, deltaMode: 0, ctrlKey: true });
+  assert.equal(h.host.boundsReads, 1, 'no forced bounds read after each zoom invalidates style');
+  h.host.bounds = { ...h.host.bounds, left: 30, top: 40 };
+  for (const event of ['scroll', 'resize']) {
+    h.window.dispatchEvent(new Event(event)); h.send('pointermove');
+    assert.deepEqual([h.calls.hover.at(-1).sx,h.calls.hover.at(-1).sy], [70,60]);
+  }
+  assert.equal(h.host.boundsReads, 3);
+  h.send('pointerenter'); h.send('pointermove'); assert.equal(h.host.boundsReads, 4);
+  h.send('pointerdown'); assert.equal(h.host.boundsReads, 5);
+  h.send('pointermove', { clientX: 150 }); h.send('pointerup'); assert.equal(h.host.boundsReads, 5);
+});
+
+for (const end of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+  test(`held camera drag stays active until ${end}`, t => {
+    const h = harness(t);
+    h.send('pointerdown', { button: 1 });
+    h.send('pointermove', { clientX: 400 });
+    assert.deepEqual(h.calls.camera, [true]);
+    if (end === 'blur') h.window.dispatchEvent(new Event('blur')); else h.send(end);
+    h.send('lostpointercapture');
+    assert.deepEqual(h.calls.camera, [true, false]);
+  });
+}
+
+test('empty-space pan and touch/native pinches hold the camera until their actual end', t => {
+  const h = harness(t, false);
+  h.send('pointerdown'); h.send('pointermove', { clientX: 200 }); h.send('pointerup');
+  assert.deepEqual(h.calls.camera, [true, false]);
+  h.send('pointerdown', { pointerType: 'touch' });
+  h.send('pointerdown', { pointerType: 'touch', pointerId: 2, clientX: 300 });
+  h.send('pointermove', { pointerType: 'touch', pointerId: 2, clientX: 350 });
+  h.send('pointerup', { pointerId: 2 }); h.send('pointerup');
+  assert.deepEqual(h.calls.camera, [true, false, true, false]);
+  h.send('gesturestart'); h.send('gesturechange', { scale: 1.2, rotation: 0 }); h.send('gestureend');
+  h.send('gesturestart'); h.window.dispatchEvent(new Event('blur'));
+  assert.deepEqual(h.calls.camera, [true, false, true, false, true, false, true, false]);
 });

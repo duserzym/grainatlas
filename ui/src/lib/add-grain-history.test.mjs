@@ -11,6 +11,7 @@ const copy=value=>JSON.parse(JSON.stringify(value));
 const canvas=readFileSync(new URL('../screens/Canvas.svelte',import.meta.url),'utf8');
 const section=(start,end)=>canvas.slice(canvas.indexOf(start),canvas.indexOf(end,canvas.indexOf(start)));
 const source=`
+import { timed } from '${new URL('./sync-perf.ts',import.meta.url).href}';
 import { emptyAddPreview, previewTransition, nextGrainName, namedNewGrain, detectGrainPreview, commitGrainPreview } from '${new URL('./add-grain.ts',import.meta.url).href}';
 import { editedOutline, outlineHandle } from '${new URL('./outline-vertices.ts',import.meta.url).href}';
 import { polygonGrain } from '${new URL('./polygon-edit.ts',import.meta.url).href}';

@@ -1,5 +1,25 @@
 export type Contrast = 'dark' | 'light';
 
+/** Reuse exact displayed pixels across overlapping rings and pointer frames.
+ * Device-pixel blocks are bounded to 2 MiB per viewer. Clear after every image
+ * paint (including late tiles, LUT, preview and camera changes). No SVG pixels
+ * or approximated pyramid samples enter the contrast decision. */
+export class RingPixels {
+  private blocks = new Map<string, ImageData>();
+  private limit: number;
+  constructor(limit = 128) { this.limit = limit; }
+  clear() { this.blocks.clear(); }
+  read(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): ImageData {
+    const key = `${x}/${y}/${w}/${h}`;
+    let block = this.blocks.get(key);
+    if (block) this.blocks.delete(key);
+    else block = ctx.getImageData(x, y, w, h);
+    this.blocks.set(key, block);
+    while (this.blocks.size > this.limit) this.blocks.delete(this.blocks.keys().next().value!);
+    return block;
+  }
+}
+
 /** Display luma, with a dead band so a textured edge doesn't flicker. */
 export function spotContrast(luma: number | null, previous: Contrast = 'light'): Contrast {
   if (luma == null || !Number.isFinite(luma)) return previous;
@@ -12,7 +32,7 @@ export function spotContrast(luma: number | null, previous: Contrast = 'light'):
  * Read only intersecting, canvas-clamped boxes, each at most 64×64 device pixels.
  * No SVG overlays are included. Null means the ring is entirely off canvas.
  */
-export function ringLuminance(canvas: HTMLCanvasElement, sx: number, sy: number, r: number, dpr: number): number | null {
+export function ringLuminance(canvas: HTMLCanvasElement, sx: number, sy: number, r: number, dpr: number, pixels?: RingPixels): number | null {
   if (![sx, sy, r, dpr].every(Number.isFinite) || r < 0 || dpr <= 0) return null;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
@@ -22,13 +42,13 @@ export function ringLuminance(canvas: HTMLCanvasElement, sx: number, sy: number,
   const y0 = Math.max(0, Math.floor(cy - outer)), y1 = Math.min(canvas.height, Math.ceil(cy + outer));
   let sum = 0, count = 0;
   try {
-    for (let y = y0; y < y1; y += 64) for (let x = x0; x < x1; x += 64) {
-      const w = Math.min(64, x1 - x), h = Math.min(64, y1 - y);
+    for (let y = Math.floor(y0 / 64) * 64; y < y1; y += 64) for (let x = Math.floor(x0 / 64) * 64; x < x1; x += 64) {
+      const w = Math.min(64, canvas.width - x), h = Math.min(64, canvas.height - y);
       const near2 = Math.max(x - cx, 0, cx - (x + w)) ** 2 + Math.max(y - cy, 0, cy - (y + h)) ** 2;
       const far2 = Math.max(Math.abs(x - cx), Math.abs(x + w - cx)) ** 2 + Math.max(Math.abs(y - cy), Math.abs(y + h - cy)) ** 2;
       if (near2 > outer2 || far2 < inner2) continue;
-      const { data } = ctx.getImageData(x, y, w, h);
-      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const { data } = pixels ? pixels.read(ctx, x, y, w, h) : ctx.getImageData(x, y, w, h);
+      for (let j = Math.max(0, y0 - y); j < Math.min(h, y1 - y); j++) for (let i = Math.max(0, x0 - x); i < Math.min(w, x1 - x); i++) {
         const d2 = (x + i + 0.5 - cx) ** 2 + (y + j + 0.5 - cy) ** 2;
         if (d2 < inner2 || d2 > outer2) continue;
         const p = (j * w + i) * 4;

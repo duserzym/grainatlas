@@ -1,3 +1,4 @@
+import { decodeTile } from './canvas/tile-pixels';
 import { mountMirror } from './mount-mirror';
 import { boundMirror, relativeTime, mountSession } from './mount-browser';
 import { cacheBundle, readBundle } from './offline-bundles';
@@ -77,25 +78,13 @@ export interface Remote {
 
 /** The pyramid tiles of a published bundle, decoded to grey like the core's tiles. */
 export class RemoteTiles {
-  private canvas: OffscreenCanvas | HTMLCanvasElement | null = null;
   constructor(private r: Remote) {}
 
   async pyramidTile(areaId: string, level: number, col: number, row: number): Promise<RawImage> {
     const area = this.r.atlas.areas.find((a) => a.id === areaId);
     if (!area) throw new Error(`no area ${areaId}`);
     const bytes = await publishedFile(this.r, `${area.path}/${level}/${col}_${row}.webp`);
-    const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/webp' }));
-    const { width: w, height: h } = bmp;
-    if (!this.canvas) this.canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : document.createElement('canvas');
-    this.canvas.width = w;
-    this.canvas.height = h;
-    const ctx = this.canvas.getContext('2d', { willReadFrequently: true }) as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
-    ctx.drawImage(bmp, 0, 0);
-    bmp.close();
-    const rgba = ctx.getImageData(0, 0, w, h).data;
-    const data = new Uint8Array(w * h);
-    for (let i = 0, j = 0; i < data.length; i++, j += 4) data[i] = rgba[j];
-    return { w, h, data };
+    return decodeTile(bytes);
   }
 }
 

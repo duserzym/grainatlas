@@ -481,6 +481,27 @@ capture remains separate under `playwright.screenshots.config.ts`; see
 
 ## Print performance checks
 
+### Port-free viewer checks
+
+`node scripts/bench-viewer.mjs` measures exact displayed-pixel reuse and bounded
+tile dispatch with invented inputs. `GRAINATLAS_PERF_SOURCE=/path/to/export`
+selects an exported source baseline without switching the working tree.
+The same option on `node scripts/bench-spot-drag.mjs` selects the actual Canvas
+selection branch. These are synchronous JavaScript wall timings and operation
+counts; they do not measure GPU readbacks, browser paint or physical input delay.
+
+The supervisor runs `playwright.spot-drag.config.ts` against each built UI with
+the same harness, engine and 1,200-outline/500-spot fixture. The drop report keeps
+handler, microtask, first-rAF, two-rAF and a 250 ms persistence tail separate.
+`PERF_REQUIRE_BOUNDED=1` adds deterministic no-grain-rebuild/no-image-draw gates.
+`playwright.pointer.config.ts` also selects dense viewer navigation and hover
+checks in Chromium and WebKit. See the configs for commands; browser execution
+requires a supervisor-managed port. The composited surface has bounded overscan;
+long pans and large zoom-outs refresh at its coverage boundary to keep geometry
+visible. Those boundary refreshes can still incur SVG paint work.
+
+### Synthetic print measurements
+
 `make windows` cross-builds the Windows x86-64 executable with cargo-xwin and
 `--no-bundle`. Install `cargo-tauri`, `cargo-xwin` and the
 `x86_64-pc-windows-msvc` Rust target first. The supervisor builds the installer.

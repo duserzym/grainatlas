@@ -14,10 +14,13 @@
   import ImageEditOverlay from '../../components/ImageEditOverlay.svelte';
   import type { AreaImageEdits } from '../core/types';
   import type { MosaicJson } from '../core/types';
-  import { TileCache } from './tiles';
+  import { TileCache, type Tile } from './tiles';
   import { type View, fit, matrix, rotateAt, toMosaic, zoomAt } from './view';
   import { attachGestures, type ViewPoint } from './gestures';
-  import { ringLuminance } from './contrast';
+  import { timed } from '../sync-perf';
+  import { ringLuminance, RingPixels } from './contrast';
+  import { framePaint } from './frame-paint';
+  import { overlayCamera, overlayDelta, OVERLAY_MARGIN } from './overlay-camera';
 
   /** A point on the canvas: `x`, `y` in mosaic pixels, `sx`, `sy` on screen. */
   export type CanvasPoint = ViewPoint;
@@ -33,10 +36,15 @@
     onlevel,
     ondraw,
     view = $bindable(),
+    overlayView = $bindable(),
+    cameraMoving = $bindable(false),
     cursor = 'default',
     overlay,
+    grainOverlay,
     imageControls,
     screenOverlay,
+    movingOverlay,
+    pointerOverlay,
     onpress,
     ondrag,
     onrelease,
@@ -64,11 +72,20 @@
     /** The displayed pixels changed, including asynchronously loaded tiles. */
     ondraw?: () => void;
     view?: View;
+    /** Frozen rendering camera; the tool/hit-testing camera remains live. */
+    overlayView?: View;
+    cameraMoving?: boolean;
     cursor?: string;
     overlay?: Snippet<[View]>;
+    /** Dense grain geometry has an independent paint root from committed spots. */
+    grainOverlay?: Snippet<[View]>;
     /** Crop handles and brush cursor stay above image shading. */
     imageControls?: Snippet<[View]>;
     screenOverlay?: Snippet<[View]>;
+    /** Transient geometry, painted independently of the static outlines and image. */
+    movingOverlay?: Snippet<[View]>;
+    /** Small independent HTML/SVG surface for a moving tool cursor. */
+    pointerOverlay?: Snippet<[View]>;
     onpress?: (p: CanvasPoint) => boolean;
     ondrag?: (p: CanvasPoint) => void;
     onrelease?: (p: CanvasPoint) => void;
@@ -89,7 +106,9 @@
   let canvas: HTMLCanvasElement;
   let cache: TileCache | null = null;
   let size = $state({ w: 800, h: 600 });
-  let raf = 0;
+  let tileScene = 0;
+  const ringPixels = new RingPixels();
+  let composite = $state(true);
 
   const ext = $derived(mosaic ? { w: mosaic.w, h: mosaic.h } : (extent ?? { w: 1, h: 1 }));
   const orientation = $derived(imageEdits ? imageTransform(imageEdits, [ext.w, ext.h], umPerPx) : identity);
@@ -136,22 +155,30 @@
       schedule();
     });
   });
-  const m = $derived(matrix(v));
+  const rendered = $derived(overlayView ?? v);
+  const m = $derived(matrix(rendered));
+  const delta = $derived(overlayDelta(v, rendered));
+  const camera = overlayCamera({
+    read: () => untrack(() => v),
+    publish: (next) => { view = next; },
+    render: (next, moving) => { overlayView = next; cameraMoving = moving; },
+  });
+  $effect(() => { if (!cameraMoving) overlayView = v; });
 
   function setView(nv: View) {
-    view = nv;
+    if (composite) camera.move(nv); else camera.immediate(nv);
   }
 
-  function schedule() {
-    if (!raf) raf = requestAnimationFrame(draw);
-  }
+  const imageFrame = framePaint(
+    () => [v, cache, tileScene, size, lut, mosaic, previewBmp, preview, version, areaId], draw);
+  function schedule() { imageFrame.schedule(); }
 
   function draw() {
-    raf = 0;
     if (!canvas || !cache) return;
     try {
-      drawImage(cache);
+      timed('drag.image-draw', () => drawImage(cache!));
     } finally {
+      ringPixels.clear();
       ondraw?.();
     }
   }
@@ -198,15 +225,30 @@
     const y0 = Math.max(0, Math.min(...corners.map((c) => c[1])));
     const x1 = Math.min(mosaic.w, Math.max(...corners.map((c) => c[0])));
     const y1 = Math.min(mosaic.h, Math.max(...corners.map((c) => c[1])));
-    if (x1 <= x0 || y1 <= y0) return;
+    if (x1 <= x0 || y1 <= y0) { cache.viewport([]); return; }
     const T = mosaic.tile_size;
     const span = T * (1 << L);
     const info = levels[L];
     const eps = 0.5 / (vv.zoom * dpr); // hide hairline gaps between tiles
     const r0 = Math.floor(y0 / span), r1 = Math.min(info.rows - 1, Math.floor(y1 / span));
     const c0 = Math.floor(x0 / span), c1 = Math.min(info.cols - 1, Math.floor(x1 / span));
+    const visible: Tile[] = [];
+    for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) visible.push({ area: areaId, level: L, col, row });
+    const midCol = (x0 + x1) / 2 / span - .5, midRow = (y0 + y1) / 2 / span - .5;
+    visible.sort((a, b) => (a.col-midCol)**2 + (a.row-midRow)**2 - (b.col-midCol)**2 - (b.row-midRow)**2);
+    // Warm the overview as well as visible detail. A full pyramid's last level
+    // fits one tile; nonstandard multi-tile last levels still use visible bounds.
+    const coarse: Tile[] = [];
+    if (L !== maxL) {
+      const coarseSpan = T * 2 ** maxL, last = levels[maxL];
+      for (let row = Math.floor(y0/coarseSpan); row <= Math.min(last.rows-1, Math.floor(y1/coarseSpan)); row++)
+        for (let col = Math.floor(x0/coarseSpan); col <= Math.min(last.cols-1, Math.floor(x1/coarseSpan)); col++)
+          coarse.push({ area: areaId, level: maxL, col, row });
+    }
+    cache.viewport([...coarse, ...visible]);
+    for (const t of coarse) cache.get(t.area, t.level, t.col, t.row);
     const got = new Map<string, ImageBitmap | null>();
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) got.set(`${c}/${r}`, cache.get(areaId, L, c, r));
+    for (const t of visible) got.set(`${t.col}/${t.row}`, cache.get(t.area, t.level, t.col, t.row));
     // The backdrop only while some visible tile is still loading.
     if ([...got.values()].some((b) => !b)) drawPreview();
     for (let r = r0; r <= r1; r++) {
@@ -236,7 +278,7 @@
     core;
     cache?.clear();
     cache = new TileCache(core);
-    cache.onLoad = schedule;
+    cache.onLoad = () => { tileScene++; schedule(); };
     cache.setLut(untrack(() => lut));
     schedule();
   });
@@ -259,13 +301,17 @@
   });
 
   onMount(() => {
+    // A keyed area replacement must not inherit the previous area's frozen camera.
+    overlayView = v;
+    cameraMoving = false;
+    // Diagnostic A/B path for the browser harness, never a user GPU setting.
+    composite = !(window as Window & { __GRAINATLAS_LIVE_OVERLAY__?: boolean }).__GRAINATLAS_LIVE_OVERLAY__;
     const unregisterZoom = registerZoomView(host, { zoomBy, fit: fitAll });
     const ro = new ResizeObserver(() => {
       const r = host.getBoundingClientRect();
       const old = size;
       size = { w: Math.max(1, r.width), h: Math.max(1, r.height) };
-      if (view) view = { ...view, w: size.w, h: size.h };
-      else view = fittedView();
+      camera.immediate(view ? { ...view, w: size.w, h: size.h } : fittedView());
       if (old.w !== size.w || old.h !== size.h) schedule();
     });
     ro.observe(host);
@@ -273,9 +319,11 @@
       host,
       getView: () => v,
       setView,
+      onviewframe: () => imageFrame.flush(),
       fit: () => fitAll(),
       rotate,
-      onpress: (p) => onpress?.(p) ?? false,
+      oncameraactive: (active) => camera.hold(active),
+      onpress: (p) => { camera.settle(); return onpress?.(p) ?? false; },
       ondrag: (p) => ondrag?.(p),
       onrelease: (p) => onrelease?.(p),
       oncancel: () => oncancel?.(),
@@ -288,8 +336,11 @@
       unregisterZoom();
       ro.disconnect();
       detach();
-      cancelAnimationFrame(raf);
+      camera.dispose();
+      imageFrame.dispose();
+      ringPixels.clear();
       cache?.clear();
+      previewFor = null;
       previewBmp?.close();
     };
   });
@@ -297,7 +348,10 @@
   // Public helpers for toolbars.
   /** Screen CSS pixels relative to the Viewer, sampling the displayed ring. */
   export function luminanceAt(sx: number, sy: number, r: number): number | null {
-    return canvas ? ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1) : null;
+    return canvas ? ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1, ringPixels) : null;
+  }
+  export function settleOverlay() {
+    camera.settle();
   }
   export function zoomBy(f: number) {
     setView(zoomAt(v, size.w / 2, size.h / 2, f));
@@ -310,11 +364,11 @@
     return {...fit(size.w,size.h,b[2]-b[0],b[3]-b[1]),cx:(b[0]+b[2])/2,cy:(b[1]+b[3])/2,image:orientation};
   }
   export function fitAll() {
-    setView(fittedView());
+    camera.immediate(fittedView());
   }
   export function centerOn(x: number, y: number, zoom?: number) {
     const p=applyAffine(orientation,[x,y]);
-    setView({ ...v, cx: p[0], cy: p[1], zoom: zoom ?? v.zoom });
+    camera.immediate({ ...v, cx: p[0], cy: p[1], zoom: zoom ?? v.zoom });
   }
   export function oneToOne() {
     setView(zoomAt(v, size.w / 2, size.h / 2, 1 / (v.zoom * (window.devicePixelRatio || 1))));
@@ -331,14 +385,33 @@
   data-view
 >
   <canvas bind:this={canvas} style:width="{size.w}px" style:height="{size.h}px"></canvas>
-  <svg class="overlay" width={size.w} height={size.h}>
-    <g transform="matrix({m.join(' ')})">
-      {@render overlay?.(v)}
-      {#if imageEdits}<g transform="scale({1/umPerPx})"><ImageEditOverlay edits={imageEdits} width={ext.w*umPerPx} height={ext.h*umPerPx} /></g>{/if}
-      {@render imageControls?.(v)}
-    </g>
-    {@render screenOverlay?.(v)}
-  </svg>
+  <div class="overlay-layer" class:composited={composite} data-testid="overlay-layer" data-moving={cameraMoving} data-renderer={composite ? 'composited-svg' : 'live-svg'}
+    style:--overlay-margin="{OVERLAY_MARGIN}px"
+    style:transform="matrix3d({delta[0]}, {delta[1]}, 0, 0, {delta[2]}, {delta[3]}, 0, 0, 0, 0, 1, 0, {delta[4]}, {delta[5]}, 0, 1)">
+    {#if grainOverlay}
+      <div class="paint-surface" data-testid="grain-paint-surface">
+        <svg class="overlay" width={size.w} height={size.h}>
+          <g transform="matrix({m.join(' ')})">{@render grainOverlay(rendered)}</g>
+        </svg>
+      </div>
+    {/if}
+    <div class:paint-surface={!!grainOverlay} data-testid="spot-paint-surface">
+      <svg class="overlay" width={size.w} height={size.h}>
+        <g transform="matrix({m.join(' ')})">
+          {@render overlay?.(rendered)}
+          {#if imageEdits}<g transform="scale({1/umPerPx})"><ImageEditOverlay edits={imageEdits} width={ext.w*umPerPx} height={ext.h*umPerPx} /></g>{/if}
+          {@render imageControls?.(rendered)}
+        </g>
+      </svg>
+    </div>
+  </div>
+  {#if screenOverlay}<svg class="screen-overlay" width={size.w} height={size.h}>{@render screenOverlay(v)}</svg>{/if}
+  {@render pointerOverlay?.(v)}
+  {#if movingOverlay}
+    <svg class="overlay moving-overlay" width={size.w} height={size.h} aria-hidden="true">
+      <g transform="matrix({matrix(v).join(' ')})">{@render movingOverlay(v)}</g>
+    </svg>
+  {/if}
 </div>
 
 <style>
@@ -354,10 +427,32 @@
     inset: 0;
     display: block;
   }
-  .overlay {
+  .overlay-layer {
+    position: absolute;
+    inset: calc(-1 * var(--overlay-margin));
+    transform-origin: var(--overlay-margin) var(--overlay-margin);
+    contain: paint;
+  }
+  .composited { will-change: transform; }
+  .overlay-layer .overlay { inset: var(--overlay-margin); }
+  .paint-surface {
+    position: absolute;
+    inset: 0;
+    contain: paint;
+    transform: translateZ(0);
+  }
+  .screen-overlay { pointer-events: none; }
+  .overlay, .screen-overlay {
     position: absolute;
     inset: 0;
     overflow: visible;
+  }
+  .moving-overlay {
+    pointer-events: none;
+    contain: strict;
+    /* Isolate transient SVG paint from the dense static SVG and tile canvas.
+       Chromium/WebKit may composite this surface; no WebGL requirement. */
+    transform: translateZ(0);
   }
   .overlay :global(*) {
     vector-effect: non-scaling-stroke;

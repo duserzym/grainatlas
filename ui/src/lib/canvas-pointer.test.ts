@@ -64,6 +64,19 @@ describe('pointer indices versus ordered brute force',()=>{
     expect(new BoundsGrid([huge,...gs],g=>g.bbox_um).query([0,0,1,1])).toEqual([huge,gs[0]]);
     expect(grid.query([-1e9,-1e9,1e9,1e9])).toEqual(gs);
   });
+  it('matches containment at 1,050 grains, including concavity, overlaps, edges and artifacts',()=>{
+    const gs=Array.from({length:1050},(_,i)=>grain(i));
+    const concave={...grain(0),polygon_um:[[0,0],[80,0],[80,20],[20,20],[20,60],[0,60]] as Grain['polygon_um']};
+    gs.splice(0,3,{...concave,id:'artifact',artifact:'speck'},concave,{...grain(0),id:'overlap'});
+    const grid=new BoundsGrid(gs,g=>g.bbox_um),rand=random();
+    const points=Array.from({length:2000},()=>[rand()*105100-100,rand()*100-20]);
+    points.push([0,0],[80,60],[20,20],[40,40],[0,30],[80,30],[20,60]);
+    for(const [x,y] of points) for(const artifacts of [false,true]) {
+      const candidates=grid.query([x,y,x,y]);
+      expect(grainAt(candidates,x,y,artifacts)).toEqual(grainAt(gs,x,y,artifacts));
+      expect(candidates.length).toBeLessThanOrEqual(3);
+    }
+  });
   it('rebuilds after edits, undo, area replacement, sizes and previous spot changes',()=>{
     const original=grain(0), moved={...original,centroid_um:[900,900] as [number,number]};
     expect(new SnapIndex([original],80).nearest(900,900,1,null)).toBeNull();
