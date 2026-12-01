@@ -1931,3 +1931,300 @@ test('reopening 3,000 registered grains with pending additions chooses a bounded
   assert.equal(results[1].reads, results[0].reads);
   t.diagnostic(`Synthetic reopen ${n} rows, previous snapshot decision versus fixed delta: ${JSON.stringify(results)}`);
 });
+
+test('fresh database edit hydrates 3,000 current rows over stale bundle outlines and uploads only a later genuine edit', async t => {
+  const { session, base, hashes } = quietSession('synthetic-fresh-phantom');
+  const { oversightSession } = await import('./oversight.ts');
+  const { applyChanges, changeCounts, diffElements } = await import('./sync.ts');
+  const previousScope = oversightSession.state; oversightSession.set(null);
+  t.after(() => { session.dispose(); app.remote = null; oversightSession.set(previousScope); });
+  app.link.syncAutomatically = false;
+  const uuid = app.project.uuid, template = base.grains[0], count = 3000;
+  base.grains = Array.from({ length: count }, (_, i) => ({ ...structuredClone(template), id: `grain-${i}`, number: i + 1, server_id: `server-${i}`, split_from: [], retired: false, children: [] }));
+  base.spots = Array.from({ length: 257 }, (_, i) => ({ id: `spot-${i}`, area_id: 'area', name: `Synthetic ${i}`, grain_id: 'grain-0', x_um: 2, y_um: 2, diameter_um: 1, project_uuid: uuid, server_id: `server-spot-${i}`, kind: 'spot', comment: '', acquisition_ids: ['synthetic-measurement'] }));
+  app.grains = { area: base.grains.map(g => ({ ...g, polygon_um: g.polygon_um.map(([x, y]) => [x, y]) })) };
+  // Both stale bundle outlines differ meaningfully, beyond representation noise.
+  app.grains.area[0] = { ...app.grains.area[0], polygon_um: [[0, 0], [8, 0], [0, 8]] };
+  app.grains.area[1] = { ...app.grains.area[1], polygon_um: [[0, 0], [7, 0], [0, 7], [1, 2]] };
+  app.spots = base.spots.map(({ server_id, project_uuid, acquisition_ids, ...spot }) => spot);
+  const before = changeCounts(diffElements(base, session.elements));
+  assert.equal(before.grains, 2);
+  session.draft = null; storage.clear();
+  app.remote = { server: 'https://quiet.test', projectId: uuid, readOnly: false, version: 1, pixelsSignature: pixelSignature(source) };
+  const status = { project_uuid: uuid, mount_id: 'mount', revision: 63, atlas_version: 1, can_edit: true, hashes, counts: { grains: count, spots: 257, labels: 0 } };
+  let server = { ...structuredClone(base), revision: 63, hashes }, reads = 0, lookups = 0, writes = 0;
+  session.api = async () => ({ lookup: async () => { lookups++; return { ...status, revision: server.revision }; },
+    elements: async () => { reads++; return structuredClone(server); },
+    sync: async (_mount, body) => {
+      writes++; assert.equal(body.mode, 'delta');
+      assert.deepEqual(body.grains.retire, []);
+      if (writes === 1) {
+        assert.deepEqual(body.grains.upsert, []);
+        assert.equal(body.spots.upsert.length, 1); assert.equal(body.spots.upsert[0].id, 'spot-0');
+      } else {
+        assert.deepEqual(body.spots.upsert, []);
+        assert.equal(body.grains.upsert.length, 1); assert.equal(body.grains.upsert[0].id, 'grain-0');
+      }
+      server = { ...applyChanges(server, body), revision: 63 + writes, hashes };
+      server.spots = server.spots.map(s => ({ ...s, project_uuid: uuid, acquisition_ids: ['synthetic-measurement'] }));
+      server.grains = server.grains.map(g => ({ ...g, project_uuid: uuid }));
+      return { ...quietReply(body, 63 + writes), previous_revision: 62 + writes };
+    } });
+  session.opened(); const start = performance.now(); await session.check(); flushWrites();
+  assert.equal(session.error, ''); assert.equal(writes, 0);
+  assert.deepEqual(session.counts, { spots: 0, grains: 0, labels: 0 });
+  assert.deepEqual(app.grains.area[0].polygon_um, base.grains[0].polygon_um);
+  assert.deepEqual(app.grains.area[1].polygon_um, base.grains[1].polygon_um);
+  assert.equal(session.draft.pending, null); assert.equal(session.draft.base_revision, 63);
+  assert.equal(session.text, 'Up to date'); assert.equal(session.unsynced, false);
+  assert.equal(reads, 1); assert.equal(lookups, 1);
+  t.diagnostic(`Fresh 3000 grains/257 spots: before and after 1 lookup + 1 elements read, 0 writes; hydrate ${(performance.now() - start).toFixed(1)} ms; stale-bundle changes ${before.grains} -> 0`);
+  app.spots = app.spots.map((s, i) => i ? s : { ...s, name: 'Genuine user edit' }); session.track();
+  assert.deepEqual(session.counts, { spots: 1, grains: 0, labels: 0 });
+  await session.sync();
+  assert.equal(writes, 1); assert.equal(session.error, '');
+  assert.deepEqual(session.counts, { spots: 0, grains: 0, labels: 0 });
+  app.grains = { area: app.grains.area.map((g, i) => i ? g : { ...g, polygon_um: [[0, 0], [10, 0], [0, 11]] }) }; session.track();
+  assert.deepEqual(session.counts, { spots: 0, grains: 1, labels: 0 });
+  await session.sync();
+  assert.equal(writes, 2); assert.equal(session.error, '');
+  assert.deepEqual(session.counts, { spots: 0, grains: 0, labels: 0 });
+});
+
+test('ambiguous legacy outline and registered spot changes persist through open and must be reviewed before any upload', async t => {
+  const { session, base, hashes } = quietSession('synthetic-legacy-phantom');
+  const { pendingElements } = await import('./drafts.ts');
+  const { oversightSession } = await import('./oversight.ts');
+  const previousScope = oversightSession.state; oversightSession.set(null);
+  t.after(() => { session.dispose(); oversightSession.set(previousScope); });
+  app.link.syncAutomatically = false;
+  addQuietSpot(); base.spots = JSON.parse(JSON.stringify(app.spots)).map(s => ({ ...s, project_uuid: app.project.uuid, acquisition_ids: ['measurement'] }));
+  app.spots = app.spots.map(s => ({ ...s, name: 'Possible genuine rename', grain_id: null }));
+  app.grains = { area: app.grains.area.map(g => ({ ...g, polygon_um: [[0, 0], [20, 0], [0, 20]] })) };
+  const pending = pendingElements(session.elements), old = { ...session.draft, synced: false, base, base_seen: pending, pending, changes: { spots: 1, grains: 1, labels: 0 } };
+  delete old.element_semantics;
+  storage.set(`grainatlas.draft.${app.project.uuid}`, JSON.stringify(old));
+  const status = structuredClone(session.status), server = { ...structuredClone(base), revision: 1, hashes };
+  let writes = 0;
+  session.api = async () => ({ lookup: async () => status, elements: async () => structuredClone(server), sync: async () => { writes++; throw new Error('Must review first'); } });
+  session.opened(); await session.check(); flushWrites();
+  assert.equal(app.spots[0].name, 'Possible genuine rename'); assert.equal(app.spots[0].grain_id, null);
+  assert.deepEqual(app.grains.area[0].polygon_um, pending.grains[0].polygon_um);
+  assert.equal(session.draft.review_required.length, 2);
+  await session.sync();
+  assert.equal(writes, 0); assert.equal(session.dialog, 'review');
+  assert.equal(session.review.merge.differences.filter(d => d.collision).length, 2);
+  assert.ok(session.review.merge.differences.filter(d => d.collision).every(d => !d.bothAllowed));
+  assert.equal(JSON.parse(storage.get(`grainatlas.draft.${app.project.uuid}`)).review_required.length, 2);
+});
+
+test('fresh provenance survives a failed read and reopen, retaining a user edit and requiring a choice for a concurrent outline edit', async t => {
+  const { session, base, hashes } = quietSession('synthetic-fresh-retry');
+  const { oversightSession } = await import('./oversight.ts');
+  const previousScope = oversightSession.state; oversightSession.set(null);
+  t.after(() => { session.dispose(); app.remote = null; oversightSession.set(previousScope); });
+  app.link.syncAutomatically = false;
+  session.draft = null; storage.clear();
+  app.remote = { server: 'https://quiet.test', projectId: app.project.uuid, readOnly: false, version: 1, pixelsSignature: pixelSignature(source) };
+  const status = { project_uuid: app.project.uuid, mount_id: 'mount', revision: 63, atlas_version: 1, can_edit: true, hashes };
+  session.api = async () => ({ lookup: async () => status, elements: async () => { throw new Error('Synthetic interrupted read'); } });
+  session.opened(); await session.check(); flushWrites();
+  assert.ok(session.draft.bundle_base, 'the original bundle baseline survives before any successful read');
+  const edited = [[0, 0], [14, 0], [0, 14]];
+  app.grains = { area: app.grains.area.map(g => ({ ...g, polygon_um: edited })) }; session.track(); flushWrites();
+  const server = { ...structuredClone(base), revision: 63, hashes };
+  server.grains[0].polygon_um = [[0, 0], [12, 0], [0, 12]];
+  session.api = async () => ({ lookup: async () => status, elements: async () => structuredClone(server) });
+  session.opened(); await session.check(); flushWrites();
+  assert.equal(session.error, ''); assert.equal(session.draft.bundle_base, null);
+  assert.deepEqual(app.grains.area[0].polygon_um, edited, 'opening never replaces the actual local edit');
+  assert.deepEqual(session.draft.base.grains[0].polygon_um, server.grains[0].polygon_um);
+  assert.deepEqual(session.draft.review_required, [{ kind: 'grains', id: 'grain' }]);
+  await session.sync(); assert.equal(session.dialog, 'review');
+});
+
+test('an ambiguous legacy queued request reads current database rows and requires review instead of replaying stale versions', async t => {
+  const { session, base, hashes } = quietSession('synthetic-legacy-queued');
+  const { pendingElements } = await import('./drafts.ts');
+  const { syncChanges } = await import('./sync.ts');
+  const { oversightSession } = await import('./oversight.ts');
+  const previousScope = oversightSession.state; oversightSession.set(null);
+  t.after(() => { session.dispose(); oversightSession.set(previousScope); });
+  app.link.syncAutomatically = false;
+  const pending = pendingElements(session.elements);
+  pending.grains[0].polygon_um = [[0, 0], [14, 0], [0, 14]];
+  const old = { ...session.draft, synced: false, base, pending, pending_request: { id: 'old-request', body: { project_uuid: app.project.uuid, base_revision: 1, mode: 'snapshot', ...syncChanges('snapshot', base, pending, base, app.project.uuid) }, mine: pending, current: { ...base, revision: 1, hashes } } };
+  delete old.element_semantics;
+  storage.set(`grainatlas.draft.${app.project.uuid}`, JSON.stringify(old));
+  const status = { ...structuredClone(session.status), revision: 2 }, server = { ...structuredClone(base), revision: 2, hashes };
+  server.grains[0].polygon_um = [[0, 0], [12, 0], [0, 12]];
+  app.grains = { area: pending.grains };
+  let reads = 0, writes = 0;
+  session.api = async () => ({ lookup: async () => status, elements: async () => { reads++; return structuredClone(server); }, sync: async () => { writes++; } });
+  session.opened(); await session.check();
+  await session.sync();
+  assert.equal(writes, 0); assert.equal(reads, 1, 'the opening read also supplies current review rows');
+  assert.equal(session.review.revision, 2);
+  assert.deepEqual(session.review.merge.differences.find(d => d.id === 'grain').theirs.polygon_um, server.grains[0].polygon_um);
+  assert.deepEqual(session.draft.pending_request.mine.grains[0].polygon_um, pending.grains[0].polygon_um);
+  t.diagnostic('Legacy queued review: 1 opening elements read reused, 0 POSTs; the old path replayed the queued POST before any review.');
+});
+
+test('a pristine view entering Edit at a newer database revision uses that revision without mistaking the previous view for local edits', async t => {
+  const { session, base, hashes } = quietSession('synthetic-view-edit-race');
+  const { oversightSession } = await import('./oversight.ts');
+  const previousScope = oversightSession.state; oversightSession.set(null);
+  t.after(() => { session.dispose(); app.remote = null; oversightSession.set(previousScope); });
+  app.link.syncAutomatically = false; session.draft = null; storage.clear();
+  app.remote = { server: 'https://quiet.test', projectId: app.project.uuid, readOnly: true, version: 1, pixelsSignature: pixelSignature(source) };
+  let server = { ...structuredClone(base), revision: 63, hashes };
+  server.grains[0].polygon_um = [[0, 0], [12, 0], [0, 12]];
+  session.api = async () => ({ lookup: async () => ({ project_uuid: app.project.uuid, mount_id: 'mount', revision: server.revision, atlas_version: 1, can_edit: true, hashes }), elements: async () => structuredClone(server) });
+  session.opened(); await session.check();
+  assert.deepEqual(app.grains.area[0].polygon_um, server.grains[0].polygon_um);
+  server = { ...structuredClone(server), revision: 64 };
+  server.grains[0].polygon_um = [[0, 0], [14, 0], [0, 14]];
+  app.remote = { ...app.remote, readOnly: false };
+  await session.editBase();
+  assert.deepEqual(app.grains.area[0].polygon_um, server.grains[0].polygon_um);
+  assert.equal(session.draft.base_revision, 64); assert.equal(session.draft.pending, null);
+  assert.deepEqual(session.counts, { spots: 0, grains: 0, labels: 0 });
+  assert.deepEqual(session.draft.review_required, []);
+});
+
+test('a reopened clean database copy keeps its baseline until start-screen catch-up and announces the incoming spot', async t => {
+  const { session, base, hashes } = quietSession('round2-clean-catch-up');
+  const { oversightSession } = await import('./oversight.ts');
+  const scope = oversightSession.state; oversightSession.set(null);
+  t.after(() => { session.dispose(); app.remote = null; app.link.token = ''; oversightSession.set(scope); });
+  app.link.syncAutomatically = false; app.link.token = 'synthetic-token'; app.notice = null;
+  addQuietSpot(); base.spots = JSON.parse(JSON.stringify(app.spots)).map(s => ({ ...s, project_uuid: app.project.uuid, acquisition_ids: ['synthetic-measurement'] }));
+  session.draft = { ...session.draft, base, element_semantics: 1, database_base: true, bundle_base: JSON.parse(JSON.stringify(session.elements)) };
+  session.track(false); flushWrites();
+  const added = { ...base.spots[0], id: 'incoming', name: 'Synthetic incoming', acquisition_ids: [] };
+  const server = { ...structuredClone(base), spots: [...base.spots, added], revision: 2, hashes: { ...hashes, spots: 's2' } };
+  const status = { ...session.status, revision: 2, hashes: server.hashes };
+  let reads = 0, lookups = 0, writes = 0;
+  session.api = async () => ({ lookup: async () => { lookups++; return status; }, elements: async () => { reads++; return structuredClone(server); }, sync: async () => { writes++; throw Error('Catch-up must not upload'); } });
+  app.remote = { server: 'https://quiet.test', projectId: app.project.uuid, readOnly: false };
+  session.opened(); await session.check();
+  assert.equal(session.draft.base_revision, 1, 'a normal check must not acknowledge newer rows');
+  assert.equal(session.draft.bundle_base, null, 'discard the spurious round-1 view marker on an established copy');
+  assert.equal(app.spots.length, 1); assert.deepEqual(session.counts, { spots: 0, grains: 0, labels: 0 });
+  await session.catchUp();
+  assert.equal(app.notice, 'Updated from the database: 1 spot'); assert.equal(app.spots.length, 2);
+  assert.equal(app.spots[0].id, 'quiet-spot'); assert.equal(app.spots[1].id, added.id);
+  assert.deepEqual(app.spots[0].acquisition_ids, ['synthetic-measurement']);
+  assert.equal(session.draft.base_revision, 2); assert.equal(session.draft.synced, true); assert.equal(writes, 0);
+  assert.equal(reads, 2); assert.equal(lookups, 2);
+});
+
+test('Edit preserves canonical collections and print preferences through a clean bundle reload and loaded-pixel transition', async t => {
+  const { setMode } = await import('./hosted-actions.ts');
+  const { oversightSession } = await import('./oversight.ts');
+  const { session, base, hashes } = quietSession('round2-edit-stable');
+  const scope = oversightSession.state, core = app.core; oversightSession.set(null);
+  t.after(() => { session.dispose(); app.remote = null; app.bundle = null; app.core = core; oversightSession.set(scope); });
+  app.link.syncAutomatically = false; session.draft = null; storage.clear();
+  const published = JSON.parse(JSON.stringify(app.project));
+  const server = { ...structuredClone(base), revision: 63, hashes };
+  server.grains = Array.from({ length: 3000 }, (_, i) => ({ ...structuredClone(base.grains[0]), id: i ? `canonical-${i}` : 'grain', number: i + 1 }));
+  server.grains[0].polygon_um = [[0, 0], [12, 0], [0, 12]];
+  server.spots = Array.from({ length: 257 }, (_, i) => ({ id: `canonical-spot-${i}`, name: `Synthetic current ${i}`, area_id: 'area', grain_id: 'grain', x_um: 2, y_um: 2, diameter_um: 2, project_uuid: app.project.uuid }));
+  const status = { project_uuid: app.project.uuid, mount_id: 'mount', revision: 63, atlas_version: 1, can_edit: true, hashes };
+  let reads = 0, lookups = 0, writes = 0;
+  session.api = async () => ({ lookup: async () => { lookups++; return status; }, elements: async () => { reads++; return structuredClone(server); }, sync: async () => { writes++; throw Error('Edit must not upload'); } });
+  app.core = Promise.resolve({ blank: async () => {}, loadProject: async () => {} });
+  t.mock.method(app, 'run', async (_label, work) => work());
+  for (const phase of ['fresh bundle', 'reload', 'loaded pixels']) {
+    if (phase !== 'loaded pixels') { app.project = structuredClone(published); app.adopt(app.project); }
+    else app.bundle = { area: { sha256: 'pixels', rawCurve: neutralTone(), rawDisplay: neutralTone() } };
+    app.remote = { server: 'https://quiet.test', projectId: app.project.uuid, readOnly: true, version: 1, pixelsSignature: pixelSignature(published), atlas: { name: 'Synthetic' } };
+    session.openedView(); await session.check();
+    const shown = { grains: app.grains, spots: app.spots, labels: app.labels };
+    assert.deepEqual(shown.grains.area[0].polygon_um, server.grains[0].polygon_um);
+    const before = reads, beforeLookups = lookups, start = performance.now();
+    await setMode(app, 'edit', true); flushWrites();
+    t.diagnostic(`${phase}, 3,000 grains/257 spots, actual Canvas Edit: ${reads - before} elements reads, ${lookups - beforeLookups} lookups, ${writes} writes, ${(performance.now() - start).toFixed(1)} ms`);
+    assert.equal(app.readOnly, false); assert.equal(session.busy, false);
+    assert.equal(app.grains, shown.grains, `${phase}: stable geometry collection`);
+    assert.equal(app.spots, shown.spots, `${phase}: stable spot collection`);
+    assert.equal(app.labels, shown.labels, `${phase}: stable labels`);
+    assert.deepEqual(session.counts, { spots: 0, grains: 0, labels: 0 });
+    assert.equal(session.draft.pending, null); assert.equal(reads - before, 1); assert.equal(writes, 0);
+    // Local print-only state survives re-adopting a published record with no recipe.
+    if (phase !== 'fresh bundle') assert.equal(app.project.print_sheets.synthetic, 'local print recipe');
+    app.project.print_sheets = { version: 2, synthetic: 'local print recipe' };
+    app.persist(); flushWrites();
+    assert.equal(session.pixelsChanged, false); assert.deepEqual(session.counts, { spots: 0, grains: 0, labels: 0 });
+  }
+});
+
+test('concurrent unanswered opening checks settle offline in eight seconds and entering Edit does not restart the wait', async t => {
+  const { SyncApi } = await import('./sync-api.ts');
+  const { forgetUnreachable } = await import('./sync-session.svelte.ts');
+  const { setMode } = await import('./hosted-actions.ts');
+  const { oversightSession } = await import('./oversight.ts');
+  forgetUnreachable();
+  const { session } = quietSession('round2-offline-open');
+  const scope = oversightSession.state, core = app.core; oversightSession.set(null);
+  t.after(() => { session.dispose(); app.core = core; app.remote = null; forgetUnreachable(); oversightSession.set(scope); });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.mock.method(console, 'warn', () => {});
+  session.draft = null; storage.clear(); app.project.upbdb.mount_id = 'mount';
+  app.remote = { server: 'https://round2-offline.test', projectId: app.project.uuid, readOnly: true, atlas: { name: 'Synthetic' } };
+  const fetch = t.mock.method(globalThis, 'fetch', () => new Promise(() => {}));
+  session.api = async () => new SyncApi('https://round2-offline.test', null);
+  session.opened();
+  const first = session.check(), second = session.check();
+  let settled = 0;
+  void first.then(() => settled++); void second.then(() => settled++);
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  assert.equal(fetch.mock.callCount(), 1);
+  t.mock.timers.tick(7999); assert.equal(session.text, 'Syncing…');
+  t.mock.timers.tick(1);
+  for (let i = 0; i < 50; i++) await Promise.resolve();
+  assert.equal(settled, 2, 'all opening callers receive the first timeout instead of starting another check');
+  await Promise.all([first, second]);
+  assert.equal(session.text, 'Offline, will sync later'); assert.equal(session.busy, false); assert.equal(session.checking, false);
+  assert.equal(fetch.mock.callCount(), 1, 'concurrent checks share the failed read');
+  app.core = Promise.resolve({ blank: async () => {}, loadProject: async () => {} });
+  t.mock.method(app, 'run', async (_label, work) => work());
+  await setMode(app, 'edit', true); flushWrites();
+  assert.equal(app.readOnly, false); assert.equal(session.busy, false);
+  assert.equal(session.text, 'Offline, will sync later'); assert.equal(fetch.mock.callCount(), 1);
+  assert.ok(session.draft.bundle_base, 'retain provenance for the eventual first successful read');
+  assert.equal(session.refuseSpotDeletion(['synthetic-unmeasured-spot']), false);
+  t.diagnostic('Unanswered open: 1 request, 8,000 ms to offline; concurrent check and Edit add 0 requests / 0 ms of network wait.');
+});
+
+test('legacy held outline repair, undo, reassignment and reopen reach a refused Sync without a new differences modal', async t => {
+  const { pendingElements } = await import('./drafts.ts');
+  const { SyncApiError } = await import('./sync-api.ts');
+  const { oversightSession } = await import('./oversight.ts');
+  const { session, base, hashes } = quietSession('round2-held-flow');
+  const scope = oversightSession.state; oversightSession.set(null);
+  t.after(() => { session.dispose(); oversightSession.set(scope); });
+  app.link.syncAutomatically = false; app.clearHistory();
+  addQuietSpot(); base.spots = JSON.parse(JSON.stringify(app.spots)).map(s => ({ ...s, project_uuid: app.project.uuid, acquisition_ids: ['synthetic-measurement'] }));
+  const original = base.grains[0], replacement = { ...original, id: 'replacement', number: 99 };
+  app.grains = { area: [{ ...original, polygon_um: original.polygon_um.map(([x, y]) => [x + 10000, y]), centroid_um: [10003, 3] }, replacement] };
+  const held_back = [{ kind: 'grain', id: original.id, op: 'upsert', code: 'spot_outside_grain', reason: 'Synthetic spot is outside the edited outline', related: [{ kind: 'spot', id: 'quiet-spot' }] }];
+  const legacy = { ...session.draft, base, pending: pendingElements(session.elements), held_back };
+  delete legacy.element_semantics;
+  storage.set(`grainatlas.draft.${app.project.uuid}`, JSON.stringify(legacy));
+  const status = structuredClone(session.status), server = { ...structuredClone(base), revision: 1, hashes };
+  let writes = 0;
+  session.api = async () => ({ lookup: async () => status, elements: async () => structuredClone(server), sync: async () => { writes++; throw new SyncApiError(503, ['The database had a problem. Try again later.']); } });
+  session.opened(); await session.check();
+  assert.equal(session.canKeepHeld(held_back[0]), true, session.keepHeldReason(held_back[0]));
+  session.keepHeld(held_back[0]); app.undo(); session.track();
+  session.repairSpot('quiet-spot', replacement.id); flushWrites();
+  assert.equal(app.spots[0].grain_id, replacement.id);
+  session.opened(); await session.check();
+  assert.deepEqual(session.draft.review_required, [{ kind: 'grains', id: replacement.id }]);
+  await session.action();
+  assert.equal(writes, 1); assert.equal(session.review, null); assert.equal(session.dialog, null);
+  assert.equal(session.failureMessage, 'The database had a problem. Try again later.');
+  assert.equal(session.held.length, 1); assert.equal(app.spots[0].grain_id, replacement.id);
+});

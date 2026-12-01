@@ -17,7 +17,7 @@ test.beforeAll(() => {
   execFileSync('cargo', ['run', '-p', 'grainatlas-core', '--example', 'synthetic_bundle'], { cwd: root, stdio: 'pipe' });
 });
 
-interface Options { automatic?: boolean; legacy?: boolean; desktop?: boolean; mountCount?: number }
+interface Options { automatic?: boolean; legacy?: boolean; desktop?: boolean; mountCount?: number; staleBundle?: boolean }
 async function setup(page: Page, options: Options = {}) {
   const project = JSON.parse(await readFile(path.join(generated, 'project.json'), 'utf8'));
   const atlas = JSON.parse(await readFile(path.join(generated, 'atlas.json'), 'utf8'));
@@ -26,6 +26,14 @@ async function setup(page: Page, options: Options = {}) {
     spots: project.grainatlas_ui.spots.map((s: any) => ({ ...s, project_uuid: projectId, kind: 'spot', acquisition_ids: [] })),
     labels: project.grainatlas_ui.labels.map((l: any) => ({ ...l, project_uuid: projectId })),
   };
+  if (options.staleBundle) {
+    // Only canonical database rows advance; the published project remains old.
+    elements.grains = elements.grains.map((g, i) => ({ ...g, server_id: `synthetic-grain-${i}`, split_from: [], children: [],
+      polygon_um: g.polygon_um.map(([x, y]: number[], n: number) => [x + (n === 0 ? i + 1 : 0), y]),
+      area_um2: Number(g.area_um2.toPrecision(9)) }));
+    elements.spots = elements.spots.map((s, i) => ({ ...s, server_id: `synthetic-spot-${i}`, comment: '', x2_um: s.x2_um ?? null, y2_um: s.y2_um ?? null }));
+  }
+  const databaseGrains = structuredClone(elements.grains);
   let revision = 1, offline = false, refuseSync = false;
   const hashes = { grains: 'grains-1', spots: 'spots-1', labels: 'labels-1' };
   const calls: { method: string; path: string; query: string; at: number }[] = [];
@@ -137,7 +145,7 @@ async function setup(page: Page, options: Options = {}) {
     unexpected.push(`${request.method()} ${pathname}`);
     return json({ detail: 'Unexpected synthetic endpoint' }, 404);
   });
-  return { project, calls, syncs, unexpected, offline(value = true) { offline = value; }, refuse(value = true) { refuseSync = value; } };
+  return { project, databaseGrains, calls, syncs, unexpected, offline(value = true) { offline = value; }, refuse(value = true) { refuseSync = value; } };
 }
 
 async function openEdit(page: Page, options: Options = {}) {
@@ -295,6 +303,29 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1440, height: 900
     expect(mock.unexpected).toEqual([]);
   });
 }
+
+test('fresh database open uses current outlines, queues zero changes, then sends only a genuine new spot', async ({ page }) => {
+  const mock = await openEdit(page, { staleBundle: true });
+  await expect.poll(async () => (await storedDraft(page))?.changes).toEqual({ spots: 0, grains: 0, labels: 0 });
+  const draft = await storedDraft(page);
+  expect(draft.pending).toBeNull();
+  for (const grain of mock.databaseGrains) {
+    const points = grain.polygon_um.map((p: number[]) => p.join(',')).join(' ');
+    await expect(page.locator('polygon.grain').first()).toBeAttached();
+    expect(await page.locator('polygon.grain').evaluateAll(nodes => nodes.map(node => node.getAttribute('points')))).toContain(points);
+    expect(draft.base.grains.find((g: any) => g.id === grain.id).polygon_um).toEqual(grain.polygon_um);
+  }
+  expect(mock.syncs).toHaveLength(0);
+  await edit(page, mock.project);
+  await expect(page.getByTestId('sync-chip')).toHaveText('1 change not synced');
+  await page.getByTestId('sync-action').click();
+  await expect.poll(() => mock.syncs.length).toBe(1);
+  expect(mock.syncs[0].mode).toBe('delta');
+  expect(mock.syncs[0].grains.upsert).toEqual([]);
+  expect(mock.syncs[0].spots.upsert).toHaveLength(1);
+  await expect(page.getByTestId('sync-chip')).toHaveText('Up to date');
+  expect(mock.unexpected).toEqual([]);
+});
 
 test('existing automatic preferences migrate once and a later explicit opt-in survives reload', async ({ page }) => {
   const mock = await setup(page, { automatic: true, legacy: true });

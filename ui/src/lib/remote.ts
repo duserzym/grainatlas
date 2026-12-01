@@ -283,6 +283,10 @@ export async function editCopy(app: AppState = current()) {
   const imageDraft = !!draft && (!!draft.publish_job || draftSyncStatus(draft).pixels);
   const local = sameUuid ?? (draft ? packageCopy : null);
   const existing = draft?.pending === null && !imageDraft ? null : local;
+  const pending = draft ? draftElements(draft) : null;
+  // The view already contains canonical database rows. Re-adopting the published
+  // JSON must not replace them with old geometry or churn unchanged collections.
+  const shown = !existing && !pending ? { spots: app.spots, grains: app.grains, labels: app.labels } : null;
   if (packageCopy && !sameId(packageCopy.uuid, p.uuid) && !confirm(`This computer already has a project for ${p.package.name} (${packageCopy.uuid}). Replace it with this project from the server?`)) return;
   if (app.bundle) {
     app.remote = { ...remote, readOnly: false };
@@ -300,6 +304,7 @@ export async function editCopy(app: AppState = current()) {
   // Keep the published JSON numbers verbatim; the core's f32 serialization can spell them differently.
   app.project = p;
   app.adopt(p);
+  if (shown) { app.spots = shown.spots; app.grains = shown.grains; app.labels = shown.labels; }
   app.remote = { ...remote, readOnly: false };
   if (existing && sameId(existing.uuid, p.uuid)) { app.project = existing; app.adopt(existing); }
   // A clean element outbox still has local print preferences. Restore them
@@ -307,7 +312,6 @@ export async function editCopy(app: AppState = current()) {
   if (local && sameId(local.uuid, p.uuid)) app.printLabels = readLabelOptions(local.grainatlas_ui);
   keepDraftPrintRecipe(app.project!, draft ?? null);
   app.tone = {}; // Server tiles already carry the raw display tone.
-  const pending = draft ? draftElements(draft) : null;
   if (pending) {
     app.spots = uiSpots(pending.spots, pending.grains, app.spots);
     app.grains = groupedGrains(pending.grains, app.grains); app.labels = pending.labels;

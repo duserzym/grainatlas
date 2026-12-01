@@ -102,6 +102,10 @@
           <h2>Review differences</h2>
           <p>Choose which version to keep. Other changes are combined automatically.</p>
         {/if}
+        {#if session.draft?.review_required?.length}
+          <p>This older draft differs from the database. Review the saved versions before syncing.</p>
+          {#if session.draft.pending_request}<p>The choices below replace an older queued sync. Its saved version is in Details.</p>{/if}
+        {/if}
         <div class="differences">
           {#each session.review.merge.differences as d (`${d.kind}:${d.id}`)}
             <section class="panel" data-testid={d.collision ? 'sync-collision' : 'sync-combined'}>
@@ -111,6 +115,10 @@
               <details><summary class="faint small">Details</summary>
                 <p class="faint small mono">{d.kind} {d.id}</p>
                 <div class="versions"><pre>{d.mine ? JSON.stringify(d.mine, null, 2) : 'Deleted'}</pre><pre>{d.theirs ? JSON.stringify(d.theirs, null, 2) : 'Deleted'}</pre></div>
+                {#if session.draft?.review_required?.length && session.draft.pending_request?.mine}
+                  <p class="faint small">Older queued version</p>
+                  <pre>{JSON.stringify(session.draft.pending_request.mine[d.kind].find(e => e.id === d.id) ?? 'Deleted', null, 2)}</pre>
+                {/if}
               </details>
               {#if d.collision}
                 <div class="actions">

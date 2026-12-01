@@ -143,9 +143,11 @@ export function uiSpots(spots: SyncSpot[], grains: ReadGrain[], previous: Spot[]
     };
   });
 }
-/** JSON float spelling is irrelevant; tolerate database geometry rounding. */
+/** Published project.json uses nine significant digits (atlas::canonical).
+ * The tiny absolute floor also covers floating arithmetic at zero. Never use
+ * a relative tolerance: that can hide micrometre edits at large coordinates. */
 const equal = (a: unknown, b: unknown): boolean => {
-  if (typeof a === 'number' && typeof b === 'number') return a === b || Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (typeof a === 'number' && typeof b === 'number') return Number(a.toPrecision(9)) === Number(b.toPrecision(9)) || Math.abs(a - b) <= 1e-8 + Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b));
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equal(v, b[i]));
   if (a && b && typeof a === 'object' && typeof b === 'object') {
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
@@ -207,11 +209,6 @@ export function projectElements(server: ReadElements, uuid: string): ReadElement
 export function firstSyncMerge(base: ReadElements | null | undefined, mine: Elements, theirs: ReadElements, uuid: string): {
   elements: Elements; conflicts: { kind: Kind; id: string; field: string }[];
 } {
-  const same = (a: unknown, b: unknown): boolean => {
-    if (typeof a === 'number' && typeof b === 'number') return a === b || Math.abs(a - b) <= 0.001 + Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b));
-    if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => same(v, b[i]));
-    return canonicalJson(a) === canonicalJson(b);
-  };
   const elements = emptyElements();
   const conflicts: { kind: Kind; id: string; field: string }[] = [];
   const owned = projectElements(theirs, uuid);
@@ -226,6 +223,7 @@ export function firstSyncMerge(base: ReadElements | null | undefined, mine: Elem
       const original = b ? stored(b as Element) : {};
       const out = { ...local } as unknown as Record<string, unknown>;
       for (const field of FIELDS[kind]) {
+        const same = (a: unknown, b: unknown) => equal({ [field]: a }, { [field]: b });
         if ((remote as unknown as Record<string, unknown>)[field] == null || same(m[field], t[field])) continue;
         if (same(m[field], original[field])) out[field] = t[field];
         else if (!same(t[field], original[field])) conflicts.push({ kind, id: local.id, field });
@@ -323,6 +321,17 @@ export function viewElements(bundle: Elements, server: ReadElements): Elements {
   }
   return out;
 }
+/** A clean database open treats bundle rows as geometry fallback only. Rows
+ * absent from the database cannot resurrect an old bundle deletion. */
+export function databaseOpenElements(bundle: Elements, server: ReadElements): Elements {
+  const shown = viewElements(bundle, server);
+  return Object.fromEntries(KINDS.map(kind => {
+    const ids = new Set(server[kind].filter(e => !('retired' in e && e.retired)).map(e => e.id));
+    const legacyLabels = new Set(kind === 'grains' ? server.grains.filter(g => g.id === null && !g.retired).map(g => g.label) : []);
+    return [kind, shown[kind].filter(e => ids.has(e.id) || kind === 'grains' && legacyLabels.has(storedElement('grains', e as SyncGrain).label))];
+  })) as unknown as Elements;
+}
+
 export function validateLineage(base: ReadElements, mine: Elements, changes: Changes): void {
   const parents = new Set(changes.grains.upsert.flatMap(g => [...(g.split_from ? [g.split_from] : []), ...(g.merged_from ?? [])]));
   for (const spot of base.spots.filter(s => s.grain_id && parents.has(s.grain_id))) {

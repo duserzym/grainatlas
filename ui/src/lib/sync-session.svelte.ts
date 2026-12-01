@@ -23,7 +23,7 @@ import { pixelSignature } from './sync-pixels';
 import { draftSyncStatus, plainSyncStatus, manualSyncText } from './sync-status';
 import { appStorage } from './app-storage';
 import { assignLink, keepHeldVersion, linkIssues, repairLinks, rememberLinkIssues, type LinkIssue } from './link-repair';
-import { appliedCounts, describeChanges, applyChanges, changeCounts, chipText, diffElements, elementDiffer, emptyElements, groupedGrains, hasChanges, mergeElements, needsFirstSnapshot, resolveMerge, syncState, uiSpots, validateLineage, viewElements, syncChanges, syncIntentFailure, storedElements, projectElements, databaseAdditions, keepAdditions, firstSyncMerge, withKnownLineage, withStoredLineage, appliedPart, acknowledgedBase, elementLabel, nameList, heldKind, KINDS, type HeldItem, type Kind, type Elements, type ReadElements, type Merge, type Resolution } from './sync';
+import { databaseOpenElements, appliedCounts, describeChanges, applyChanges, changeCounts, chipText, diffElements, elementDiffer, emptyElements, groupedGrains, hasChanges, mergeElements, needsFirstSnapshot, resolveMerge, syncState, uiSpots, validateLineage, viewElements, syncChanges, syncIntentFailure, storedElements, projectElements, databaseAdditions, keepAdditions, firstSyncMerge, withKnownLineage, withStoredLineage, appliedPart, acknowledgedBase, elementLabel, nameList, heldKind, KINDS, type HeldItem, type Kind, type Elements, type ReadElements, type Merge, type Resolution } from './sync';
 
 const clone = <T>(value: T): T => timed('sync.clone', () => JSON.parse(JSON.stringify(value)) as T);
 interface HeldSync { identity: string; mine: Elements; current: ReadElements; body: SyncBody; publishPixels: boolean; counts: AtlasSyncConfirmation }
@@ -46,6 +46,7 @@ export class SyncSession {
   staleOpen = $state.raw<MissingElements | null>(null);
   staleBulk = $state(false);
   private editedSinceOpen = false;
+  private hydrateDatabase = false;
   private deletionCheckDeadline = 0;
   /** Also called after adopting pending elements on the Open tab. */
   opened() {
@@ -541,7 +542,7 @@ export class SyncSession {
   get text() {
     const text = plainSyncStatus(this.draft ? { ...this.draft, held_back: this.held } : null, { pending: !!this.cachedSyncStatus?.pending }, {
       busy: this.busy, reachable: this.reachable, error: !!this.error,
-      attention: !!this.staleOpen || !!this.confirmation || !!this.review || !!this.intentFailure || !!this.held.length,
+      attention: !!this.staleOpen || !!this.confirmation || !!this.review || !!this.intentFailure || !!this.held.length || !!this.draft?.review_required?.length,
       serverRevision: this.draft?.server_revision ?? this.status?.revision, checked: this.reachable === true && !!this.status,
     });
     if (this.imageDecision || text === 'Needs your attention') return 'Needs your attention';
@@ -615,7 +616,7 @@ export class SyncSession {
     // rendered getters, to keep status reads from serialising a project per edit.
     const status = draftSyncStatus(this.draft, undefined, { changes: this.counts, pixelsKey: this.pixelKey });
     this.storedSyncStatus = { pixels: status.pixels, unlinked: status.unlinked };
-    this.save({ ...draftPrintRecipe(p,this.draft), changes, pending, pending_at: pending ? now : null, ...(this.pixelKey !== null ? { pixels_key: this.pixelKey } : {}), pixels_changed: status.pixels, updated_at: edited ? now : this.draft.updated_at, source_keys: [...new Set([...(this.draft.source_keys ?? []), key])] });
+    this.save({ ...draftPrintRecipe(p,this.draft), element_semantics: this.draft.element_semantics ?? (pending ? 1 : undefined), changes, pending, pending_at: pending ? now : null, ...(this.pixelKey !== null ? { pixels_key: this.pixelKey } : {}), pixels_changed: status.pixels, updated_at: edited ? now : this.draft.updated_at, source_keys: [...new Set([...(this.draft.source_keys ?? []), key])] });
     if (edited) this.imagesEdited();
     if (edited && this.backgroundPending && !this.busy) this.automatic.edit();
   }
@@ -625,10 +626,24 @@ export class SyncSession {
     if (this.app.remote?.server ?? this.draft?.server ?? this.app.server) await this.check();
   }
   /** Every opening path calls this before returning. Later polling never replaces the base. */
-  async check(): Promise<void> { return timedAsync('check.wall', () => this.checkNow()); }
-  private async checkNow(): Promise<void> {
+  private checkRun: { identity: string; promise: Promise<void> } | null = null;
+  async check(options: { retryOffline?: boolean } = {}): Promise<void> {
+    const identity = this.identity, previous = this.checkRun;
+    // Opening, polling and Edit can request the same read together. Share its
+    // result, including a timeout, instead of immediately starting another wait.
+    if (previous?.identity === identity) return previous.promise;
+    if (previous) { await previous.promise; return this.check(options); }
+    const promise = timedAsync('check.wall', () => this.checkNow(options));
+    this.checkRun = { identity, promise };
+    try { await promise; }
+    finally {
+      if (this.checkRun?.promise === promise) this.checkRun = null;
+      if (this.identity !== identity) void this.check();
+    }
+  }
+  private async checkNow(options: { retryOffline?: boolean }): Promise<void> {
     flushWrites();
-    if (this.busy) { await this.settled(); return this.check(); }
+    if (this.busy) { await this.settled(); return this.checkNow(options); }
     const p = this.app.project;
     const identity = this.identity;
     if (!p || this.busy || this.app.loadingProject || this.app.storedCopy) return;
@@ -637,7 +652,16 @@ export class SyncSession {
       this.uuid = p.uuid; this.suppressDraft = false; this.confirmation = null; this.heldSync = null;
       const previous = listDrafts(this.app.remote?.server ?? this.app.server).find(d => d.uuid === p.uuid) ?? readDraft(p.uuid);
       const fresh = !previous;
+      // Only a new bundle (or its interrupted first read) needs hydration.
+      // Established copies retain their acknowledged base and normal catch-up.
+      this.hydrateDatabase = !!this.app.remote && !previous?.base && !previous?.synced
+        && (!!previous?.bundle_base || !previous?.pending && !previous?.pending_request && !previous?.incomplete && !previous?.held_back?.length
+        && !previous?.review_required?.length && !hasChanges(previous?.changes ?? null)
+        && (fresh || previous?.element_semantics === 1 && !previous?.source_keys?.length));
       this.draft = previous ?? ensureDraft(p, this.app.remote?.server ?? this.app.server);
+      // Round 1 also recorded bundle provenance on established read-only copies.
+      // Their existing base remains authoritative; that marker is not a first read.
+      if (previous?.bundle_base && (previous.base || previous.synced)) this.save({ bundle_base: null });
       const stored = draftSyncStatus(this.draft);
       this.storedSyncStatus = { pixels: stored.pixels, unlinked: stored.unlinked };
       if (fresh && !this.app.readOnly) this.save({ base_seen: clone(this.elements) });
@@ -647,8 +671,11 @@ export class SyncSession {
     // A view may enter Edit without opening the file again. Only inspect it
     // before the first local edit or explicit choice in this session.
     if (!this.staleOpen && !this.app.readOnly) this.staleOpen = staleOpenElements(this.draft?.base, this.elements, this.editedSinceOpen);
+    if (this.hydrateDatabase && !this.app.readOnly && !this.draft?.bundle_base) this.save({ bundle_base: clone(this.elements) });
     this.checkedElements = null;
     this.track(false);
+    const opening = this.hydrateDatabase && !this.app.readOnly ? this.draft?.bundle_base ?? clone(this.elements) : null;
+    if (options.retryOffline === false && this.knownUnreachable) { this.reachable = false; return; }
     this.busy = true; this.checking = true; this.deletionCheckDeadline = Date.now() + 8000;
     try {
       const api = await this.api();
@@ -677,6 +704,19 @@ export class SyncSession {
       if (!this.serverElements) this.snapshotNeeded = needsFirstSnapshot(theirs, this.elements, this.draft?.synced ? this.draft.base ?? undefined : undefined);
       this.serverElements = theirs; this.serverSpots = theirs.spots; this.serverHashes = theirs.hashes; this.elementsRevision = theirs.revision;
       this.setStatus({ ...status, revision: theirs.revision });
+      if (opening && this.hydrateDatabase && !this.app.readOnly) {
+        // Merge only edits made during this read over the current database rows.
+        // Bundle geometry is fallback for legacy gaps, never a pending edit.
+        const database = databaseOpenElements(opening, theirs);
+        const merged = mergeElements(opening, this.elements, database);
+        this.displayElements(merged.combined);
+        this.save({ base: theirs, base_seen: clone(database), base_revision: theirs.revision,
+          base_hashes: theirs.hashes, database_base: true, bundle_base: null, element_semantics: 1,
+          review_required: merged.differences.filter(d => d.collision).map(({ kind, id }) => ({ kind, id })) });
+        if (!this.editedSinceOpen) this.staleOpen = null;
+        this.snapshotNeeded = needsFirstSnapshot(theirs, database);
+        this.hydrateDatabase = false;
+      }
       if (this.app.readOnly && this.viewRevision === null) {
         const pending = this.draft ? draftElements(this.draft) : null;
         this.displayElements(pending ?? viewElements(this.elements, theirs));
@@ -710,7 +750,7 @@ export class SyncSession {
       if (failedServer && !this.reachable) unreachableAt.set(failedServer, Date.now());
       this.error = e instanceof Error ? e.message : String(e);
       this.errorDetails = e instanceof SyncApiError ? e.raw : '';
-    } finally { this.finished(); this.checking = false; if (this.identity !== identity) void this.check(); }
+    } finally { this.finished(); this.checking = false; }
     this.refreshAutomatic();
     // Standalone manual checks only read. The hosted shell retains its existing retry behavior.
     if ((isHosted() || this.app.hosted) && !this.staleOpen && !this.automaticEnabled && this.pendingSync && this.reachable && this.state === 'local-changes') { this.pendingSync = false; await this.runQuietSync(); }
@@ -763,10 +803,14 @@ export class SyncSession {
     this.suppressDraft = false;
     const revision = this.viewRevision, hashes = this.viewHashes, viewed = this.viewBase;
     const hadDraft = !!this.draft && (this.draft.pending != null || (this.draft.pending === undefined && this.draft.changes === null) || draftSyncStatus(this.draft).pending);
-    await this.check();
+    if (this.draft?.bundle_base && viewed && !hasChanges(changeCounts(diffElements(viewed, this.elements)))) {
+      // Some image-backed views already display canonical rows when Edit begins.
+      this.save({ bundle_base: clone(this.elements) });
+    }
+    await this.check({ retryOffline: false });
     // A clean View opened at a newer revision becomes the next edit base. Keep a real
     // pending/legacy draft's older base; edits made during lookup remain above viewed.
-    if (!hadDraft && viewed) {
+    if (!hadDraft && viewed && !this.draft?.database_base) {
       this.save({ base_seen: viewed });
       if (revision !== null) this.save({ base: viewed, base_revision: revision, base_hashes: hashes });
     }
@@ -789,6 +833,7 @@ export class SyncSession {
       if (!isHosted() && !this.app.hosted && !this.app.link.syncAutomatically && this.reachable && this.state !== 'offline' && this.state !== 'checking') await this.action();
       return;
     }
+    if (this.draft?.review_required?.length) { await this.sync(); return; }
     if (this.state === 'unregistered') { this.dialog = 'register'; return; }
     if (this.state === 'server-newer') { await this.update(); return; }
     if (this.state === 'both-changed' && !KINDS.some(k => this.databaseMore[k].length)) { await this.prepareReview(); return; }
@@ -893,7 +938,7 @@ export class SyncSession {
     if (!review) return;
     const result = resolveMerge(review.merge, choices);
     this.setElements(result);
-    this.save({ base: review.theirs, base_revision: review.revision, base_hashes: review.hashes ?? null });
+    this.save({ base: review.theirs, base_revision: review.revision, base_hashes: review.hashes ?? null, review_required: [], pending_request: null });
     this.dialog = null; this.review = null;
     await this.sync(publishPixels, false, undefined, review.theirs);
   }
@@ -989,15 +1034,30 @@ export class SyncSession {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const reuseChecked = !approved && attempt === 0 && checked?.identity === identity && checked.projectUuid === projectUuid && Date.now() - checked.fetchedAt < 2000;
-          const current = recovery?.current ?? (this.registered ? (reuseChecked ? checked.elements : await api.elements(projectUuid)) : this.serverElements ?? draft.base ?? emptyElements());
+          const current = recovery && draft.review_required?.length && !reviewedBase && !approved
+            ? (reuseChecked ? checked.elements : await api.elements(projectUuid))
+            : recovery?.current ?? (this.registered ? (reuseChecked ? checked.elements : await api.elements(projectUuid)) : this.serverElements ?? draft.base ?? emptyElements());
           if (!this.isCurrent(identity)) return;
           this.serverElements = current;
+          if (draft.review_required?.length && !reviewedBase && !approved) {
+            const difference = diffElements(current, mine);
+            const changed = new Set(KINDS.flatMap(kind => [...difference[kind].upsert.map(e => `${kind}:${e.id}`),
+              ...difference[kind].delete.map(id => `${kind}:${id}`), ...(kind === 'grains' ? difference.grains.retire.map(id => `${kind}:${id}`) : [])]));
+            const conflicts = draft.review_required.filter(item => changed.has(`${item.kind}:${item.id}`)
+              && [...current[item.kind], ...(draft.base?.[item.kind] ?? [])].some(row => row.id === item.id));
+            if (conflicts.length) {
+              this.openReview(current, 'revision' in current ? Number(current.revision) : draft.base_revision ?? 0,
+                'hashes' in current ? current.hashes as ProjectStatus['hashes'] : undefined, draft.base ?? emptyElements(), conflicts);
+              return;
+            }
+            this.save({ review_required: [] });
+          }
           const additions = databaseAdditions(current, this.lastSeen, mine, projectUuid);
           if (!recovery && KINDS.some(k => additions[k].length)) {
             this.keepDatabase(additions); mine = keepAdditions(mine, additions);
             if (approved) { this.confirmation = null; this.heldSync = null; approved = undefined; }
           }
-          const mode = approved?.body.mode ?? (this.firstSync || !draft.synced ? 'snapshot' : 'delta');
+          const mode = approved?.body.mode ?? (this.firstSync || !draft.synced && !draft.database_base ? 'snapshot' : 'delta');
           // check() can seed base before any sync is acknowledged. That database
           // context is not the local baseline: use what was shown at first open.
           if (!recovery && !approved && mode === 'snapshot' && (!draft.synced || !draft.base || !KINDS.some(k => draft.base![k].length))

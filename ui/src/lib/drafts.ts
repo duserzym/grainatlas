@@ -2,7 +2,7 @@ import { timed } from './sync-perf.ts';
 import { canWrite } from './presentation.ts';
 import { appStorage } from './app-storage.ts';
 import type { Project } from './core/types.ts';
-import { diffElements, elementsOf, emptyElements, withoutBlankArtifacts, type Counts, type Elements, type ReadElements } from './sync.ts';
+import { diffElements, elementsOf, emptyElements, withoutBlankArtifacts, changeCounts, hasChanges, heldKind, KINDS, type Kind, type Counts, type Elements, type ReadElements } from './sync.ts';
 import { draftSyncStatus } from './sync-status.ts';
 export const DRAFT_PREFIX = 'grainatlas.draft.';
 export const DRAFT_INDEX = 'grainatlas.drafts';
@@ -14,6 +14,13 @@ export interface Draft {
   base_revision: number | null; base: ReadElements | null; updated_at: string; changes: Counts | null;
   /** Content displayed when Edit began, before a first acknowledged sync. */
   base_seen?: ReadElements | null;
+  /** Versioned semantic comparisons; older pending rows need an explicit review. */
+  element_semantics?: 1;
+  review_required?: { kind: Kind; id: string }[];
+  /** This baseline was read from the database, without adopting bundle edits. */
+  database_base?: boolean;
+  /** Exact untouched bundle rows, retained until the first database read succeeds. */
+  bundle_base?: Elements | null;
   /** Database additions pulled conservatively, retained for the details drawer. */
   database_added?: Elements;
   incomplete?: { reason: string; omissions: Record<keyof Elements, string[]> } | null;
@@ -42,10 +49,36 @@ function arrayAt<T>(storage: DraftStorage, key: string): T[] {
 }
 export function readDraft(uuid: string, storage?: DraftStorage): Draft | null {
   try {
-    const draft = timed('draft.read-parse', () => JSON.parse(target(storage).getItem(DRAFT_PREFIX + uuid) || 'null') as Draft | null);
+    let draft = timed('draft.read-parse', () => JSON.parse(target(storage).getItem(DRAFT_PREFIX + uuid) || 'null') as Draft | null);
+    if (draft && draft.element_semantics !== 1 && draft.pending === undefined) {
+      const project = storedDraftProject(draft, storage);
+      if (project) draft = { ...draft, pending: elementsOf(project) };
+    }
     // Older drafts can hold the database's '' for "no artifact"; clean it in memory only.
-    return draft?.pending ? { ...draft, pending: withoutBlankArtifacts(draft.pending) } : draft;
+    return draft ? normalizeDraft(draft.pending ? { ...draft, pending: withoutBlankArtifacts(draft.pending) } : draft) : null;
   } catch { return null; }
+}
+/** Representation-only legacy noise is safe to clear. Real differences have no
+ * reliable edit provenance, so preserve them and require the existing review. */
+export function normalizeDraft(draft: Draft): Draft {
+  // A held operation already has edit provenance and an existing recovery flow.
+  // Do not put it behind the separate review for ambiguous legacy differences.
+  const held = new Set((draft.held_back ?? []).map(item => `${heldKind(item.kind)}:${item.id}`));
+  if (draft.review_required?.some(item => held.has(`${item.kind}:${item.id}`)))
+    draft = { ...draft, review_required: draft.review_required.filter(item => !held.has(`${item.kind}:${item.id}`)) };
+  const pending = draft.pending ?? draft.pending_request?.mine;
+  if (!pending) return draft;
+  const diff = diffElements(draft.base ?? emptyElements(), pending), changes = changeCounts(diff);
+  if (draft.base && !hasChanges(changes) && !draft.pending_request && !draft.incomplete && !draft.held_back?.length
+    && !pending.spots.some(s => s.grain_link_review?.action === 'review')) {
+    return { ...draft, pending: null, pending_at: null, changes, review_required: [], element_semantics: 1 };
+  }
+  if (draft.element_semantics === 1) return draft.base ? { ...draft, changes } : draft;
+  const queued = draft.pending_request?.mine ? diffElements(draft.base ?? emptyElements(), draft.pending_request.mine) : null;
+  const review = KINDS.flatMap(kind => [...new Set([diff, ...(queued ? [queued] : [])].flatMap(changes =>
+    [...changes[kind].upsert.map(e => e.id), ...changes[kind].delete, ...(kind === 'grains' ? changes.grains.retire : [])]))]
+    .filter(id => !held.has(`${kind}:${id}`)).map(id => ({ kind, id })));
+  return { ...draft, ...(draft.base ? { changes } : {}), element_semantics: 1, review_required: review };
 }
 export function writeDraft(draft: Draft, storage?: DraftStorage): boolean {
   if (!canWrite()) return true;
@@ -73,7 +106,7 @@ export function deleteDraft(uuid: string, storage?: DraftStorage): boolean {
   } catch { return false; }
 }
 function newDraft(project: Project, server: string | null): Draft {
-  return { uuid: project.uuid, name: project.name || project.package.name, server, mount: project.upbdb?.mount_id ?? null, base_revision: null, base: null, updated_at: new Date().toISOString(), changes: null };
+  return { uuid: project.uuid, name: project.name || project.package.name, server, mount: project.upbdb?.mount_id ?? null, base_revision: null, base: null, element_semantics: 1, updated_at: new Date().toISOString(), changes: null };
 }
 export function ensureDraft(project: Project, server: string | null, storage?: DraftStorage): Draft {
   const previous = readDraft(project.uuid, storage);
@@ -96,13 +129,17 @@ export function listDrafts(server: string | null = null, storage?: DraftStorage)
         const value = JSON.parse(s.getItem(key) || 'null');
         const project = (key.startsWith('grainatlas.copy.') ? value?.project : value) as Project | null;
         if (!project?.uuid || !project.package?.name || arrayAt<string>(s, DISCARDED).includes(project.uuid)) continue;
-        const draft = found.get(project.uuid) ?? newDraft(project, server);
+        const draft = found.get(project.uuid) ?? { ...newDraft(project, server), element_semantics: undefined };
         const recent = arrayAt<{ id?: string; name?: string; when?: string }>(s, 'grainatlas.recent');
         const when = value.saved_at ?? recent.find(r => r.id === project.uuid || r.name === project.package.name)?.when;
         if (!(draft.source_keys ?? []).includes(key)) found.set(draft.uuid, { ...draft, source_keys: [...(draft.source_keys ?? []), key], ...(when && !draft.source_keys?.length && !draft.base ? { updated_at: when } : {}) });
       } catch { /* one damaged legacy entry must not hide the others */ }
     }
-    return [...found.values()];
+    return [...found.values()].map(draft => {
+      if (draft.element_semantics === 1 || draft.pending !== undefined) return draft;
+      const project = storedDraftProject(draft, s);
+      return project ? normalizeDraft({ ...draft, pending: elementsOf(project) }) : draft;
+    });
   } catch { return []; }
 }
 export function storedDraftProject(draft: Draft, storage?: DraftStorage): Project | null {

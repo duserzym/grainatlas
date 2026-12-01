@@ -1,6 +1,6 @@
 import { draftElements, storedDraftProject, type Draft, type DraftStorage } from './drafts.ts';
 import { comparablePixelKey, pixelSignature } from './sync-pixels.ts';
-import { hasChanges, KINDS, type Counts } from './sync.ts';
+import { hasChanges, changeCounts, diffElements, KINDS, type Counts } from './sync.ts';
 
 /** A live key wins over the recorded key. A legacy stored copy can only clear a true flag.
  * Null (or an unreadable base) is unknown. Undefined retains the pre-publication
@@ -28,7 +28,8 @@ export function draftSyncStatus(draft: Draft, storage?: DraftStorage, live?: {
   stored?: { pixels: boolean; unlinked: boolean };
 }) {
   const pending = live ? null : draftElements(draft, storage);
-  const elements = hasChanges(live?.changes ?? draft.changes) || !!pending && KINDS.some(k => pending[k].length > 0);
+  const changes = live?.changes ?? (pending && draft.base ? changeCounts(diffElements(draft.base, pending)) : draft.changes);
+  const elements = hasChanges(changes) || !!pending && !draft.base && KINDS.some(k => pending[k].length > 0);
   const pixels = live?.pixelsKey == null && live?.stored ? live.stored.pixels : pixelsPending(draft, storage, live?.pixelsKey);
   const unlinked = live?.stored?.unlinked ?? (!draft.mount && (!!draft.link_candidates?.length || !!storedDraftProject(draft, storage)));
   return { elements, pixels, unlinked, pending: elements || pixels || unlinked };
@@ -42,7 +43,7 @@ export interface SyncFlags {
 /** The sole plain-language status table, shared by live sessions and stored drafts.
  * A revision check can establish freshness, but can never acknowledge pending work. */
 export function plainSyncStatus(draft: Draft | null, work: { pending: boolean }, flags: SyncFlags = {}): PlainSyncStatus {
-  if (flags.attention || draft?.incomplete || draft?.link_conflict || draft?.held_back?.length) return 'Needs your attention';
+  if (flags.attention || draft?.review_required?.length || draft?.incomplete || draft?.link_conflict || draft?.held_back?.length) return 'Needs your attention';
   if (flags.busy) return 'Syncing…';
   if (flags.reachable === false) return 'Offline, will sync later';
   if (flags.error) return 'Needs your attention';

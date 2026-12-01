@@ -35,10 +35,13 @@ export async function setMode(app: AppState, mode: AtlasMode, own = false) {
   if (!canWrite()) return;
   await app.sync.settled();
   if (mode === 'edit') {
-    if (app.remote?.readOnly) await editCopy(app);
+    const remoteCopy = app.remote?.readOnly;
+    if (remoteCopy) await editCopy(app);
     else app.viewMode = false;
     if (app.readOnly) throw new Error('Could not enter Edit.');
-    await app.sync.check();
+    // editCopy already checked its base. A second check repeats the network
+    // wait and keeps Edit busy again, including after an offline result.
+    if (!remoteCopy) await app.sync.check({ retryOffline: false });
     if (own) app.sync.showConfirmation();
   } else if (!app.readOnly) {
     if (own && app.sync.unsynced) {
