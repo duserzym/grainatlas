@@ -15,7 +15,17 @@ async function screen(page:Page,points:number[][]) {
     return points.map(([x,y])=>{const p=new DOMPoint(x,y).matrixTransform(m);return {x:p.x,y:p.y};});
   },points);
 }
-async function clickAt(page:Page,point:number[]) {const [p]=await screen(page,[point]);await page.mouse.click(p.x,p.y);}
+async function clickAt(page:Page,point:number[]) {
+  const position=await page.getByTestId('canvas-um-space').evaluate((g:SVGGElement,[x,y])=>{
+    const m=g.getScreenCTM();if(!m)throw new Error('No micrometre transform');
+    const canvas=g.closest<HTMLElement>('[data-view]');if(!canvas)throw new Error('No mosaic canvas');
+    const bounds=canvas.getBoundingClientRect(), p=new DOMPoint(x,y).matrixTransform(m);
+    return {x:p.x-bounds.left,y:p.y-bounds.top};
+  },point);
+  // Raw mouse clicks bypass actionability and can land on overlaid controls.
+  // Keep real pointer events, but require the canvas to receive this corner.
+  await page.getByRole('application',{name:'Mosaic canvas'}).click({position});
+}
 async function drag(page:Page,points:number[][]) {
   const p=await screen(page,points);await page.mouse.move(p[0].x,p[0].y);await page.mouse.down();
   for(const point of p.slice(1))await page.mouse.move(point.x,point.y,{steps:4});

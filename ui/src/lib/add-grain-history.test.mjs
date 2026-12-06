@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { compileModule } from 'svelte/compiler';
 import ts from 'typescript';
+import { attachGestures } from './canvas/gestures.ts';
 import '../../../scripts/perf/store-loader.mjs';
 import { syncFixture } from '../../../scripts/perf/sync-fixture.ts';
 const { current } = await import('./store.svelte.ts');
@@ -75,6 +76,54 @@ const compiled=compileModule(js,{filename:'add-grain-gesture.svelte.ts',generate
   .replaceAll("'svelte/internal/client'",JSON.stringify(import.meta.resolve('svelte/internal/client')));
 const {create}=await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 const point=([x,y],ev={})=>({x,y,sx:x,sy:y,ev});
+
+test('rapid captured Add grain clicks retain both corners without a frame or minimum spacing', async t => {
+  const previous=Object.fromEntries(['window','document','requestAnimationFrame','cancelAnimationFrame']
+    .map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
+  const document={activeElement:null}, captures=new Set();
+  Object.assign(globalThis,{window:new EventTarget(),document,requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{}});
+  t.after(()=>{
+    for(const [key,descriptor] of Object.entries(previous)) {
+      if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];
+    }
+  });
+  class Host extends EventTarget {
+    closest(){return null;}
+    hasAttribute(){return false;}
+    getBoundingClientRect(){return {left:0,top:0,width:1280,height:800};}
+    focus(){document.activeElement=this;}
+    contains(el){return el===this;}
+    setPointerCapture(id){captures.add(id);}
+    hasPointerCapture(id){return captures.has(id);}
+    releasePointerCapture(id){captures.delete(id);}
+  }
+  const app=current(), project=syncFixture();
+  app.loadingProject=true;app.project=project;app.adopt(project);app.viewMode=false;
+  app.link.syncAutomatically=false;app.areaId='a';app.tool='grain-add';app.loadingProject=false;app.clearHistory();
+  const before=copy(app.fullProject().grainatlas_ui);
+  for(const distance of [.125,80]) {
+    const h=create(app);h.pixels=false;h.mode='draw';
+    const host=new Host(), detach=attachGestures({host,
+      getView:()=>({cx:640,cy:400,w:1280,h:800,zoom:1,rot:0}),setView(){},fit(){},
+      onpress:h.press,ondrag:h.drag,onrelease:h.release,oncancel:h.cancel,
+    });
+    try {
+      // No sleeps, animation frames or awaited releases between either click.
+      // Locator actionability in e2e must not replace coverage of rapid input.
+      for(const clientX of [100,100+distance])for(const type of ['pointerdown','pointerup']) {
+        const event=new Event(type,{cancelable:true});
+        Object.assign(event,{pointerId:1,pointerType:'mouse',button:0,clientX,clientY:100});
+        host.dispatchEvent(event);
+      }
+      assert.deepEqual(h.lasso.pts,[[100,100],[100+distance,100]]);
+      assert.equal(captures.size,0);
+      await h.finish();
+      assert.deepEqual(h.lasso.pts,[[100,100],[100+distance,100]]);
+      assert.equal(h.preview.status,'idle');assert.equal(app.canUndo,false);
+      assert.deepEqual(copy(app.fullProject().grainatlas_ui),before);
+    } finally {detach();h.cancel();}
+  }
+});
 
 test('two rendered Add grain corners replace the approximate hover endpoint and retain the short draft', async () => {
   const app=current(), project=syncFixture();
