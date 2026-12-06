@@ -87,11 +87,12 @@
 
 {#if !isHosted() || updatePreview}
   <span class="anchor" bind:this={anchor}>
-    <button class="icon" bind:this={button} data-testid="check-updates"
-      aria-label="Check for updates" title={`Check for updates · v${updater.version} · ${view.text}`}
+    <button class="icon check-updates" bind:this={button} data-testid="check-updates"
+      aria-label="Check for updates" title={`v${updater.version} · ${view.busy ? 'Open update actions' : 'Check for updates and open update actions'} · ${view.text}`}
       aria-busy={view.busy}
       aria-haspopup="dialog" aria-expanded={open || updater.whatsNewOpen} aria-controls={updater.whatsNewOpen ? 'whats-new' : open ? 'check-updates-popover' : undefined}
       data-badge={view.badge ? 'true' : undefined} data-busy={view.busy ? 'true' : undefined} onclick={toggle}>
+      <span class="num">v{updater.version}</span>
       <svg class:rotating={view.busy} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
         <path d="M13.5 6a5.75 5.75 0 0 0-10-1.5M2.5 2v3h3M2.5 10a5.75 5.75 0 0 0 10 1.5M13.5 14v-3h-3"
           fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -127,6 +128,8 @@
 <style>
   .anchor { position: relative; display: inline-flex; flex: none; align-self: center; }
   button.icon { position: relative; display: grid; place-items: center; width: 28px; height: 28px; min-width: 28px; padding: 0; }
+  /* Only the version and icon take up space; status, progress and the dot never resize the control. */
+  button.icon.check-updates { display: inline-flex; justify-content: center; gap: var(--space-2); width: max-content; padding-inline: var(--space-2); font-size: 0.75rem; white-space: nowrap; }
   .dot { position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
   .panel {
     position: absolute; z-index: 10; display: grid; justify-items: start; gap: var(--space-2);

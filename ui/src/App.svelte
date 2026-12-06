@@ -10,7 +10,6 @@
   import { oversight, onOversight } from '@lab/bridge';
   import { presentation } from './lib/presentation';
   import { appStorage } from './lib/app-storage';
-  import VersionChip from './components/VersionChip.svelte';
   import { startScheduler } from './lib/updater.svelte';
   import { app, current, shared, tabs, type AppState, type Screen } from './lib/store.svelte';
   import { isHosted, notify, onCommand, onOpenFiles, SHELL_EVENTS } from '@lab/bridge';
@@ -597,7 +596,6 @@
     <SyncChip bind:detailsOpen={syncDetailsOpen} onreview={openIssueReview} />
     <div class="right">
       <CheckUpdatesButton />
-      <VersionChip />
       {#if !narrowHeader}<ThemeSwitch />{/if}
       {#if app.storageWarning && hiddenStorageWarning === app.storageWarning}
         <button class="danger" onclick={() => (hiddenStorageWarning = null)} title={app.storageWarning} data-testid="storage-full">Storage full</button>

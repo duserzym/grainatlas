@@ -8,23 +8,24 @@ const newNotes = '- Faster stitching.\n- Check grain outlines before printing.\n
 const installReason = 'grainatlas cannot replace itself in this folder. Download the new version from GitHub.';
 const releases = 'https://github.com/duserzym/grainatlas/releases/latest';
 
-for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }]) {
+for (const viewport of [{ width: 1512, height: 982 }, { width: 1440, height: 900 }, { width: 1280, height: 800 }]) {
   for (const theme of ['light', 'dark']) {
     test.describe(`Portable update instructions, ${viewport.width} × ${viewport.height}, ${theme}`, () => {
       test.use({ viewport });
       test('popover and settings explain unsupported installation folders', async ({ page }) => {
         await page.addInitScript(theme => localStorage.setItem('grainatlas.theme', theme), theme);
         await page.goto('/?update-preview=unsupported');
-        for (const control of [page.getByTestId('check-updates'), page.getByTestId('version-chip')]) {
-          await expect(control).toBeVisible();
-          const bounds = await control.boundingBox();
-          expect(bounds).not.toBeNull();
-          expect(bounds!.x).toBeGreaterThanOrEqual(0);
-          expect(bounds!.y).toBeGreaterThanOrEqual(0);
-          expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
-          expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(100);
-        }
-        await expect(page.getByTestId('version-chip')).toHaveText(/^v\d+\.\d+\.\d+/);
+        const control = page.getByTestId('check-updates');
+        await expect(control).toBeVisible();
+        await expect(control).toHaveCount(1);
+        await expect(control).toHaveAccessibleName('Check for updates');
+        const bounds = await control.boundingBox();
+        expect(bounds).not.toBeNull();
+        expect(bounds!.x).toBeGreaterThanOrEqual(0);
+        expect(bounds!.y).toBeGreaterThanOrEqual(0);
+        expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
+        expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(100);
+        await expect(control).toHaveText(/^v\d+\.\d+\.\d+/);
         await page.getByTestId('check-updates').click();
         const popover = page.getByTestId('check-updates-popover');
         await expect(popover.getByText(installReason, { exact: true })).toBeVisible();
@@ -64,7 +65,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
         await expect(card).toHaveCount(0);
         await expect(page.getByTestId('check-updates')).toBeFocused();
         await page.reload();
-        await expect(page.getByTestId('version-chip')).toBeVisible();
+        await expect(page.getByTestId('check-updates')).toBeVisible();
         await expect(card).toHaveCount(0);
         expect(await page.evaluate(() => JSON.parse(localStorage.getItem('grainatlas.updates')!))).not.toHaveProperty('channel');
         await page.getByTestId('check-updates').click();
@@ -77,18 +78,30 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
 
       test('first install records the version without showing a card', async ({ page }) => {
         await page.goto('/?update-preview=idle');
-        await expect(page.getByTestId('version-chip')).toBeVisible();
+        await expect(page.getByTestId('check-updates')).toBeVisible();
         await expect(page.getByTestId('whats-new')).toHaveCount(0);
         expect(await page.evaluate(() => JSON.parse(localStorage.getItem('grainatlas.updates')!).lastSeenVersion)).toBe(current);
       });
 
       test('header, popover and settings use canonical state text', async ({ page }) => {
         await page.addInitScript(theme => localStorage.setItem('grainatlas.theme', theme), theme);
+        let controlWidth: number | undefined;
         for (const state of ['idle', 'checking', 'none', 'available', 'downloading', 'ready', 'installing', 'error']) {
           await page.goto(`/?update-preview=${state}`);
-          const chip = page.getByTestId('version-chip');
-          await expect(chip).toBeVisible();
-          const version = (await chip.innerText()).trim();
+          const check = page.getByTestId('check-updates');
+          await expect(check).toBeVisible();
+          const version = (await check.innerText()).trim();
+          const bounds = await check.boundingBox();
+          expect(bounds).not.toBeNull();
+          controlWidth ??= bounds!.width;
+          expect(bounds!.width).toBe(controlWidth);
+          // The header's groups must retain their space beside the merged control.
+          expect(await check.evaluate(button => {
+            const groups = Array.from(button.closest('.topbar')!.children)
+              .map(child => child.getBoundingClientRect()).filter(box => box.width && box.height);
+            return groups.every((box, index) => box.left >= 0 && box.right <= innerWidth
+              && (index === 0 || box.left >= groups[index - 1].right));
+          })).toBe(true);
           const text: Record<string, string> = {
             idle: `Current version: ${version}`,
             checking: 'Checking for updates…',
@@ -99,8 +112,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
             installing: 'Installing v0.2.0 and restarting…',
             error: 'Updates are not configured for this build yet.',
           };
-          const check = page.getByTestId('check-updates');
-          await expect(check).toHaveAttribute('title', `Check for updates · ${version} · ${text[state]}`);
+          const busy = ['checking', 'downloading', 'installing'].includes(state);
+          const action = busy ? 'Open update actions' : 'Check for updates and open update actions';
+          await expect(check).toHaveAttribute('title', `${version} · ${action} · ${text[state]}`);
           if (['checking', 'downloading', 'installing'].includes(state)) {
             await expect(check).toHaveAttribute('data-busy', 'true');
             await expect(check.locator('svg')).toHaveClass(/(?:^|\s)rotating(?:\s|$)/);
