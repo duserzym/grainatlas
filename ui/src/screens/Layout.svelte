@@ -120,6 +120,7 @@
     paper: 'tabloid',
     landscape: true,
     packing: 'lines',
+    organize: 'mount',
     margin_mm: 8,
     um_per_mm: 'auto',
     pad_um: 22,
@@ -580,8 +581,14 @@
         <label class="field">Scale (µm per mm) <input type="number" min="0" step="0.5" bind:value={() => (typeof sheet.um_per_mm === 'number' && sheet.um_per_mm > 0 ? sheet.um_per_mm : undefined), (value) => (sheet.um_per_mm = value && value > 0 ? value : 'auto')} placeholder="auto (from grain size)" data-testid="sheet-scale" title="Empty: the median grain prints about 15 mm across, on a round scale." /></label>
         <label class="field" style="grid-column: 1 / -1">Arrangement
           <select bind:value={sheet.packing} data-testid="sheet-packing">
-            <option value="lines">In lines, mount order</option>
+            <option value="lines">In lines</option>
             <option value="packed">Packed, fewer sheets</option>
+          </select>
+        </label>
+        <label class="field" style="grid-column: 1 / -1">Organize by
+          <select bind:value={sheet.organize} data-testid="sheet-organize" title="Each sample starts on a new sheet.">
+            <option value="mount">By mount</option>
+            <option value="sample">By sample</option>
           </select>
         </label>
         {/if}

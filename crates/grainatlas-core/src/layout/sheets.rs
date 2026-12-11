@@ -2,7 +2,7 @@
 //! run of 2026-11-03): every owned grain of a mount, at one print scale per mount (by default from its grain sizes),
 //! as bands cut straight out of the mosaic.
 //!
-//! Per sample (top of the mount first), the owned grains of each area are
+//! Per sample (top of the mount first by default), the owned grains of each area are
 //! linked into 2-D context clusters. Clusters stay whole whenever they fit a
 //! line, and small orphans join a neighbour only when the join is cheap. Oversized clusters
 //! are cut at empty gaps where possible, with marked repeated context strips.
@@ -17,6 +17,7 @@
 //! highlighted, laser spot-size circles, a scale bar per band and corner
 //! registration marks. Everything is black, white and grey.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -44,6 +45,17 @@ pub enum Packing {
     Packed,
 }
 
+/// Sample order on the sheets. Every sample starts on a new sheet either way.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Organize {
+    /// Top of the mount first.
+    #[default]
+    Mount,
+    /// By sample name: case-insensitive, numbers by value (S2 before S10).
+    Sample,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SheetParams {
@@ -52,6 +64,8 @@ pub struct SheetParams {
     pub landscape: bool,
     /// Placement only; missing JSON uses lines and unknown modes are rejected.
     pub packing: Packing,
+    /// Sample order; missing JSON uses the order on the mount and unknown values are rejected.
+    pub organize: Organize,
     pub margin_mm: f64,
     /// Micrometres of sample per millimetre of paper (8 = 125x). 0, written "auto" in JSON,
     /// picks the scale per mount from its grain sizes ([`auto_scale`]).
@@ -101,6 +115,7 @@ impl Default for SheetParams {
             paper: "tabloid".into(),
             landscape: true,
             packing: Packing::Lines,
+            organize: Organize::Mount,
             margin_mm: 8.0,
             um_per_mm: 0.0,
             target_grain_mm: 0.0,
@@ -1205,6 +1220,30 @@ struct SampleUnit<'g> {
     context: (f64, f64),
 }
 
+/// Natural, case-insensitive sample-name order: digit runs compare by value.
+fn sample_name_cmp(a: &str, b: &str) -> Ordering {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (mut a, mut b) = (a.as_str(), b.as_str());
+    while let (Some(ac), Some(bc)) = (a.chars().next(), b.chars().next()) {
+        let order = if ac.is_ascii_digit() && bc.is_ascii_digit() {
+            let a_tail = a.trim_start_matches(|c: char| c.is_ascii_digit());
+            let b_tail = b.trim_start_matches(|c: char| c.is_ascii_digit());
+            let a_digits = a[..a.len() - a_tail.len()].trim_start_matches('0');
+            let b_digits = b[..b.len() - b_tail.len()].trim_start_matches('0');
+            (a, b) = (a_tail, b_tail);
+            // By value without parsing into a bounded integer.
+            a_digits.len().cmp(&b_digits.len()).then_with(|| a_digits.cmp(b_digits))
+        } else {
+            (a, b) = (&a[ac.len_utf8()..], &b[bc.len_utf8()..]);
+            ac.cmp(&bc)
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
 /// Cutting deliberately retains the line-filling loop: later cuts depend on its spare space.
 fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<String, Vec<Grain>>, ownership: &Ownership) -> CutSheets<'g> {
     let base = paper(&p.paper).unwrap_or(super::Paper { w_mm: 279.4, h_mm: 431.8 });
@@ -1307,6 +1346,10 @@ fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<Str
         if ys.is_empty() { f64::INFINITY } else { ys.iter().sum::<f64>() / ys.len() as f64 }
     };
     samples.sort_by(|a, b| top(&a.1).total_cmp(&top(&b.1)));
+    if p.organize == Organize::Sample {
+        // Stable: equal names keep mount order.
+        samples.sort_by(|a, b| sample_name_cmp(&a.0, &b.0));
+    }
 
     // Context clusters → translated bands → lines. Spend a new line before
     // cutting any cluster which could have fitted whole on an empty line.
@@ -1314,9 +1357,15 @@ fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<Str
     let mut pg: Vec<Vec<Run>> = Vec::new();
     let mut ph = 0.0;
     let mut cur: Vec<Run> = Vec::new();
-    let mut lx = 0.0;
     let mut rows = vec![0; areas.len()];
     for (sample, units) in samples {
+        // Every sample starts on a new sheet, even when the last one is mostly empty.
+        finish_line(&mut cur, &mut pg, &mut ph, k);
+        if !pg.is_empty() {
+            pages.push(std::mem::take(&mut pg));
+            ph = 0.0;
+        }
+        let mut lx = 0.0;
         for SampleUnit { area: ai, grains: unit, clusters, context: (r, c) } in units {
             let img = &areas[ai].img;
             let overlap = if p.overlap_um > 0.0 { p.overlap_um } else { r.max(c / 3.0) };
@@ -1478,14 +1527,24 @@ fn place_packed(plan: &mut SheetPlan, taken: &[SheetBlock]) {
         strip.labelled = true;
         edit::measure(strip, plan.um_per_mm);
     }
-    let sizes: Vec<_> = plan.strips.iter().map(|s| s.size_mm).collect();
-    let placed = packed::pack_rectangles(&sizes, bodies, taken);
-    let count = placed.iter().chain(taken).map(|r| r.sheet).max().unwrap_or(0);
-    plan.sheet_bodies = (0..count).map(|i| SheetBody { sheet: i + 1, header_mm: plan.cut_stats.header_mm[usize::from(i > 0)], body_rect_mm: bodies[usize::from(i > 0)] }).collect();
-    for (strip, block) in plan.strips.iter_mut().zip(placed) {
-        strip.sheet = block.sheet - 1;
-        strip.origin_mm = [block.rect_mm[0], block.rect_mm[1]];
+    // Strips arrive grouped by sample. Each sample is packed on its own sheets,
+    // starting after the last sheet of the previous sample.
+    let mut offset = 0;
+    for strips in plan.strips.chunk_by_mut(|a, b| a.sample == b.sample) {
+        let sizes: Vec<_> = strips.iter().map(|s| s.size_mm).collect();
+        let group_bodies = if offset == 0 { bodies } else { [bodies[1]; 2] };
+        // The packer numbers sheets from this group's first sheet.
+        let group_taken: Vec<_> = taken.iter().filter(|b| b.sheet > offset).map(|b| SheetBlock { sheet: b.sheet - offset, rect_mm: b.rect_mm }).collect();
+        let placed = packed::pack_rectangles(&sizes, group_bodies, &group_taken);
+        let last = placed.iter().map(|b| b.sheet).max().unwrap_or(0);
+        for (strip, block) in strips.iter_mut().zip(placed) {
+            strip.sheet = offset + block.sheet - 1;
+            strip.origin_mm = [block.rect_mm[0], block.rect_mm[1]];
+        }
+        offset += last;
     }
+    let count = taken.iter().map(|r| r.sheet).fold(offset, usize::max);
+    plan.sheet_bodies = (0..count).map(|i| SheetBody { sheet: i + 1, header_mm: plan.cut_stats.header_mm[usize::from(i > 0)], body_rect_mm: bodies[usize::from(i > 0)] }).collect();
     plan.lines = None;
 }
 

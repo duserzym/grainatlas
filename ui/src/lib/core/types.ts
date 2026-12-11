@@ -323,6 +323,8 @@ export interface SheetParams {
   paper: string;
   landscape: boolean;
   packing: 'lines' | 'packed';
+  /** Sample order: top of the mount first (default) or by sample name. Each sample starts a new sheet. */
+  organize?: 'mount' | 'sample';
   margin_mm: number;
   /** µm of sample per mm of paper, or 'auto': from the mount's grain sizes (median grain at
    *  least `target_grain_mm`, on a round scale, within the small-grain, zoning and spot-key limits). */

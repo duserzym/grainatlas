@@ -106,8 +106,8 @@ The properties every layout must keep, each checked by a test in
    half-empty line before a cluster that fits a full line), the paper is spent.
    Sheet count is reported, not optimised against the rules.
 10. **Areas are boundaries.** A band never mixes areas (each is its own
-    mosaic); bands of different areas and samples may share a line, each with
-    its label. Grains near an area edge owned by the neighbouring area keep only
+    mosaic). Areas of one sample may share a line, each with its label; a new
+    sample starts a new sheet. Grains near an area edge owned by the neighbouring area keep only
     the neighbours in that area's mosaic.
 11. **Strays stay off the paper.** After the cheap orphan joins (7), and before
     rectangle merging, a connected component owning fewer than `min_cluster_grains` grains (default 5)
@@ -179,13 +179,24 @@ apatite).
 ## Layout rule: packing
 
 The `packing` parameter chooses placement after the bands have been cut.
-`"lines"` places strips in mount order, filling a line before starting the next
+`"lines"` places strips in order, filling a line before starting the next
 line or sheet. `"packed"` places whole strips in the free rectangles of the
-sheet body. Packing never changes the cut: properties 1 to 11 of
+sheet body. In both modes each sample starts on a new sheet, even when the
+previous sample leaves most of a sheet empty; areas of one sample share lines
+and sheets. Packing never changes the cut: properties 1 to 11 of
 [context first](#layout-rule-context-first) hold for every automatic arrangement
 of the same cut. Bands, repeated strips, context, owners and strays stay the
 same. Paper still ranks last: packing uses space left empty by lines without
 trading away neighbours or making extra cuts to fill a hole.
+
+## Organize by
+
+`organize` sets the order of the samples. `"mount"` (the default, and what
+older parameter JSON without the field gets) starts with the sample at the top
+of the mount. `"sample"` sorts by sample name, ignoring case and comparing
+numbers by value, so S2 comes before S10; equal names keep mount order. Areas
+keep their order within a sample. Unknown values are rejected. In Layout this
+is the **Organize by** field (By mount, By sample).
 
 A **strip** is one block on paper (a run in the code): its label, one or more
 band images side by side, their `//` gap marks, and a note line when needed.
@@ -215,7 +226,8 @@ Cutting still uses the original 50 mm and 36 mm headers, including their
 existing growth for map labels, and the 4.2 mm note allowance. Only placement
 uses the extra body space. `stats.header_mm` reports the first and later
 placement header heights; `sheet_bodies` records each drawn header and body.
-Sheets added in the editor use these same compact heights. Four orders are tried:
+Sheets added in the editor use these same compact heights. Four orders are tried,
+within each sample:
 
 1. Mount order, filling sheets in turn without returning to earlier sheets.
 2. Mount order with back-fill into earlier sheets.
@@ -227,8 +239,8 @@ keep mount order. Placement is deterministic for the same input. The packer
 can also reserve occupied rectangles, as used by **Re-pack the others**.
 
 Lines remains the default, including when older parameter JSON has no packing
-parameter; other values are rejected. In Layout, Arrangement offers **In lines,
-mount order** and **Packed, fewer sheets**. The `sheets` and `stitch` commands
+parameter; other values are rejected. In Layout, Arrangement offers **In lines**
+and **Packed, fewer sheets**. The `sheets` and `stitch` commands
 accept `--packing lines|packed`. Making packed the default waits until it has
 been used at the laser.
 
@@ -568,9 +580,10 @@ ownership and context. It also counts `bands_outside_body`, using the recorded
 `sheet_bodies[].body_rect_mm` in sheet coordinates, including repeated strips and pixel
 rounding (all audit counts must be 0). An individual grain that cannot fit at the
 requested fixed scale remains whole and triggers this audit; change scale or
-paper before printing such a result. Cutting starts with samples at the top of
-the mount; areas retain their sample's order. In lines mode, bands of different
-areas and samples may share a line, each with its label.
+paper before printing such a result. Cutting follows the sample order from
+[Organize by](#organize-by); areas retain their sample's order. Each sample
+starts on a new sheet; in lines mode, bands of different areas of one sample may
+share a line, each with its label.
 
 The layout follows [context first](#layout-rule-context-first): printed grains
 form 2-D clusters through box gaps of at most `context_um` (0 uses the larger
@@ -583,7 +596,7 @@ except those tied for largest in their area. Only then do intersecting retained
 padded rectangles merge until stable. This order prevents a far detection
 inside a long row's global rectangle from stretching its local cut pieces. Clusters follow the mosaic's long axis and stay whole whenever they fit a full line, even when that
 spends a new line. Short remainders can share a line with the next cluster or
-cut piece, including the next area; a height cut does not force a new line when
+cut piece, including the next area of the same sample; a height cut does not force a new line when
 its final piece leaves enough width. Lines use the actual remaining height of
 the current sheet. A cut cluster may also take a height cut near that remaining
 line end, only when both panels pass the owner-count and repeated-area limits
