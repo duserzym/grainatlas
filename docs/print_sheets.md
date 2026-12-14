@@ -211,21 +211,23 @@ no dashed line separators in packed mode.
 The packer uses MaxRects with the bottom-left rule: choose the free rectangle
 with the lowest top-edge coordinate, then the leftmost. It leaves a 2.5 mm gap
 between blocks, with no rotation or scaling. Sheet 1 and later sheets keep
-their own body heights. Packed and edited placement use a 40 mm first header
-and a 25 mm later header. The first header keeps the acquisition grid, Print,
-Package, counts, sheet samples and areas, spot key and mount map. Values wrap
-within their columns; long titles, acquisition values or a larger spot key can grow
-the header enough to keep all its content inside. Later headers keep the title,
-sheet number, one print line, up to two lines of samples and areas, the spot
-key and a smaller mount map. Long print text ends with an ellipsis; a list that
-does not fit ends with "+ N more". Compact map labels are at least 1.8 mm high,
-abbreviated to their column width, and limited to samples on the sheet with
-"+ N more" for labels that do not fit. The map darkens areas on this sheet and
-outlines its bands. Labels do not grow compact headers with the sample count.
-Cutting still uses the original 50 mm and 36 mm headers, including their
-existing growth for map labels, and the 4.2 mm note allowance. Only placement
-uses the extra body space. `stats.header_mm` reports the first and later
-placement header heights; `sheet_bodies` records each drawn header and body.
+their own body heights. Packed and edited placement use a compact header of at
+least 40 mm on every sheet. Each sheet repeats the acquisition grid, Print,
+Package, counts, the samples and areas on that sheet, spot key and mount map, so
+any sheet can be read on its own. The title, grid, sheet list and spot key are
+centred on the page left of the map. Values wrap within their columns; long
+titles, acquisition values or a larger spot key can grow the header enough to
+keep all its content inside, and every sheet then uses that height. Long print
+text ends with an ellipsis; a list that does not fit ends with "+ N more".
+Compact map labels are at least 1.8 mm high, abbreviated to their column width,
+and limited to samples on the sheet with "+ N more" for labels that do not fit.
+The map shows every area light grey and darkens only the bands printed on this
+sheet; grains inside them are white dots. Labels do not grow compact headers
+with the sample count. Cutting uses the 50 mm lines header (with its existing
+growth for map labels) on every sheet, and the 4.2 mm note allowance. Only
+placement uses the extra body space. `stats.header_mm` reports the first and
+later placement header heights, which are now equal; `sheet_bodies` records
+each drawn header and body.
 Sheets added in the editor use these same compact heights. Four orders are tried,
 within each sample:
 
@@ -672,18 +674,22 @@ metadata from the sidecars (instrument and serial, detector, kV, emission, WD,
 scan, magnification, tiles and pixel
 size, capture times), the sample legend, laser spot circles at print scale and
 the mount map: area boxes from stage coordinates in the SEM view, this sheet's
-samples dark with their grains as white dots and its bands outlined.
+bands dark (every area stays light grey) and the grains inside them as white
+dots, so the map shows only the part of each row printed on that sheet.
 Everything is black, white and grey. Corner marks sit in the sheet margins.
-In lines mode, sheet 1 retains the full acquisition block in a 50 mm header.
-Subsequent sheets
-use a 36 mm header with title, sheet number, counts, scale and processing,
-"acquisition details on sheet 1", the samples on that sheet, the laser key
-and the mount map. Text sizes are unchanged. The map occupies a lower panel
-below the title and counts; its labels stay inside it. For mounts with many
-sample labels, either header can grow to `19.1 + 2.7 × labels` mm, capped at
-66 mm; both heights are recorded. The measured Sandbox and Grenville XL mounts,
-and the letter-size Sandbox render, use 50 mm and 36 mm. No margins, footer
-height or print scale change.
+In lines mode every sheet carries the full acquisition block in a 50 mm header,
+so later sheets of a series have the same instrument and analytical details as
+sheet 1. The title, the acquisition grid (two columns), the "On this sheet"
+line and the laser key are centred on the page left of the map. "On this sheet"
+counts only the grains whose bands print on that sheet. For mounts with many
+sample labels, the header can grow to `19.1 + 2.7 × labels` mm, capped at
+66 mm, on every sheet; both heights are recorded. No margins, footer height or
+print scale change.
+
+Because a sheet holds one sample, the sample name (4.2 mm bold, beside a black
+square) is printed once per sheet, above its first strip in reading order.
+Other strips on the sheet keep only their grey area label ("area 001",
+"area 001 · continued").
 
 See [Layout rule: packing](#layout-rule-packing) for packed placement, block registration and budgets.
 

@@ -46,6 +46,10 @@ fn wrap_header(text: &str, width: f64, size: f64) -> Vec<String> {
 fn packed_grid(kv: &[(&str, String)], width: f64) -> (Vec<HeaderText>, f64) {
     let mut out = Vec::new();
     let mut y = 11.4;
+    // The second column follows the first column's longest value, so the grid stays one
+    // compact block that can be centred. Wrapping widths are unchanged.
+    let left = (0..3).map(|r| 16.0 + text_w(&kv[2 * r].1, 2.0, false)).fold(0.0, f64::max);
+    let second = (left + 6.0).min(width / 2.0);
     for row in 0..5 {
         let indices: Vec<_> = if row < 3 {
             vec![2 * row, 2 * row + 1]
@@ -54,7 +58,7 @@ fn packed_grid(kv: &[(&str, String)], width: f64) -> (Vec<HeaderText>, f64) {
         };
         let mut height = 1;
         for (col, i) in indices.into_iter().enumerate() {
-            let x = col as f64 * width / 2.0;
+            let x = col as f64 * second;
             let available = if i < 6 {
                 width / 2.0 - 18.0
             } else {
@@ -244,13 +248,21 @@ pub(super) fn heights(plan: &SheetPlan) -> [f64; 2] {
         grid_end=grid_end.max(packed_grid(&values,width).1);
         key.height=key.height.max(packed_key(&params,k,width).height);
     }
-    [
-        (grid_end + extra + 5.2 + key.height + 0.8).max(PACKED_FIRST_HEADER_MM),
-        (15.0 + key.height + 0.8).max(PACKED_LATER_HEADER_MM),
-    ]
+    // Every sheet carries the full instrument and acquisition header.
+    let full = (grid_end + extra + 5.2 + key.height + 0.8).max(PACKED_FIRST_HEADER_MM);
+    [full, full]
 }
 pub(super) fn map_width(page: crate::layout::Paper) -> f64 {
     (page.w_mm * 0.27).clamp(60.0, 100.0)
+}
+
+/// Centre a group of header lines as one block within `width`, keeping their alignment.
+fn centre(texts: &mut [HeaderText], width: f64) {
+    let left = texts.iter().map(|t| t.x).fold(f64::INFINITY, f64::min);
+    let right = texts.iter().map(|t| t.x + text_w(&t.text, t.size, t.bold)).fold(f64::NEG_INFINITY, f64::max);
+    if !left.is_finite() || !right.is_finite() { return; }
+    let shift = ((width - (right - left)) / 2.0).max(0.0) - left;
+    for t in texts { t.x += shift; }
 }
 
 fn header_text(s: &mut String, m: f64, t: &HeaderText) {
@@ -281,30 +293,11 @@ pub(super) fn draw(
     k: f64,
     header_mm: f64,
     kv: &[(&str, String)],
-    processing: &str,
     bands: &[(usize, String, [f64; 4])],
 ) {
     let m = p.margin_mm;
     let width = page.w_mm - 2.0 * m - map_width(page) - 6.0;
     let _ = write!(s, r#"<g data-header="compact">"#);
-    let title = if p.title.is_empty() {
-        &meta.package
-    } else {
-        &p.title
-    };
-    if sheet > 1 {
-        header_text(
-            s,
-            m,
-            &HeaderText {
-                x: 0.0,
-                y: 4.0,
-                size: 4.0,
-                bold: true,
-                text: ellipsis(title, width, 4.0, true),
-            },
-        );
-    }
     let number = format!("Sheet {sheet} / {sheets}");
     header_text(
         s,
@@ -317,42 +310,26 @@ pub(super) fn draw(
             text: number,
         },
     );
-    let on_y = if sheet == 1 {
-        let (heading, extra) = first_heading(p, meta, page, stats);
-        for text in heading {
-            header_text(s, m, &text);
-        }
-        let (grid, end) = packed_grid(kv, width);
-        for mut t in grid {
-            t.y += extra;
-            header_text(s, m, &t);
-        }
-        end + extra + 0.8
-    } else {
-        header_text(
-            s,
-            m,
-            &HeaderText {
-                x: 0.0,
-                y: 8.0,
-                size: 2.2,
-                bold: false,
-                text: ellipsis(processing, width, 2.2, false),
-            },
-        );
-        11.4
-    };
-    header_text(
-        s,
-        m,
-        &HeaderText {
-            x: 0.0,
-            y: on_y,
-            size: 1.8,
-            bold: false,
-            text: "ON THIS SHEET".into(),
-        },
-    );
+    // Every sheet repeats the full header, centred in the column left of the map.
+    let (mut heading, extra) = first_heading(p, meta, page, stats);
+    centre(&mut heading, width);
+    for text in heading {
+        header_text(s, m, &text);
+    }
+    let (mut grid, end) = packed_grid(kv, width);
+    centre(&mut grid, width);
+    for mut t in grid {
+        t.y += extra;
+        header_text(s, m, &t);
+    }
+    let on_y = end + extra + 0.8;
+    let mut on_sheet = vec![HeaderText {
+        x: 0.0,
+        y: on_y,
+        size: 1.8,
+        bold: false,
+        text: "ON THIS SHEET".into(),
+    }];
     // Only areas actually placed here, at most two lines. Reserve the suffix
     // before accepting an entry, so even an oversized single name stays bounded.
     let entries: Vec<_> = here
@@ -377,7 +354,7 @@ pub(super) fn draw(
                         .count()
                 })
                 .sum();
-            format!("{sn} · {ng} grains · area {}", ar.join(" + "))
+            format!("{sn} · {ng} grain{} · area {}", if ng == 1 { "" } else { "s" }, ar.join(" + "))
         })
         .collect();
     let mut lines: Vec<String> = Vec::new();
@@ -413,20 +390,25 @@ pub(super) fn draw(
         }
     }
     for (i, text) in lines.into_iter().enumerate() {
-        header_text(
-            s,
-            m,
-            &HeaderText {
-                x: 24.0,
-                y: on_y + i as f64 * 2.6,
-                size: 2.0,
-                bold: false,
-                text,
-            },
-        );
+        on_sheet.push(HeaderText {
+            x: 24.0,
+            y: on_y + i as f64 * 2.6,
+            size: 2.0,
+            bold: false,
+            text,
+        });
     }
-    let key = packed_key(p, k, width);
+    centre(&mut on_sheet, width);
+    for t in &on_sheet {
+        header_text(s, m, t);
+    }
+    let mut key = packed_key(p, k, width);
     let key_top = header_mm - key.height - 0.8;
+    // Centre the spot key: its circles move with its text.
+    let key_right = key.text.iter().map(|t| t.x + text_w(&t.text, t.size, t.bold)).chain(key.circles.iter().map(|c| c.0 + c.2)).fold(0.0, f64::max);
+    let shift = ((width - key_right) / 2.0).max(0.0);
+    for t in &mut key.text { t.x += shift; }
+    for c in &mut key.circles { c.0 += shift; }
     for mut t in key.text {
         t.y += key_top;
         header_text(s, m, &t);

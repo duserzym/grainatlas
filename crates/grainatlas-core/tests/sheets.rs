@@ -2708,15 +2708,14 @@ fn sheet_bodies_and_height_budgets_use_each_headers_actual_height() {
         .collect();
     let r = single_field(&fast_sheets(), 600, 10_600, gs);
     assert!(r.stats.sheets > 2);
-    assert_eq!(r.stats.header_mm, [50.0, 36.0]);
-    assert!(r.pages[0].contains("INSTRUMENT"));
+    assert_eq!(r.stats.header_mm, [50.0, 50.0]);
+    // Every sheet repeats the instrument and acquisition details.
     assert!(
         r.pages
             .iter()
-            .skip(1)
-            .all(|s| s.contains("acquisition details on sheet 1")
-                && !s.contains("INSTRUMENT")
-                && !s.contains("IMAGED"))
+            .all(|s| !s.contains("acquisition details on sheet 1")
+                && s.contains("INSTRUMENT")
+                && s.contains("IMAGED"))
     );
     let [w, h] = r.registration.paper_mm;
     let bw = w - 16.0;
@@ -2728,7 +2727,7 @@ fn sheet_bodies_and_height_budgets_use_each_headers_actual_height() {
         .iter()
         .zip(&r.stats.height_budget)
     {
-        assert_eq!(body.header_mm, if body.sheet == 1 { 50.0 } else { 36.0 });
+        assert_eq!(body.header_mm, 50.0, "every sheet carries the full header");
         assert_eq!(body.body_rect_mm[1], 9.0 + body.header_mm);
         assert!(
             r.registration
@@ -3232,10 +3231,10 @@ fn sheets_golden_registration_and_svg() {
     assert!(first.registration.bands.iter().any(|b| b.cut_sources.iter().any(|s| s.starts_with("height_"))));
     assert!(first.registration.bands.iter().any(|b| !b.repeated_um.is_empty()));
     assert!(first.pages.iter().any(|s| s.contains(">//</text>")));
-    assert_eq!(serde_json::to_string(&first.stats).unwrap(), r#"{"sheets":5,"bands":7,"grains":46,"duplicates":0,"filtered":0,"artifacts":0,"stripped":0,"strip_refused":0,"isolated":0,"cuts":3,"forced_cuts":0,"worst_repeated_fraction":0.11409395973154382,"clusters":4,"strays":1,"fill":{"band_area":0.055082399627545756,"line_width":0.31716654011642625,"repeated":0.058925476603119586,"empty_epoxy":0.13807047949162335},"header_mm":[50.0,36.0],"height_budget":[{"sheet":1,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":4635.84,"band_mm2":5021.25,"empty_epoxy_mm2":0.0,"blank_below_mm":100.30000000000001,"blank_right_mm2":1827.1499999999996,"other_line_mm2":0.0},{"sheet":2,"header_mm2":9482.4,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1937.0,"empty_epoxy_mm2":585.0,"blank_below_mm":0.10000000000002274,"blank_right_mm2":37309.6,"other_line_mm2":0.0},{"sheet":3,"header_mm2":9482.4,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1937.0,"empty_epoxy_mm2":594.75,"blank_below_mm":0.10000000000002274,"blank_right_mm2":37309.6,"other_line_mm2":0.0},{"sheet":4,"header_mm2":9482.4,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1368.25,"empty_epoxy_mm2":373.75,"blank_below_mm":43.85000000000002,"blank_right_mm2":26354.6,"other_line_mm2":0.0},{"sheet":5,"header_mm2":9482.4,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":988.0,"empty_epoxy_mm2":0.0,"blank_below_mm":136.10000000000002,"blank_right_mm2":2281.526,"other_line_mm2":154.67399999999998}],"bands_outside_body":0,"grains_cut":0,"grains_twice":0,"grains_unmarked":0}"#);
+    assert_eq!(serde_json::to_string(&first.stats).unwrap(), r#"{"sheets":5,"bands":7,"grains":46,"duplicates":0,"filtered":0,"artifacts":0,"stripped":0,"strip_refused":0,"isolated":0,"cuts":3,"forced_cuts":0,"worst_repeated_fraction":0.12809845647733323,"clusters":4,"strays":1,"fill":{"band_area":0.059378137922701114,"line_width":0.31716654011642625,"repeated":0.05906137184115524,"empty_epoxy":0.13949458483754512},"header_mm":[50.0,50.0],"height_budget":[{"sheet":1,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":4635.84,"band_mm2":5021.25,"empty_epoxy_mm2":0.0,"blank_below_mm":100.30000000000001,"blank_right_mm2":1827.1499999999996,"other_line_mm2":0.0},{"sheet":2,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1755.0,"empty_epoxy_mm2":523.25,"blank_below_mm":0.10000000000002274,"blank_right_mm2":33804.0,"other_line_mm2":0.0},{"sheet":3,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1737.125,"empty_epoxy_mm2":523.25,"blank_below_mm":1.4750000000000227,"blank_right_mm2":33459.7,"other_line_mm2":0.0},{"sheet":4,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1751.75,"empty_epoxy_mm2":523.25,"blank_below_mm":0.35000000000002274,"blank_right_mm2":33741.399999999994,"other_line_mm2":0.0},{"sheet":5,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":988.0,"empty_epoxy_mm2":0.0,"blank_below_mm":122.10000000000001,"blank_right_mm2":2239.4059999999995,"other_line_mm2":196.7940000000001}],"bands_outside_body":0,"grains_cut":0,"grains_twice":0,"grains_unmarked":0}"#);
     // Re-recorded when each sample started a new sheet (three samples, five sheets); compare bytes, including field order.
-    assert_eq!(registration, r#"{"project_uuid":null,"project_path":"","frame":"print_sheet","note":"paper sheet <-> grainatlas mosaic; not the laser stage registration","package":"","project":"","paper":"letter landscape 279.4 x 215.9 mm","paper_mm":[279.4,215.9],"um_per_mm":8.0,"scale":"fixed","sheet_origin":"sheet top-left corner, mm, y down","mapping":"mosaic_um = mosaic_rect_um[0:2] + (sheet_mm - sheet_rect_mm[0:2]) * um_per_mm","registration_file":"_print_registration.json","body_rect_mm":[8.0,45.0,271.4,202.9],"sheet_bodies":[{"sheet":1,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":2,"header_mm":36.0,"body_rect_mm":[8.0,45.0,271.4,202.9]},{"sheet":3,"header_mm":36.0,"body_rect_mm":[8.0,45.0,271.4,202.9]},{"sheet":4,"header_mm":36.0,"body_rect_mm":[8.0,45.0,271.4,202.9]},{"sheet":5,"header_mm":36.0,"body_rect_mm":[8.0,45.0,271.4,202.9]}],"strays":[{"area":"A1","id":"00000000-0000-0000-0000-000000000015","number":21,"eq_diameter_um":67.70275002573075,"centroid_um":[200.0,800.0],"bbox_um":[170.0,770.0,230.0,830.0]}],"bands":[{"sheet":1,"sample":"zr-1","area":"A1","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000000d","number":13},{"id":"00000000-0000-0000-0000-00000000000c","number":12},{"id":"00000000-0000-0000-0000-00000000000b","number":11},{"id":"00000000-0000-0000-0000-00000000000a","number":10},{"id":"00000000-0000-0000-0000-000000000009","number":9},{"id":"00000000-0000-0000-0000-000000000008","number":8},{"id":"00000000-0000-0000-0000-000000000007","number":7},{"id":"00000000-0000-0000-0000-000000000006","number":6},{"id":"00000000-0000-0000-0000-000000000005","number":5},{"id":"00000000-0000-0000-0000-000000000004","number":4},{"id":"00000000-0000-0000-0000-000000000003","number":3},{"id":"00000000-0000-0000-0000-000000000002","number":2},{"id":"00000000-0000-0000-0000-000000000001","number":1}],"context":[{"id":"00000000-0000-0000-0000-00000000000e","number":14}],"repeated_um":[[1982.2399999999998,48.0,2050.0,152.0]],"cut_sources":["width"],"sheet_rect_mm":[8.0,63.6,258.25,76.6],"mosaic_rect_um":[48.0,48.0,2050.0,152.0],"background":"kept"},{"sheet":1,"sample":"zr-1","area":"A1","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000014","number":20},{"id":"00000000-0000-0000-0000-000000000013","number":19},{"id":"00000000-0000-0000-0000-000000000012","number":18},{"id":"00000000-0000-0000-0000-000000000011","number":17},{"id":"00000000-0000-0000-0000-000000000010","number":16},{"id":"00000000-0000-0000-0000-00000000000f","number":15},{"id":"00000000-0000-0000-0000-00000000000e","number":14}],"context":[{"id":"00000000-0000-0000-0000-00000000000d","number":13}],"repeated_um":[[1914.0,48.0,1982.2399999999998,152.0]],"cut_sources":["width"],"sheet_rect_mm":[8.0,85.39999999999999,144.0,98.39999999999999],"mosaic_rect_um":[1914.0,48.0,3002.0,152.0],"background":"kept"},{"sheet":2,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000001d","number":8},{"id":"00000000-0000-0000-0000-00000000001c","number":7},{"id":"00000000-0000-0000-0000-00000000001b","number":6},{"id":"00000000-0000-0000-0000-00000000001a","number":5},{"id":"00000000-0000-0000-0000-000000000019","number":4},{"id":"00000000-0000-0000-0000-000000000018","number":3},{"id":"00000000-0000-0000-0000-000000000017","number":2},{"id":"00000000-0000-0000-0000-000000000016","number":1}],"context":[],"repeated_um":[[48.0,1172.2972499742693,152.0,1240.0]],"cut_sources":["height_line"],"sheet_rect_mm":[8.0,49.6,21.0,198.6],"mosaic_rect_um":[48.0,48.0,152.0,1240.0],"background":"kept"},{"sheet":3,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000024","number":15},{"id":"00000000-0000-0000-0000-000000000023","number":14},{"id":"00000000-0000-0000-0000-000000000022","number":13},{"id":"00000000-0000-0000-0000-000000000021","number":12},{"id":"00000000-0000-0000-0000-000000000020","number":11},{"id":"00000000-0000-0000-0000-00000000001f","number":10},{"id":"00000000-0000-0000-0000-00000000001e","number":9}],"context":[{"id":"00000000-0000-0000-0000-00000000001d","number":8}],"repeated_um":[[48.0,1104.0,152.0,1172.2972499742693],[48.0,2228.297249974269,152.0,2296.0]],"cut_sources":["height_line","height_line"],"sheet_rect_mm":[8.0,49.6,21.0,198.6],"mosaic_rect_um":[48.0,1104.0,152.0,2296.0],"background":"kept"},{"sheet":4,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000029","number":20},{"id":"00000000-0000-0000-0000-000000000028","number":19},{"id":"00000000-0000-0000-0000-000000000027","number":18},{"id":"00000000-0000-0000-0000-000000000026","number":17},{"id":"00000000-0000-0000-0000-000000000025","number":16}],"context":[{"id":"00000000-0000-0000-0000-000000000024","number":15}],"repeated_um":[[48.0,2160.0,152.0,2228.297249974269]],"cut_sources":["height_line","height_line"],"sheet_rect_mm":[8.0,49.6,21.0,154.85],"mosaic_rect_um":[48.0,2160.0,152.0,3002.0],"background":"kept"},{"sheet":5,"sample":"zr-3","area":"A3","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000002c","number":3},{"id":"00000000-0000-0000-0000-00000000002a","number":1},{"id":"00000000-0000-0000-0000-00000000002b","number":2}],"context":[],"repeated_um":[],"cut_sources":[],"sheet_rect_mm":[8.0,49.6,46.0,62.6],"mosaic_rect_um":[48.0,148.0,352.0,252.0],"background":"kept"},{"sheet":5,"sample":"zr-3","area":"A3","row":2,"grains":[{"id":"00000000-0000-0000-0000-00000000002f","number":6},{"id":"00000000-0000-0000-0000-00000000002d","number":4},{"id":"00000000-0000-0000-0000-00000000002e","number":5}],"context":[],"repeated_um":[],"cut_sources":[],"sheet_rect_mm":[57.897999999999996,49.6,95.898,62.6],"mosaic_rect_um":[948.0,148.0,1252.0,252.0],"background":"kept"}]}"#);
-    assert_eq!(hashes, ["cf1a14b2b97a4b850ef7f48af93d0cdb18794edd6bf1272f410ec34f31255d16", "0f9362c13102bfce1f16191d9edfdc8c422311fe675c6b9db021b0d30dfe9979", "faa4afd68b5138da4161c57f2419cd9a21c756bab4a1cc66f04db0e6360052a9", "ecce681b25c0eda9244f8e3a764679ae0590423cf9f2bce1633c1fea3dd7a6d9", "c93b7d2ff3977c68e2fc273f8b89e4f83be877f24b0f2e0b8b2b1f064fad612a"]);
+    assert_eq!(registration, r#"{"project_uuid":null,"project_path":"","frame":"print_sheet","note":"paper sheet <-> grainatlas mosaic; not the laser stage registration","package":"","project":"","paper":"letter landscape 279.4 x 215.9 mm","paper_mm":[279.4,215.9],"um_per_mm":8.0,"scale":"fixed","sheet_origin":"sheet top-left corner, mm, y down","mapping":"mosaic_um = mosaic_rect_um[0:2] + (sheet_mm - sheet_rect_mm[0:2]) * um_per_mm","registration_file":"_print_registration.json","body_rect_mm":[8.0,59.0,271.4,202.9],"sheet_bodies":[{"sheet":1,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":2,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":3,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":4,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":5,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]}],"strays":[{"area":"A1","id":"00000000-0000-0000-0000-000000000015","number":21,"eq_diameter_um":67.70275002573075,"centroid_um":[200.0,800.0],"bbox_um":[170.0,770.0,230.0,830.0]}],"bands":[{"sheet":1,"sample":"zr-1","area":"A1","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000000d","number":13},{"id":"00000000-0000-0000-0000-00000000000c","number":12},{"id":"00000000-0000-0000-0000-00000000000b","number":11},{"id":"00000000-0000-0000-0000-00000000000a","number":10},{"id":"00000000-0000-0000-0000-000000000009","number":9},{"id":"00000000-0000-0000-0000-000000000008","number":8},{"id":"00000000-0000-0000-0000-000000000007","number":7},{"id":"00000000-0000-0000-0000-000000000006","number":6},{"id":"00000000-0000-0000-0000-000000000005","number":5},{"id":"00000000-0000-0000-0000-000000000004","number":4},{"id":"00000000-0000-0000-0000-000000000003","number":3},{"id":"00000000-0000-0000-0000-000000000002","number":2},{"id":"00000000-0000-0000-0000-000000000001","number":1}],"context":[{"id":"00000000-0000-0000-0000-00000000000e","number":14}],"repeated_um":[[1982.2399999999998,48.0,2050.0,152.0]],"cut_sources":["width"],"sheet_rect_mm":[8.0,63.6,258.25,76.6],"mosaic_rect_um":[48.0,48.0,2050.0,152.0],"background":"kept"},{"sheet":1,"sample":"zr-1","area":"A1","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000014","number":20},{"id":"00000000-0000-0000-0000-000000000013","number":19},{"id":"00000000-0000-0000-0000-000000000012","number":18},{"id":"00000000-0000-0000-0000-000000000011","number":17},{"id":"00000000-0000-0000-0000-000000000010","number":16},{"id":"00000000-0000-0000-0000-00000000000f","number":15},{"id":"00000000-0000-0000-0000-00000000000e","number":14}],"context":[{"id":"00000000-0000-0000-0000-00000000000d","number":13}],"repeated_um":[[1914.0,48.0,1982.2399999999998,152.0]],"cut_sources":["width"],"sheet_rect_mm":[8.0,85.39999999999999,144.0,98.39999999999999],"mosaic_rect_um":[1914.0,48.0,3002.0,152.0],"background":"kept"},{"sheet":2,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000001c","number":7},{"id":"00000000-0000-0000-0000-00000000001b","number":6},{"id":"00000000-0000-0000-0000-00000000001a","number":5},{"id":"00000000-0000-0000-0000-000000000019","number":4},{"id":"00000000-0000-0000-0000-000000000018","number":3},{"id":"00000000-0000-0000-0000-000000000017","number":2},{"id":"00000000-0000-0000-0000-000000000016","number":1}],"context":[{"id":"00000000-0000-0000-0000-00000000001d","number":8}],"repeated_um":[[48.0,1060.2972499742693,152.0,1128.0]],"cut_sources":["height_line"],"sheet_rect_mm":[8.0,63.6,21.0,198.6],"mosaic_rect_um":[48.0,48.0,152.0,1128.0],"background":"kept"},{"sheet":3,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000022","number":13},{"id":"00000000-0000-0000-0000-000000000021","number":12},{"id":"00000000-0000-0000-0000-000000000020","number":11},{"id":"00000000-0000-0000-0000-00000000001f","number":10},{"id":"00000000-0000-0000-0000-00000000001e","number":9},{"id":"00000000-0000-0000-0000-00000000001d","number":8}],"context":[{"id":"00000000-0000-0000-0000-00000000001c","number":7},{"id":"00000000-0000-0000-0000-000000000023","number":14}],"repeated_um":[[48.0,992.0,152.0,1060.2972499742693],[48.0,1992.3600000000001,152.0,2061.0]],"cut_sources":["height_line","height_line"],"sheet_rect_mm":[8.0,63.6,21.0,197.225],"mosaic_rect_um":[48.0,992.0,152.0,2061.0],"background":"kept"},{"sheet":4,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000029","number":20},{"id":"00000000-0000-0000-0000-000000000028","number":19},{"id":"00000000-0000-0000-0000-000000000027","number":18},{"id":"00000000-0000-0000-0000-000000000026","number":17},{"id":"00000000-0000-0000-0000-000000000025","number":16},{"id":"00000000-0000-0000-0000-000000000024","number":15},{"id":"00000000-0000-0000-0000-000000000023","number":14}],"context":[{"id":"00000000-0000-0000-0000-000000000022","number":13}],"repeated_um":[[48.0,1924.0,152.0,1992.3600000000001]],"cut_sources":["height_line","height_line"],"sheet_rect_mm":[8.0,63.6,21.0,198.35],"mosaic_rect_um":[48.0,1924.0,152.0,3002.0],"background":"kept"},{"sheet":5,"sample":"zr-3","area":"A3","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000002c","number":3},{"id":"00000000-0000-0000-0000-00000000002a","number":1},{"id":"00000000-0000-0000-0000-00000000002b","number":2}],"context":[],"repeated_um":[],"cut_sources":[],"sheet_rect_mm":[8.0,63.6,46.0,76.6],"mosaic_rect_um":[48.0,148.0,352.0,252.0],"background":"kept"},{"sheet":5,"sample":"zr-3","area":"A3","row":2,"grains":[{"id":"00000000-0000-0000-0000-00000000002f","number":6},{"id":"00000000-0000-0000-0000-00000000002d","number":4},{"id":"00000000-0000-0000-0000-00000000002e","number":5}],"context":[],"repeated_um":[],"cut_sources":[],"sheet_rect_mm":[61.138000000000005,63.6,99.138,76.6],"mosaic_rect_um":[948.0,148.0,1252.0,252.0],"background":"kept"}]}"#);
+    assert_eq!(hashes, ["8531a467d90427293009b695e9fa0beaef491e6a14672efcf75c5ddb4f6c6ed6", "2f7816a990fd5547a2bc14fe3f4fc32233ac8ebf95a8b3bca0ee51a9918f2186", "de56283e961f7f6a0285bd5513e4ee2f465da2feb709a3c50b1cca091e8d816c", "15883e5c83a87004520fc2c602afebab72a4771a0acd120041dcafb3cadbd8c3", "651a5dbe33ffe6ff3c445306184d28b9be79f3a48b4447af48afdf6c301e7e3f"]);
 }
 
 #[test]
@@ -3357,7 +3356,7 @@ fn packed_preserves_the_cut_mapping_and_bytes_across_runs() {
     same_cut(&lines, &packed);
     assert!(packed.stats.sheets <= lines.stats.sheets);
     assert_eq!(packed.stats.sheets, 3, "one sheet for each of the three samples (two before samples started new sheets)");
-    assert_eq!(packed.stats.header_mm, [40.0, 25.0]);
+    assert_eq!(packed.stats.header_mm, [40.0, 40.0]);
     assert_compact_header_boxes(&packed, p.margin_mm);
     assert_packed_blocks(&packed);
     let second = field_sheets(&p, &recs, &gs);
@@ -3515,7 +3514,12 @@ fn packed_every_bands_strip_draws_its_sample_and_area_labels() {
         assert_eq!(strip.sheet + 1, band.sheet);
         let doc = roxmltree::Document::parse(&result.pages[band.sheet - 1]).unwrap();
         let texts: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("text") && n.attribute("y").is_some_and(|y| (y.parse::<f64>().unwrap() - (strip.origin_mm[1] + 3.1)).abs() < 0.01)).collect();
-        assert!(texts.iter().any(|n| n.text() == Some(strip.sample.as_str()) && n.attribute("x").is_some_and(|x| (x.parse::<f64>().unwrap() - (strip.origin_mm[0] + 3.6)).abs() < 0.01)), "sample label for band {band:?}");
+        // The sample is named once per sheet, on its first strip in reading order;
+        // every strip still carries its area label.
+        let first = plan.strips.iter().filter(|s| s.sheet == strip.sheet && s.sample == strip.sample && s.labelled).min_by(|a, b| a.origin_mm[1].total_cmp(&b.origin_mm[1]).then(a.origin_mm[0].total_cmp(&b.origin_mm[0]))).unwrap();
+        let named = std::ptr::eq(first, strip);
+        assert_eq!(texts.iter().any(|n| n.text() == Some(strip.sample.as_str()) && n.attribute("x").is_some_and(|x| (x.parse::<f64>().unwrap() - (strip.origin_mm[0] + 4.2)).abs() < 0.01)), named, "sample label for band {band:?}");
+        assert_eq!(doc.descendants().filter(|n| n.has_tag_name("text") && n.text() == Some(strip.sample.as_str()) && n.attribute("font-size") == Some("4.2")).count(), 1, "sample named once on sheet {}", band.sheet);
         let expected = if strip.cont { "area A1 · continued" } else { "area A1" };
         assert!(texts.iter().any(|n| n.text() == Some(expected)), "area label for band {band:?}");
         checked += 1;
@@ -3626,7 +3630,13 @@ fn compact_headers_bound_many_long_labels_and_preserve_acquisition_values() {
         for value in ["Synthetic instrument", "S/N 0000", "Synthetic detector", "15 kV", "emission 42.0 µA", "WD 10.0 mm", "Synthetic scan", "PRINT", "PACKAGE", "Synthetic package", &meta.comment, &params.title, &meta.scan] {
             assert!(text.contains(value), "missing {value:?} from {text}");
         }
-        assert_eq!(plan.sheet_bodies.last().unwrap().header_mm, sheets::PACKED_LATER_HEADER_MM);
+        // Every sheet repeats the full instrument and acquisition header.
+        assert!(plan.sheet_bodies.iter().all(|b| b.header_mm == plan.sheet_bodies[0].header_mm));
+        let last = roxmltree::Document::parse(result.pages.last().unwrap()).unwrap();
+        let last = last.descendants().filter(|n| n.has_tag_name("text")).filter_map(|n| n.text()).collect::<Vec<_>>().join(" ");
+        for value in ["Synthetic instrument", "S/N 0000", "Synthetic detector", "15 kV", "WD 10.0 mm", "Synthetic scan", "PACKAGE", &meta.comment, &params.title] {
+            assert!(last.contains(value), "last sheet missing {value:?} from {last}");
+        }
         assert!(plan.sheet_bodies[0].header_mm <= 42.0);
         if paper == "letter" { assert!(plan.sheet_bodies[0].header_mm > 40.0, "wrapped scan value grows the first header"); }
     }
@@ -3878,12 +3888,12 @@ fn compact_header_lists_only_areas_with_bands_of_that_sample_on_the_sheet() {
     let doc = roxmltree::Document::parse(&r.pages[0]).unwrap();
     let header = doc.descendants().find(|n| n.attribute("data-header") == Some("compact")).unwrap();
     let text = header.descendants().filter(|n| n.has_tag_name("text")).filter_map(|n| n.text()).collect::<Vec<_>>().join(" ");
-    assert!(text.contains("S2 · 6 grains · area 001"), "{text}");
+    assert!(text.contains("S2 · 5 grains · area 001"), "{text}");
     assert!(!text.contains("002"), "{text}");
     let doc = roxmltree::Document::parse(&r.pages[1]).unwrap();
     let header = doc.descendants().find(|n| n.attribute("data-header") == Some("compact")).unwrap();
     let text = header.descendants().filter(|n| n.has_tag_name("text")).filter_map(|n| n.text()).collect::<Vec<_>>().join(" ");
-    assert!(text.contains("S2 · 6 grains · area 002"), "{text}");
+    assert!(text.contains("S2 · 1 grain · area 002"), "{text}");
     assert!(!text.contains("area 001"), "{text}");
 }
 
@@ -3910,7 +3920,7 @@ fn lines_header_reserves_room_for_grain_only_sample_labels() {
     let p = fast_sheets();
     for g in gs.values_mut().flatten() { g.sample = None; }
     let original = field_plan(&p, &recs, &gs);
-    assert_eq!(original.cut_stats.header_mm, [50.0, 36.0]);
+    assert_eq!(original.cut_stats.header_mm, [50.0, 50.0]);
     for (i, g) in gs.values_mut().flatten().enumerate() { g.sample = Some(format!("S{}", i + 2)); }
     let plan = field_plan(&p, &recs, &gs);
     let expected = 19.1 + 16.0 * 2.7;
@@ -3957,4 +3967,33 @@ fn organize_json_defaults_and_unknown_values_are_clear() {
     assert_eq!(json["organize"], "sample");
     assert_eq!(serde_json::from_value::<SheetParams>(json).unwrap(), sample);
     assert!(serde_json::from_str::<SheetParams>(r#"{"organize":"other"}"#).is_err());
+}
+
+#[test]
+fn every_sheet_names_its_sample_once_counts_and_maps_only_its_own_bands() {
+    let (p, recs, gs) = golden_mount();
+    let r = field_sheets(&p, &recs, &gs);
+    // zr-2 runs over several sheets: each one must stand on its own.
+    assert!(r.registration.bands.iter().filter(|b| b.sample == "zr-2").map(|b| b.sheet).collect::<std::collections::BTreeSet<_>>().len() > 1);
+    for (i, page) in r.pages.iter().enumerate() {
+        let sheet = i + 1;
+        let bands: Vec<_> = r.registration.bands.iter().filter(|b| b.sheet == sheet).collect();
+        let doc = roxmltree::Document::parse(page).unwrap();
+        let texts: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("text")).collect();
+        let all = texts.iter().filter_map(|n| n.text()).collect::<Vec<_>>().join(" ");
+        assert!(all.contains("INSTRUMENT") && all.contains("IMAGED"), "sheet {sheet} lacks the full header: {all}");
+        let samples: std::collections::BTreeSet<_> = bands.iter().map(|b| b.sample.as_str()).collect();
+        assert_eq!(samples.len(), 1, "one sample per sheet");
+        for sample in samples {
+            let named = texts.iter().filter(|n| n.text() == Some(sample) && n.attribute("font-size") == Some("4.2")).count();
+            assert_eq!(named, 1, "sheet {sheet} names {sample} once in the body");
+            let owned: usize = bands.iter().filter(|b| b.sample == sample).map(|b| b.grains.len()).sum();
+            let count = format!("{owned} grain{}", if owned == 1 { "" } else { "s" });
+            assert!(all.contains(&count), "sheet {sheet} counts only its own {count}: {all}");
+        }
+        // The map darkens exactly this sheet's bands, not the whole area.
+        let dark = doc.descendants().filter(|n| n.has_tag_name("rect") && n.attribute("fill") == Some("#3a3a3a")).count();
+        assert_eq!(dark, bands.len(), "sheet {sheet}");
+        assert!(all.contains("dark: printed on this sheet"));
+    }
 }

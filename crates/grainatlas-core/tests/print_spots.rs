@@ -52,10 +52,11 @@ fn spots_off_svg_matches_original_revision_bytes() {
     for page in output["pages"].as_array().unwrap() {
         hash.update(page.as_str().unwrap().as_bytes());
     }
-    // Generated from the same existing synthetic print_edit fixture at cc57ab0.
+    // Generated from the same existing synthetic print_edit fixture; re-recorded when
+    // every sheet gained the full header and the sample name grew.
     assert_eq!(
         format!("{:x}", hash.finalize()),
-        "c40e97920e1419c210077a3a297561052a23a914548d76195f15a479add6378e"
+        "63ebcd9b45469e514ebb9c1931e82037c8d8d304ba9e1b8e0c05eb5b15c8c61e"
     );
     assert!(
         output["pages"]

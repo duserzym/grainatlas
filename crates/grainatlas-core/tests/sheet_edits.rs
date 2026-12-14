@@ -199,9 +199,9 @@ fn deterministic_repack_pins_touched_strips_and_leaves_no_overlaps() {
 fn lines_drop_separators_keep_dividers_and_label_independent_strips() {
     let mut f=Fixture::new();f.params.context_um=20.0;f.params.packing=Packing::Lines;let p=f.plan();let i=p.strips.iter().position(|s|!s.labelled).unwrap();let s=&p.strips[i];let key=s.key.clone();
     let r=f.apply(&p,&[StripEdit::AddSheet {at:1}]);assert!(r.plan.lines.is_none());assert!(r.plan.strips.iter().zip(&p.strips).all(|(a,b)|a.origin_mm==b.origin_mm && a.bands==b.bands));
-    assert_eq!(r.plan.cut_stats.header_mm, [40.0, 25.0]);
+    assert_eq!(r.plan.cut_stats.header_mm, [40.0, 40.0]);
     for body in &r.plan.sheet_bodies {
-        assert_eq!(body.header_mm, if body.sheet == 1 { 40.0 } else { 25.0 });
+        assert_eq!(body.header_mm, 40.0, "every sheet carries the full header");
         assert_eq!(body.body_rect_mm[1], 9.0 + body.header_mm);
     }
     for (before, after) in p.strips.iter().zip(&r.plan.strips) { assert!((before.size_mm[1] - after.size_mm[1] - 4.2).abs() < 1e-7); }
@@ -287,7 +287,8 @@ fn replay_detects_resolved_auto_scale_drift_and_accepts_unknown_or_roundoff() {
 #[test]
 fn lines_shared_gap_blocks_touch_until_either_strip_is_touched() {
     let mut f=Fixture::new();f.params.packing=Packing::Lines;
-    f.gs.get_mut("A1").unwrap().retain(|g|g.number<=3 || g.number>=6);
+    // Keep the first strip wider than its (larger) sample label, so the next strip follows it directly.
+    f.gs.get_mut("A1").unwrap().retain(|g|g.number<=4 || g.number>=6);
     let p=f.plan();assert_eq!(p.strips.len(),2);let (a,b)=(&p.strips[0],&p.strips[1]);
     assert!(!b.labelled);assert!(a.bands.last().unwrap().gap_after_um.is_some());assert_eq!(a.shares_gap_with.as_ref(),Some(&b.key));
     let add=StripEdit::AddSheet {at:p.sheet_bodies.len()};let r=f.apply(&p,std::slice::from_ref(&add));

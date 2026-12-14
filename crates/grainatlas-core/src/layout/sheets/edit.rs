@@ -83,7 +83,7 @@ pub(super) fn measure(s: &mut SheetStrip, k: f64) {
     block_extent(s, k);
 }
 pub(super) fn block_extent(s: &mut SheetStrip, k: f64) {
-    if s.labelled { s.size_mm[0] = s.size_mm[0].max(20.0).max(text_w(&s.sample, 3.2, true) + 6.0 + text_w(&s.label, 2.5, false)); }
+    if s.labelled { s.size_mm[0] = s.size_mm[0].max(20.0).max(text_w(&s.sample, super::SAMPLE_PT, true) + 6.6 + text_w(&s.label, 2.5, false)); }
     for (i, b) in s.bands.iter().enumerate() {
         if let Some(gap) = b.gap_after_um {
             let mark = text_w("//", 2.4, false).max(text_w(&format!("{:.1} mm", gap / 1000.0), 1.7, false));
