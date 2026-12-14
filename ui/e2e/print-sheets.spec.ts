@@ -126,7 +126,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
     await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
     await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
     await page.getByTestId('edit-copy').click();
-    await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Layout', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
     const packing = page.getByTestId('sheet-packing');
     const stats = page.getByTestId('sheet-stats');
     await expect(packing).toHaveValue('lines');
@@ -140,7 +140,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
     expect(coreCalls).toBeGreaterThan(0);
     const nav = page.getByRole('navigation', { name: 'Screens' });
     await nav.getByRole('button', { name: 'Canvas', exact: true }).click();
-    await nav.getByRole('button', { name: 'Layout', exact: true }).click();
+    await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
     await expect(stats).toHaveText(originalStats);
     // The same live object URL proves the generated page was retained, rather
     // than made again. No Make action occurs on return.

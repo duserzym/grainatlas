@@ -195,7 +195,7 @@ trading away neighbours or making extra cuts to fill a hole.
 older parameter JSON without the field gets) starts with the sample at the top
 of the mount. `"sample"` sorts by sample name, ignoring case and comparing
 numbers by value, so S2 comes before S10; equal names keep mount order. Areas
-keep their order within a sample. Unknown values are rejected. In Layout this
+keep their order within a sample. Unknown values are rejected. In Print Layout this
 is the **Organize by** field (By mount, By sample).
 
 A **strip** is one block on paper (a run in the code): its label, one or more
@@ -214,8 +214,11 @@ between blocks, with no rotation or scaling. Sheet 1 and later sheets keep
 their own body heights. Packed and edited placement use a compact header of at
 least 40 mm on every sheet. Each sheet repeats the acquisition grid, Print,
 Package, counts, the samples and areas on that sheet, spot key and mount map, so
-any sheet can be read on its own. The title, grid, sheet list and spot key are
-centred on the page left of the map. Values wrap within their columns; long
+any sheet can be read on its own. The top-left line is the title followed by
+the sheet number ("ExampleSample_M_ABC1234_150x: Sheet 1 / 17"), then the counts
+and the metadata in one column. "On this sheet" (2.6 mm label, 3.2 mm entries)
+and the spot key are centred in the space between the metadata and the map; the
+map starts at the top of the header. Values wrap within their columns; long
 titles, acquisition values or a larger spot key can grow the header enough to
 keep all its content inside, and every sheet then uses that height. Long print
 text ends with an ellipsis; a list that does not fit ends with "+ N more".
@@ -241,7 +244,7 @@ keep mount order. Placement is deterministic for the same input. The packer
 can also reserve occupied rectangles, as used by **Re-pack the others**.
 
 Lines remains the default, including when older parameter JSON has no packing
-parameter; other values are rejected. In Layout, Arrangement offers **In lines**
+parameter; other values are rejected. In Print Layout, Arrangement offers **In lines**
 and **Packed, fewer sheets**. The `sheets` and `stitch` commands
 accept `--packing lines|packed`. Making packed the default waits until it has
 been used at the laser.
@@ -679,8 +682,13 @@ dots, so the map shows only the part of each row printed on that sheet.
 Everything is black, white and grey. Corner marks sit in the sheet margins.
 In lines mode every sheet carries the full acquisition block in a 50 mm header,
 so later sheets of a series have the same instrument and analytical details as
-sheet 1. The title, the acquisition grid (two columns), the "On this sheet"
-line and the laser key are centred on the page left of the map. "On this sheet"
+sheet 1. The title and sheet number share the top-left line
+("ExampleSample_M_ABC1234_150x: Sheet 1 / 17"); the metadata follows in one
+column, with the counts under it. "On this sheet" (the sample in 4.4 mm bold,
+its grains and areas in 3.4 mm) and the laser key are centred between the
+metadata column and the map, which starts at the top of the header. The metadata
+column takes what it needs after the middle block's widest line; only then are
+its longest values shortened with an ellipsis. "On this sheet"
 counts only the grains whose bands print on that sheet. For mounts with many
 sample labels, the header can grow to `19.1 + 2.7 × labels` mm, capped at
 66 mm, on every sheet; both heights are recorded. No margins, footer height or

@@ -24,7 +24,7 @@ test('measure print generation and cached return at 4x CPU', async ({ page }) =>
       const target = event.target as Element;
       if (target?.closest('[data-testid=export-pdf]')) w.__printPerf.pdfStart = performance.now();
       if (target?.closest('[data-testid=sheets]')) w.__printPerf.printStart = performance.now();
-      if (w.__printPerf.armReturn && target?.closest('nav[aria-label=Screens] button')?.textContent?.trim() === 'Layout') {
+      if (w.__printPerf.armReturn && target?.closest('nav[aria-label=Screens] button')?.textContent?.trim() === 'Print Layout') {
         w.__printPerf.backStart = performance.now(); w.__printPerf.armReturn = false;
       }
     }, true);
@@ -77,7 +77,7 @@ test('measure print generation and cached return at 4x CPU', async ({ page }) =>
     await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
     await page.getByTestId('edit-copy').click();
     const nav = page.getByRole('navigation', { name: 'Screens' });
-    await nav.getByRole('button', { name: 'Layout', exact: true }).click();
+    await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
     await expect(page.getByTestId('sheets')).toBeEnabled({ timeout: 8 * 60_000 });
     // The default auto-scale leaves one oversized band outside this invented
     // mount's paper. Keep export validation intact and measure a valid layout.
@@ -94,7 +94,7 @@ test('measure print generation and cached return at 4x CPU', async ({ page }) =>
     const lastURL = await page.getByTestId('page').getAttribute('src');
     await nav.getByRole('button', { name: 'Canvas', exact: true }).click();
     await page.evaluate(() => { (window as any).__printPerf.armReturn = true; });
-    await nav.getByRole('button', { name: 'Layout', exact: true }).click();
+    await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
     await expect(page.getByTestId('sheet-stats')).toBeVisible();
     await decodedPage(page);
     expect(await page.getByTestId('page').getAttribute('src')).toBe(lastURL);

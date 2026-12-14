@@ -53,10 +53,10 @@ fn spots_off_svg_matches_original_revision_bytes() {
         hash.update(page.as_str().unwrap().as_bytes());
     }
     // Generated from the same existing synthetic print_edit fixture; re-recorded when
-    // every sheet gained the full header and the sample name grew.
+    // the header moved the title and sheet number to the top left.
     assert_eq!(
         format!("{:x}", hash.finalize()),
-        "63ebcd9b45469e514ebb9c1931e82037c8d8d304ba9e1b8e0c05eb5b15c8c61e"
+        "23baaf96edadba543a6b23a51363b5c8a6e3d2566add6176ab96dd1686b6940c"
     );
     assert!(
         output["pages"]

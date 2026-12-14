@@ -346,7 +346,7 @@ test('published images support tone, sheets, save, sync and returning to view', 
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   const nav = page.getByRole('navigation', { name: 'Screens' });
   const area = nav.getByRole('button', { name: 'Area', exact: true });
-  const layout = nav.getByRole('button', { name: 'Layout', exact: true });
+  const layout = nav.getByRole('button', { name: 'Print Layout', exact: true });
   await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
   await expect(area).toBeDisabled(); await expect(layout).toBeDisabled();
   // This small synthetic area fits on Canvas at z=0. Wait for its visible requests
@@ -544,7 +544,7 @@ test('published pixels load without a modal, can stop and retry, and survive a r
   await nav.getByRole('button', { name: 'Canvas', exact: true }).click();
   await expect(page.locator('.canvas canvas').first()).toBeVisible();
   await expect(page.getByTestId('tool-spot')).toBeEnabled();
-  await nav.getByRole('button', { name: 'Layout', exact: true }).click();
+  await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
   await expect(status).toBeVisible();
   await area.click();
   await status.getByRole('button', { name: 'Stop', exact: true }).click();

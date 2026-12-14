@@ -36,7 +36,7 @@ test('preview refuses a line, narrowing the range enables a confirmed import and
   });
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   await page.getByTestId('edit-copy').click();
-  await page.getByRole('button', { name: 'Layout', exact: true }).click();
+  await page.getByRole('button', { name: 'Print Layout', exact: true }).click();
   await page.getByTestId('import-pick-list').click();
   const dialog = page.getByTestId('pick-import-dialog');
   await dialog.getByLabel('Notes', { exact: true }).fill(notes);

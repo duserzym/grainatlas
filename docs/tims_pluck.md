@@ -24,7 +24,7 @@ work. A grain that has not reached the database waits for mount sync; unrelated
 plucks can still send. Changes to the same batch, fraction or source keep their
 order.
 
-In Layout (the printout screen), choose Pick list. It is available when this
+In Print Layout (the printout screen), choose Pick list. It is available when this
 mount has plucked grains, including pending ones. Filter by capsule set or
 batch, set the crop margin in µm and the square crop size on paper in mm, and
 choose paper and a title. Preview makes one row per fraction with its capsule,

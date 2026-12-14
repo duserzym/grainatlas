@@ -22,7 +22,7 @@ pub(super) fn ellipsis(text: &str, width: f64, size: f64, bold: bool) -> String 
         .collect()
 }
 
-fn wrap_header(text: &str, width: f64, size: f64) -> Vec<String> {
+pub(super) fn wrap_header(text: &str, width: f64, size: f64) -> Vec<String> {
     let count = (width / text_w("x", size, false)).floor().max(1.0) as usize;
     let mut lines = vec![String::new()];
     for word in text.split_whitespace() {
@@ -43,50 +43,18 @@ fn wrap_header(text: &str, width: f64, size: f64) -> Vec<String> {
     lines
 }
 
+/// First metadata baseline, below the title and the counts line.
+const GRID_TOP_MM: f64 = 10.6;
+/// The image metadata as one column of keys and wrapped values, `width` wide.
 fn packed_grid(kv: &[(&str, String)], width: f64) -> (Vec<HeaderText>, f64) {
     let mut out = Vec::new();
-    let mut y = 11.4;
-    // The second column follows the first column's longest value, so the grid stays one
-    // compact block that can be centred. Wrapping widths are unchanged.
-    let left = (0..3).map(|r| 16.0 + text_w(&kv[2 * r].1, 2.0, false)).fold(0.0, f64::max);
-    let second = (left + 6.0).min(width / 2.0);
-    for row in 0..5 {
-        let indices: Vec<_> = if row < 3 {
-            vec![2 * row, 2 * row + 1]
-        } else {
-            vec![row + 3]
-        };
-        let mut height = 1;
-        for (col, i) in indices.into_iter().enumerate() {
-            let x = col as f64 * second;
-            let available = if i < 6 {
-                width / 2.0 - 18.0
-            } else {
-                width - 16.0
-            };
-            let lines = wrap_header(&kv[i].1, available, 2.0);
-            height = height.max(lines.len());
-            out.push(HeaderText {
-                x,
-                y,
-                size: 1.8,
-                bold: false,
-                text: kv[i].0.to_uppercase(),
-            });
-            out.extend(
-                lines
-                    .into_iter()
-                    .enumerate()
-                    .map(|(line, text)| HeaderText {
-                        x: x + 16.0,
-                        y: y + line as f64 * 2.6,
-                        size: 2.0,
-                        bold: false,
-                        text,
-                    }),
-            );
-        }
-        y += height as f64 * 2.6;
+    let mut y = GRID_TOP_MM;
+    for (key, val) in kv {
+        let lines = wrap_header(val, width - 16.0, 2.0);
+        out.push(HeaderText { x: 0.0, y, size: 1.8, bold: false, text: key.to_uppercase() });
+        let n = lines.len();
+        out.extend(lines.into_iter().enumerate().map(|(line, text)| HeaderText { x: 16.0, y: y + line as f64 * 2.5, size: 2.0, bold: false, text }));
+        y += n as f64 * 2.5;
     }
     (out, y)
 }
@@ -102,14 +70,15 @@ fn packed_key(p: &SheetParams, k: f64, width: f64) -> HeaderKey {
         circles: Vec::new(),
         text: vec![HeaderText {
             x: 0.0,
-            y: 2.0,
-            size: 1.8,
+            y: 2.2,
+            size: 2.2,
             bold: false,
             text: if p.spot_sizes_um.is_empty() { "Spot sizes are shown with each piece".into() } else { "LASER SPOT Ø (µm)".into() },
         }],
         height: 2.5,
     };
-    let (mut x, mut y, mut row_h) = (44.0, 0.0, 0.0_f64);
+    // The label on its own line, the circles in rows below it.
+    let (mut x, mut y, mut row_h) = (0.0, 3.2, 0.0_f64);
     for d in sizes {
         let r = d / k / 2.0;
         if x + 2.0 * r > width {
@@ -151,21 +120,28 @@ fn first_heading(
     meta: &SheetMeta,
     page: crate::layout::Paper,
     stats: &SheetStats,
+    sheet: usize,
+    sheets: usize,
 ) -> (Vec<HeaderText>, f64) {
-    let width = page.w_mm - 2.0 * p.margin_mm;
-    let title = if p.title.is_empty() {
-        &meta.package
+    let width = text_width(p, page);
+    let title = if p.title.is_empty() { &meta.package } else { &p.title };
+    let number = format!(": Sheet {sheet} / {sheets}");
+    // Keep "Sheet n / N" whole: it follows the last title line, or starts its own line.
+    let wrap_w = width * 0.58 / 0.66;
+    let mut title_lines = wrap_header(title, wrap_w, 4.0);
+    let last = title_lines.last_mut().unwrap();
+    if text_w(&format!("{last}{number}"), 4.0, true) <= width {
+        last.push_str(&number);
     } else {
-        &p.title
-    };
-    let title_lines = wrap_header(title, (width - map_width(page) - 6.0) * 0.58 / 0.66, 4.0);
-    let title_extra = (title_lines.len() - 1) as f64 * 4.8;
+        title_lines.push(format!("Sheet {sheet} / {sheets}"));
+    }
+    let title_extra = (title_lines.len() - 1) as f64 * 5.0;
     let mut text: Vec<_> = title_lines
         .into_iter()
         .enumerate()
         .map(|(i, text)| HeaderText {
             x: 0.0,
-            y: 4.0 + i as f64 * 4.8,
+            y: 4.0 + i as f64 * 5.0,
             size: 4.0,
             bold: true,
             text,
@@ -208,14 +184,20 @@ fn first_heading(
     );
     (text, extra)
 }
-pub(super) fn map_top(
-    p: &SheetParams,
-    meta: &SheetMeta,
-    page: crate::layout::Paper,
-    stats: &SheetStats,
-) -> f64 {
-    10.0 + first_heading(p, meta, page, stats).1
+/// The sheet number sits with the title, so the map starts at the top of the header.
+pub(super) fn map_top() -> f64 {
+    1.0
 }
+/// Text area left of the map.
+fn text_width(p: &SheetParams, page: crate::layout::Paper) -> f64 {
+    page.w_mm - 2.0 * p.margin_mm - map_width(page) - 6.0
+}
+/// Metadata column; the rest of the text area, after a gap, is the centred middle block.
+fn left_width(width: f64) -> f64 {
+    width * 0.5
+}
+/// Height of "On this sheet" (label and up to two lines) above the spot key.
+const ON_SHEET_MM: f64 = 9.6;
 
 pub(super) fn heights(plan: &SheetPlan) -> [f64; 2] {
     let page = crate::layout::Paper {
@@ -223,21 +205,23 @@ pub(super) fn heights(plan: &SheetPlan) -> [f64; 2] {
         h_mm: plan.paper_mm[1],
     };
     // Compact maps abbreviate and limit labels instead of growing with the mount.
-    let width = page.w_mm - 2.0 * plan.params.margin_mm - map_width(page) - 6.0;
+    let width = text_width(&plan.params, page);
+    let (left, mid) = (left_width(width), width - left_width(width) - 6.0);
     let (kv, _) = header_values(
         &plan.params,
         &plan.meta,
         plan.um_per_mm,
         &scale_note(plan.auto_scale.as_ref(), plan.um_per_mm),
     );
-    let (_, mut grid_end) = packed_grid(&kv, width);
+    let (_, mut grid_end) = packed_grid(&kv, left);
     // Counts may change after edits. Reserve their longest possible form so a
     // newly isolated target cannot make a wrapped stats line invade the grid.
     let mut counts = plan.cut_stats.clone();
     counts.bands = plan.strips.iter().map(|s| s.bands.len()).sum();
     counts.isolated = counts.grains;
-    let (_, extra) = first_heading(&plan.params, &plan.meta, page, &counts);
-    let mut key = packed_key(&plan.params, plan.um_per_mm, width);
+    let n = plan.sheet_bodies.len().max(1);
+    let (_, extra) = first_heading(&plan.params, &plan.meta, page, &counts, n, n);
+    let mut key = packed_key(&plan.params, plan.um_per_mm, mid);
     if plan.strips.iter().any(|s|s.transform.is_some()) {
         let scales:Vec<_>=plan.strips.iter().filter(|s|!s.hidden).map(|s|plan.um_per_mm/s.transform.unwrap_or_default().scale).collect();
         let mixed=scales.first().is_some_and(|first|scales.iter().any(|v|(v-first).abs()>1e-7));
@@ -245,11 +229,12 @@ pub(super) fn heights(plan: &SheetPlan) -> [f64; 2] {
         let params=SheetParams {spot_sizes_um:if mixed {Vec::new()} else {key_spots(&plan.params.spot_sizes_um,k).0},..plan.params.clone()};
         let note=if mixed {"Per-piece scale; see each scale bar".into()} else {scale_note(None,k)};
         let (values,_)=header_values(&params,&plan.meta,k,&note);
-        grid_end=grid_end.max(packed_grid(&values,width).1);
-        key.height=key.height.max(packed_key(&params,k,width).height);
+        grid_end=grid_end.max(packed_grid(&values,left).1);
+        key.height=key.height.max(packed_key(&params,k,mid).height);
     }
     // Every sheet carries the full instrument and acquisition header.
-    let full = (grid_end + extra + 5.2 + key.height + 0.8).max(PACKED_FIRST_HEADER_MM);
+    // Metadata at the left; "On this sheet" and the spot key in the middle.
+    let full = (grid_end + extra + 0.8).max(GRID_TOP_MM + extra + ON_SHEET_MM + key.height + 0.8).max(PACKED_FIRST_HEADER_MM);
     [full, full]
 }
 pub(super) fn map_width(page: crate::layout::Paper) -> f64 {
@@ -296,40 +281,30 @@ pub(super) fn draw(
     bands: &[(usize, String, [f64; 4])],
 ) {
     let m = p.margin_mm;
-    let width = page.w_mm - 2.0 * m - map_width(page) - 6.0;
+    let width = text_width(p, page);
+    let left = left_width(width);
+    let (mid_x, mid_w) = (left + 6.0, width - left - 6.0);
     let _ = write!(s, r#"<g data-header="compact">"#);
-    let number = format!("Sheet {sheet} / {sheets}");
-    header_text(
-        s,
-        m,
-        &HeaderText {
-            x: page.w_mm - 2.0 * m - text_w(&number, 3.0, true),
-            y: 4.0,
-            size: 3.0,
-            bold: true,
-            text: number,
-        },
-    );
-    // Every sheet repeats the full header, centred in the column left of the map.
-    let (mut heading, extra) = first_heading(p, meta, page, stats);
-    centre(&mut heading, width);
+    // Left: "title: Sheet n / N", counts, then the image metadata.
+    let (heading, extra) = first_heading(p, meta, page, stats, sheet, sheets);
     for text in heading {
         header_text(s, m, &text);
     }
-    let (mut grid, end) = packed_grid(kv, width);
-    centre(&mut grid, width);
+    let (grid, _) = packed_grid(kv, left);
     for mut t in grid {
         t.y += extra;
         header_text(s, m, &t);
     }
-    let on_y = end + extra + 0.8;
+    // Middle, centred: on this sheet, then the spot key.
+    let on_y = GRID_TOP_MM + extra;
     let mut on_sheet = vec![HeaderText {
         x: 0.0,
         y: on_y,
-        size: 1.8,
+        size: 2.6,
         bold: false,
         text: "ON THIS SHEET".into(),
     }];
+    centre(&mut on_sheet, mid_w);
     // Only areas actually placed here, at most two lines. Reserve the suffix
     // before accepting an entry, so even an oversized single name stays bounded.
     let entries: Vec<_> = here
@@ -365,7 +340,7 @@ pub(super) fn draw(
         } else {
             format!("{accepted} · {entry}")
         };
-        let wrapped = wrap_header(&candidate, width - 24.0, 2.0);
+        let wrapped = wrap_header(&candidate, mid_w, 3.2);
         let remaining = entries.len() - i - 1;
         let suffix = if remaining > 0 {
             format!(" · + {remaining} more")
@@ -375,7 +350,7 @@ pub(super) fn draw(
         // Reserve the suffix before accepting an entry. Names and areas that
         // fit are complete; omitted entries are counted rather than clipped.
         if wrapped.len() <= 2
-            && text_w(&(wrapped.last().unwrap().clone() + &suffix), 2.0, false) <= width - 24.0
+            && text_w(&(wrapped.last().unwrap().clone() + &suffix), 3.2, false) <= mid_w
         {
             accepted = candidate;
             lines = wrapped;
@@ -390,24 +365,33 @@ pub(super) fn draw(
         }
     }
     for (i, text) in lines.into_iter().enumerate() {
-        on_sheet.push(HeaderText {
-            x: 24.0,
-            y: on_y + i as f64 * 2.6,
-            size: 2.0,
-            bold: false,
+        let mut line = [HeaderText {
+            x: 0.0,
+            y: on_y + 4.2 + i as f64 * 4.0,
+            size: 3.2,
+            bold: i == 0,
             text,
-        });
+        }];
+        // A bold first line must still fit the middle block.
+        if text_w(&line[0].text, 3.2, true) > mid_w { line[0].bold = false; }
+        centre(&mut line, mid_w);
+        on_sheet.extend(line);
     }
-    centre(&mut on_sheet, width);
-    for t in &on_sheet {
-        header_text(s, m, t);
+    for mut t in on_sheet {
+        t.x += mid_x;
+        header_text(s, m, &t);
     }
-    let mut key = packed_key(p, k, width);
-    let key_top = header_mm - key.height - 0.8;
-    // Centre the spot key: its circles move with its text.
-    let key_right = key.text.iter().map(|t| t.x + text_w(&t.text, t.size, t.bold)).chain(key.circles.iter().map(|c| c.0 + c.2)).fold(0.0, f64::max);
-    let shift = ((width - key_right) / 2.0).max(0.0);
-    for t in &mut key.text { t.x += shift; }
+    let mut key = packed_key(p, k, mid_w);
+    let key_top = (on_y + ON_SHEET_MM).min(header_mm - key.height - 0.8);
+    // Centre each line of the spot key, and its circles as one group, in the middle block.
+    for t in &mut key.text {
+        let mut one = [HeaderText { x: t.x, y: t.y, size: t.size, bold: t.bold, text: std::mem::take(&mut t.text) }];
+        centre(&mut one, mid_w);
+        t.x = one[0].x + mid_x;
+        t.text = std::mem::take(&mut one[0].text);
+    }
+    let circles_right = key.circles.iter().map(|c| c.0 + c.2).fold(0.0, f64::max);
+    let shift = mid_x + ((mid_w - circles_right) / 2.0).max(0.0);
     for c in &mut key.circles { c.0 += shift; }
     for mut t in key.text {
         t.y += key_top;

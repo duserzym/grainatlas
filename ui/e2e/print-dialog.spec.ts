@@ -16,7 +16,7 @@ test('Windows desktop sends Tabloid to the selected printer and does not retry o
   const unexpected = await mockServer(page, { standalone: true });
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   await page.getByTestId('edit-copy').click();
-  await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Layout', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
   await page.getByLabel('Paper', { exact: true }).selectOption('tabloid');
   await page.getByTestId('sheet-scale').fill('4');
   await page.getByTestId('sheet-packing').selectOption('lines');
@@ -98,7 +98,7 @@ for (const mode of ['browser', 'Windows WebView2', 'native promise'] as const) {
       await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
       await page.getByTestId('edit-copy').click();
       const nav = page.getByRole('navigation', { name: 'Screens' });
-      await nav.getByRole('button', { name: 'Layout', exact: true }).click();
+      await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
       await page.getByLabel('Title', { exact: true }).fill('Mount A print sheets');
       await page.getByTestId('sheet-scale').fill('4');
       await page.getByTestId('sheet-packing').selectOption('lines');

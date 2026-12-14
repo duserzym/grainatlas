@@ -23,7 +23,7 @@ async function openEditor(page: Page, packing = 'lines', fixture: SavedFixture =
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
   await page.getByTestId('edit-copy').click();
-  await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Layout', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
   await page.getByTestId('sheet-scale').fill('4');
   await page.getByTestId('sheet-packing').selectOption(packing);
   await page.getByLabel('denoise (NLM)').uncheck();
@@ -140,7 +140,7 @@ test('a downloaded project reopens with its strip move and generating parameters
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
   await page.getByTestId('edit-copy').click();
-  await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Layout', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
   await expect(page.getByTestId('sheet-scale')).toHaveValue('4');
   await expect(page.getByTestId('sheet-packing')).toHaveValue('packed');
   await page.getByTestId('sheets').click();

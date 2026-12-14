@@ -88,7 +88,7 @@ async function measureArea(page: Page) {
   // No application-state hook exists. Layout's working print controls and the
   // absence of the inline image status are the public completion signal. Keep this
   // separately timed so incremental Area rendering can improve independently.
-  await nav.getByRole('button', { name: 'Layout', exact: true }).click();
+  await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
   await expect(page.getByTestId('sheets')).toBeEnabled({ timeout: 8 * 60_000 });
   await expect(page.getByTestId('busy')).toHaveCount(0);
   return page.evaluate(() => {

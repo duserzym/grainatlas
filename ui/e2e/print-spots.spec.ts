@@ -22,7 +22,7 @@ async function open(page: Page, editable = true, fixture: { syncOnSave?: boolean
   const unexpected = await mockServer(page, { ...fixture, spots });
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   if (editable) await page.getByTestId('edit-copy').click();
-  await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Layout', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
   await page.getByTestId('style-spots').check();
   if (editable) {
     await page.getByTestId('sheet-scale').fill('4');
@@ -179,7 +179,7 @@ for (const packing of ['lines', 'packed']) {
     // Reload against the original server bundle, so this must recover the local copy.
     await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
     await page.getByTestId('edit-copy').click();
-    await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Layout', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
     await page.getByTestId('style-spots').check();
     await expect(page.getByTestId('spot-label-size')).toHaveValue('3');
     await page.getByTestId('sheet-scale').fill('4');
@@ -210,7 +210,7 @@ for (const packing of ['lines', 'packed']) {
     });
     await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
     await page.getByTestId('edit-copy').click();
-    await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Layout', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
     await page.getByTestId('style-spots').check();
     await expect(page.getByTestId('spot-label-size')).toHaveValue('Auto');
     await expect(page.getByTestId('reset-labels')).toHaveText('Reset labels (0)');

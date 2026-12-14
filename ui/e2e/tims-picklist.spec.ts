@@ -23,7 +23,7 @@ test('pick list previews four plucks in capsule-set order, with local crops and 
   page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/v1/')) databaseRows.push(request.url()); });
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   await page.getByTestId('edit-copy').click();
-  await page.getByRole('button', { name: 'Layout', exact: true }).click();
+  await page.getByRole('button', { name: 'Print Layout', exact: true }).click();
   await page.getByTestId('style-picklist').check();
   await expect(page.getByLabel('Capsule set', { exact: true }).locator('option')).toHaveCount(3);
   await expect(page.getByLabel('Batch', { exact: true }).locator('option')).toHaveCount(3);

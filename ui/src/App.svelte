@@ -62,7 +62,7 @@
     { id: 'open', label: 'Open', key: '1' },
     { id: 'area', label: 'Area', key: '2', needs: 'pkg' },
     { id: 'canvas', label: 'Canvas', key: '3', needs: 'mosaic' },
-    { id: 'layout', label: 'Layout', key: '4', needs: 'mosaic' },
+    { id: 'layout', label: 'Print Layout', key: '4', needs: 'mosaic' },
     { id: 'settings', label: 'Settings', key: '5' },
   ];
 

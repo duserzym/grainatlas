@@ -1875,7 +1875,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
         if plan.lines.is_some() { budget.blank_below_mm = (page.h_mm - m - FOOTER_MM - bottom).max(0.0); }
         stats.height_budget.push(budget);
         header(&mut s, if plan.lines.is_none() && !plan.strips.iter().any(|s|s.transform.is_some()) { p } else { &hp }, meta, page, pi + 1, n, &here, areas, &on_sheet, ownership, &stats, header_k, &scale_note, &spots_off, header_mm, plan.lines.is_none(), &band_rects);
-        mount_map(&mut s, p, page, areas, &shown, &here, &band_rects, ownership, &view, header_mm, if plan.lines.is_none() { Some(compact::map_top(p, meta, page, &stats)) } else { None });
+        mount_map(&mut s, p, page, areas, &shown, &here, &band_rects, ownership, &view, header_mm, if plan.lines.is_none() { Some(compact::map_top()) } else { None });
         // Footer and corner registration marks.
         let fy = h - m - 2.0;
         let reg_file = &reg.registration_file;
@@ -2214,92 +2214,99 @@ fn header(
         compact::draw(s, p, meta, page, sheet, sheets, here, areas, printed, ownership, stats, k, header_mm, &kv, bands);
         return;
     }
-    // Every sheet repeats the full header. The title is centred on the page; the details,
-    // the sample on this sheet and the spot key are centred in the column left of the map.
-    let centre = (m + text_r) / 2.0;
+    // Every sheet repeats the full header. Left: "title: Sheet n / N", then the image
+    // metadata in one column and the counts. Middle (centred between the metadata and the
+    // map): what is on this sheet, then the laser spot key. Right: the mount map.
+    let ell = |t: &str, w: f64, size: f64, bold: bool| compact::ellipsis(t, w, size, bold);
     let title = if p.title.is_empty() { meta.package.clone() } else { p.title.clone() };
-    let _ = write!(s, r#"<text x="{:.2}" y="{:.2}" font-size="6" font-weight="bold" fill="{INK}" text-anchor="middle">{}</text>"#, page.w_mm / 2.0, m + 6.0, esc(&title));
-    let _ = write!(s, r#"<text x="{:.2}" y="{:.2}" font-size="4.2" font-weight="bold" fill="{INK}" text-anchor="end">Sheet {sheet} / {sheets}</text>"#, page.w_mm - m, m + 5.6);
-    let _ = write!(
-        s,
-        r#"<text x="{:.2}" y="{:.2}" font-size="2.3" fill="{GREY}" text-anchor="end">{} grains · {} bands · {} duplicates left to their owner area{}{}{}</text>"#,
-        page.w_mm - m,
-        m + 10.0,
+    let number = format!(": Sheet {sheet} / {sheets}");
+    let title = ell(&title, text_r - m - text_w(&number, 5.0, true), 5.0, true);
+    let _ = write!(s, r#"<text x="{m:.2}" y="{:.2}" font-size="5" font-weight="bold" fill="{INK}">{}<tspan>{}</tspan></text>"#, m + 5.6, esc(&title), esc(&number));
+    let names = here.join(" · ");
+    let detail: Vec<String> = here.iter().map(|sn| {
+        let count = |ai: usize| printed[ai].iter().filter(|g| grain_sample(g, ownership.sample_of(&areas[ai].rec.id).unwrap_or(areas[ai].img.sample)) == sn).count();
+        let ais: Vec<usize> = (0..areas.len()).filter(|&ai| count(ai) > 0).collect();
+        let ng: usize = ais.iter().map(|&ai| count(ai)).sum();
+        let ar: Vec<String> = ais.iter().map(|&ai| area_short(areas[ai].rec)).collect();
+        format!("{ng} grain{} · area {}", if ng == 1 { "" } else { "s" }, ar.join(" + "))
+    }).collect();
+    // The middle block needs its widest line; the metadata column takes what it needs
+    // of the rest, and only then shortens its longest values.
+    let spot_label = "LASER SPOT Ø AT PRINT SCALE (µm)";
+    let circles_w: f64 = p.spot_sizes_um.iter().map(|d| d / k + 4.0).sum::<f64>() - 4.0;
+    let mid_need = [text_w(&names, 4.4, true), text_w(&detail.join(" · "), 3.4, false), text_w(spot_label, 2.4, false), circles_w].into_iter().fold(50.0, f64::max) + 8.0;
+    let key_w = 16.0;
+    let left_w = kv.iter().map(|(_, v)| key_w + text_w(v, 2.5, false)).fold(0.0, f64::max).min((text_r - m - 6.0 - mid_need).max((text_r - m) * 0.4));
+    let mut y = m + 11.6;
+    for (key, val) in &kv {
+        let _ = write!(
+            s,
+            r#"<text x="{m:.2}" y="{y:.2}" font-size="2.1" fill="{GREY}">{}</text><text x="{:.2}" y="{y:.2}" font-size="2.5" fill="{INK}">{}</text>"#,
+            key.to_uppercase(),
+            m + key_w,
+            esc(&ell(val, left_w - key_w, 2.5, false))
+        );
+        y += 3.6;
+    }
+    let counts = format!(
+        "{} grains · {} bands · {} duplicates left to their owner area{}{}{}",
         stats.grains,
         stats.bands,
         stats.duplicates,
         if stats.strays > 0 { format!(" · {} strays left off", stats.strays) } else { String::new() },
         if stats.isolated > 0 { format!(" · {} isolated", stats.isolated) } else { String::new() },
-        if p.printed.is_empty() { String::new() } else { format!(" · printed {}", esc(&p.printed)) }
+        if p.printed.is_empty() { String::new() } else { format!(" · printed {}", p.printed) }
     );
-    // Six short values in two columns, then Print and Package on lines of their own; the
-    // block is centred as a whole so keys and values stay aligned.
-    let key_w = 16.0;
-    let col_w: [f64; 2] = std::array::from_fn(|c| kv.iter().take(6).skip(c).step_by(2).map(|(_, v)| key_w + text_w(v, 2.5, false)).fold(0.0, f64::max));
-    let long_w = kv.iter().skip(6).map(|(_, v)| key_w + text_w(v, 2.5, false)).fold(0.0, f64::max);
-    let block_w = (col_w[0] + 6.0 + col_w[1]).max(long_w).min(text_r - m);
-    let bx = (centre - block_w / 2.0).max(m);
-    for (i, (key, val)) in kv.iter().enumerate() {
-        let (col, line) = if i < 6 { (i % 2, i / 2) } else { (0, i - 3) };
-        let (cx, cy) = (bx + col as f64 * (col_w[0] + 6.0), m + 13.5 + line as f64 * 4.2);
-        let _ = write!(
-            s,
-            r#"<text x="{cx:.2}" y="{cy:.2}" font-size="2.1" fill="{GREY}">{}</text><text x="{:.2}" y="{cy:.2}" font-size="2.5" fill="{INK}">{}</text>"#,
-            key.to_uppercase(),
-            cx + key_w,
-            esc(val)
-        );
+    // The counts wrap onto at most three lines under the metadata.
+    // Break between items, so a count never splits from its label.
+    let mut lines: Vec<String> = Vec::new();
+    for part in counts.split(" · ") {
+        match lines.last_mut() {
+            Some(last) if text_w(&format!("{last} · {part}"), 2.2, false) <= left_w => { last.push_str(" · "); last.push_str(part); }
+            _ => lines.push(part.to_string()),
+        }
     }
-    // On this sheet: one sample, so one centred line.
-    let y = m + 36.0;
-    let entries: Vec<(String, String)> = here.iter().map(|sn| {
-        let count = |ai: usize| printed[ai].iter().filter(|g| grain_sample(g, ownership.sample_of(&areas[ai].rec.id).unwrap_or(areas[ai].img.sample)) == sn).count();
-        let ais: Vec<usize> = (0..areas.len()).filter(|&ai| count(ai) > 0).collect();
-        let ng: usize = ais.iter().map(|&ai| count(ai)).sum();
-        let ar: Vec<String> = ais.iter().map(|&ai| area_short(areas[ai].rec)).collect();
-        (sn.clone(), format!("{ng} grain{} · area {}", if ng == 1 { "" } else { "s" }, ar.join(" + ")))
-    }).collect();
-    let label = "ON THIS SHEET";
-    let width = text_w(label, 2.1, false) + 3.0 + entries.iter().map(|(sn, txt)| text_w(sn, 2.7, true) + text_w(txt, 2.5, false) + 9.0).sum::<f64>();
-    let mut x = (centre - width / 2.0).max(m);
-    let _ = write!(s, r#"<text x="{x:.2}" y="{y:.2}" font-size="2.1" fill="{GREY}">{label}</text>"#);
-    x += text_w(label, 2.1, false) + 3.0;
-    for (sn, txt) in &entries {
-        let _ = write!(
-            s,
-            r#"<rect x="{x:.2}" y="{:.2}" width="2.4" height="2.4" rx="0.4" fill="{INK}"/><text x="{:.2}" y="{y:.2}" font-size="2.7" font-weight="bold" fill="{INK}">{}</text><text x="{:.2}" y="{y:.2}" font-size="2.5" fill="{INK}">{}</text>"#,
-            y - 2.1,
-            x + 3.4,
-            esc(sn),
-            x + 4.6 + text_w(sn, 2.7, true),
-            esc(txt)
-        );
-        x += text_w(sn, 2.7, true) + text_w(txt, 2.5, false) + 9.0;
+    for (i, line) in lines.iter().take(3).enumerate() {
+        let line = if i == 2 && lines.len() > 3 { ell(&format!("{line} · {}", lines[3..].join(" · ")), left_w, 2.2, false) } else { line.clone() };
+        let _ = write!(s, r#"<text x="{m:.2}" y="{:.2}" font-size="2.2" fill="{GREY}">{}</text>"#, y + 0.4 + i as f64 * 3.0, esc(&line));
     }
-    // Laser spot sizes at print scale, centred.
-    let sy = m + header_mm - 7.0;
-    let spot_label = "LASER SPOT Ø AT PRINT SCALE (µm)";
-    let circles_w: f64 = p.spot_sizes_um.iter().map(|d| d / k + 4.0).sum();
-    let off_note = (!spots_off.is_empty()).then(|| format!("{} µm left off: too small to draw or tell apart at this scale", spots_off.iter().map(|d| super::fmt_num(*d)).collect::<Vec<_>>().join(", ")));
-    let key_w = 52.0 + circles_w + off_note.as_ref().map_or(0.0, |n| 2.0 + text_w(n, 2.0, false));
-    let kx = (centre - key_w / 2.0).max(m);
-    let _ = write!(s, r#"<text x="{kx:.2}" y="{:.2}" font-size="2.1" fill="{GREY}">{spot_label}</text>"#, sy - 1.0);
-    let mut cx = kx + 52.0;
+    // Middle column.
+    let mid_l = m + left_w + 6.0;
+    let mid_w = (text_r - mid_l).max(10.0);
+    let centre = (mid_l + text_r) / 2.0;
+    let fit = |t: &str, size: f64, bold: bool| -> (String, f64) {
+        let size = (size * mid_w / text_w(t, size, bold).max(1e-9)).min(size).max(2.2);
+        (ell(t, mid_w, size, bold), size)
+    };
+    let mid = |s: &mut String, y: f64, text: &str, size: f64, bold: bool, fill: &str| {
+        let (t, size) = fit(text, size, bold);
+        let weight = if bold { r#" font-weight="bold""# } else { "" };
+        let _ = write!(s, r#"<text x="{centre:.2}" y="{y:.2}" font-size="{size:.2}"{weight} fill="{fill}" text-anchor="middle">{}</text>"#, esc(&t));
+    };
+    mid(s, m + 12.0, "ON THIS SHEET", 2.8, false, GREY);
+    mid(s, m + 18.4, &names, 4.4, true, INK);
+    mid(s, m + 23.6, &detail.join(" · "), 3.4, false, INK);
+    // Laser spot sizes at print scale, centred under it.
+    mid(s, m + 30.0, spot_label, 2.4, false, GREY);
+    let r_max = p.spot_sizes_um.iter().map(|d| d / 2.0 / k).fold(0.0, f64::max);
+    let cy = m + 32.0 + r_max.max(1.0);
+    let mut cx = centre - circles_w.max(0.0) / 2.0;
     for &d in &p.spot_sizes_um {
         let r = d / 2.0 / k;
         let _ = write!(
             s,
-            r#"<circle cx="{:.3}" cy="{:.3}" r="{r:.3}" fill="none" stroke="{INK}" stroke-width="0.2"/><text x="{:.3}" y="{:.3}" font-size="2" fill="{GREY}" text-anchor="middle">{}</text>"#,
+            r#"<circle cx="{:.3}" cy="{cy:.3}" r="{r:.3}" fill="none" stroke="{INK}" stroke-width="0.2"/><text x="{:.3}" y="{:.3}" font-size="2" fill="{GREY}" text-anchor="middle">{}</text>"#,
             cx + r,
-            sy - 1.8,
             cx + r,
-            sy + r.max(1.0) + 1.0,
+            cy + r_max.max(1.0) + 2.6,
             super::fmt_num(d)
         );
         cx += 2.0 * r + 4.0;
     }
-    if let Some(list) = off_note {
-        let _ = write!(s, r#"<text x="{:.2}" y="{:.2}" font-size="2" fill="{GREY}">{list}</text>"#, cx + 2.0, sy - 1.0);
+    if !spots_off.is_empty() {
+        let list = format!("{} µm left off: too small to draw or tell apart at this scale", spots_off.iter().map(|d| super::fmt_num(*d)).collect::<Vec<_>>().join(", "));
+        let (t, size) = (ell(&list, mid_w, 2.0, false), 2.0);
+        let _ = write!(s, r#"<text x="{centre:.2}" y="{:.2}" font-size="{size}" fill="{GREY}" text-anchor="middle">{}</text>"#, (cy + r_max.max(1.0) + 5.4).min(m + header_mm - 1.5), esc(&t));
     }
     let _ = write!(s, r#"<path d="M{m} {:.2} H{text_r:.2}" stroke="{LIGHT}" stroke-width="0.3"/>"#, m + header_mm - 0.5);
 }
@@ -2329,13 +2336,14 @@ const MAP_LABEL_MM: f64 = 26.0;
 /// Width of the map box: the mount at the full header height plus its labels, within limits.
 fn map_width(page: super::Paper, areas: &[SheetArea], header_mm: f64) -> f64 {
     let all: Vec<[f64; 4]> = area_boxes(areas).into_iter().flatten().collect();
-    let max = (page.w_mm * 0.42).min(180.0);
+    // Leave room for the metadata column and the centred middle block.
+    let max = (page.w_mm * 0.42).min(180.0).min(page.w_mm - 16.0 - 156.0).max(75.0);
     if all.is_empty() {
         return 80.0f64.min(max);
     }
     let w = all.iter().map(|b| b[2]).fold(f64::NEG_INFINITY, f64::max) - all.iter().map(|b| b[0]).fold(f64::INFINITY, f64::min);
     let h = all.iter().map(|b| b[3]).fold(f64::NEG_INFINITY, f64::max) - all.iter().map(|b| b[1]).fold(f64::INFINITY, f64::min);
-    ((header_mm - 19.5) * w / h.max(1.0) + MAP_LABEL_MM + 6.0).clamp(75.0, max)
+    ((header_mm - 8.5) * w / h.max(1.0) + MAP_LABEL_MM + 6.0).clamp(75.0, max)
 }
 
 /// Vector map of the mount's areas in the SEM view (stage axes signed like the mosaic), this
@@ -2357,8 +2365,9 @@ fn mount_map(
     let sample_of = |ai: usize| ownership.sample_of(&areas[ai].rec.id).unwrap_or(areas[ai].img.sample);
     let m = p.margin_mm;
     let compact = compact_top.is_some();
-    let top = compact_top.unwrap_or(12.0);
-    let (bw, bh) = (if compact { compact::map_width(page) } else { map_width(page, areas, header_mm) }, if compact { header_mm - top - 1.5 } else { header_mm - 13.5 });
+    // The sheet number sits with the title at the left, so the map starts at the top.
+    let top = compact_top.unwrap_or(1.0);
+    let (bw, bh) = (if compact { compact::map_width(page) } else { map_width(page, areas, header_mm) }, header_mm - top - 1.5);
     let (bx, by) = (page.w_mm - m - bw, m + top);
     if compact { s.push_str(r#"<g data-header="map">"#); }
     let boxes = area_boxes(areas);

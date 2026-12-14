@@ -179,7 +179,7 @@ spots are selected; mixed or unset sizes stay blank until explicitly edited.
   width; the floating spot and grain panel scrolls inside and is pulled back
   inside the canvas when the window shrinks; the toolbar wraps. The Area
   screen's area list and its right-hand panel scroll on their own beside the
-  image; the Layout screen's controls column scrolls and its page preview
+  image; the Print Layout screen's controls column scrolls and its page preview
   pans and zooms like every image view (rule 2); Settings scrolls inside the
   window.
 - Minimum sizes keep nothing clipped: the desktop window opens at 1280 x 800,

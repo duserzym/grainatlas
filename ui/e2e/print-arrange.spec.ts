@@ -13,7 +13,7 @@ async function open(page:Page,fixture:{saved?:string;syncOnSave?:boolean}={}){
   await page.addInitScript(()=>Object.defineProperty(navigator,'platform',{get:()=> 'Win32'}));
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   await page.getByTestId('edit-copy').click();
-  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Layout',exact:true}).click();
+  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();
   await page.getByTestId('sheet-scale').fill('4');await page.getByTestId('sheet-packing').selectOption('packed');
   await page.getByLabel('denoise (NLM)').uncheck();await page.getByLabel('sharpen',{exact:true}).uncheck();
   await page.getByTestId('sheets').click();await ready(page);await page.getByTestId('arrange-mode').click();await ready(page);
@@ -79,7 +79,7 @@ test('move, header clamp, Windows nudge and undo preserve an arrangement across 
   expect((await registration(page)).bands[0].sheet_rect_mm[1]).toBeCloseTo(moved.bands[0].sheet_rect_mm[1]+1,4);
   await page.keyboard.press('Control+Shift+z');await ready(page);
   expect((await registration(page)).bands).toEqual(nudged.bands);
-  const nav=page.getByRole('navigation',{name:'Screens'});await nav.getByRole('button',{name:'Canvas',exact:true}).click();await nav.getByRole('button',{name:'Layout',exact:true}).click();await ready(page);
+  const nav=page.getByRole('navigation',{name:'Screens'});await nav.getByRole('button',{name:'Canvas',exact:true}).click();await nav.getByRole('button',{name:'Print Layout',exact:true}).click();await ready(page);
   expect((await registration(page)).bands).toEqual(nudged.bands);
   await dragFirst(page,0,-500);const clamped=await registration(page);
   expect(clamped.strip_blocks[0].rect_mm[1]).toBeGreaterThanOrEqual(clamped.sheet_bodies[0].body_rect_mm[1]);
@@ -132,7 +132,7 @@ test('version 2 arrangement reopens from a saved mirror record without changing 
   const before=await registration(page),downloaded=page.waitForEvent('download');await page.getByTestId('save-project').click();
   const checks=page.getByTestId('checks-continue');const confirm=await Promise.race([downloaded.then(()=>false),checks.waitFor({state:'visible'}).then(()=>true).catch(()=>false)]);if(confirm)await checks.click();
   fixture.saved=await readFile((await(await downloaded).path())!,'utf8');expect(JSON.parse(fixture.saved).print_sheets.version).toBe(2);
-  await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);await page.getByTestId('edit-copy').click();await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Layout',exact:true}).click();
+  await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);await page.getByTestId('edit-copy').click();await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();
   await page.getByTestId('sheets').click();await ready(page);await expect(page.getByTestId('arrange-mode')).toHaveAttribute('aria-pressed','true');
   const reopened=await registration(page);expect(reopened.bands).toEqual(before.bands);expect(reopened.strip_blocks).toEqual(before.strip_blocks);
 });
@@ -144,7 +144,7 @@ test('a clean element outbox keeps its local arrangement when the server bundle 
   const before=await registration(page);
   await expect.poll(async()=>{const d=await storedDraft(page);return d?.pending===null&&d?.print_recipe?.print_sheets?.version===2;}).toBe(true);
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);await page.getByTestId('edit-copy').click();
-  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Layout',exact:true}).click();await page.getByTestId('sheets').click();await ready(page);
+  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();await page.getByTestId('sheets').click();await ready(page);
   expect((await registration(page)).bands).toEqual(before.bands);
   await page.getByRole('button',{name:'Back to automatic',exact:true}).click();await page.getByRole('dialog',{name:'Back to automatic'}).getByRole('button',{name:'Drop edits'}).click();await ready(page);
   await expect.poll(async()=>(await storedDraft(page))?.print_recipe).toEqual({});

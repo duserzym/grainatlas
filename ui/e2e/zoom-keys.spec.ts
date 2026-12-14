@@ -167,7 +167,7 @@ for (const windows of [false, true]) {
 
     test('Layout print preview, Strip and Arrange zoom the active sheet', async ({ page }) => {
       const unexpected = await openCanvas(page);
-      await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Layout', exact: true }).click();
+      await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
       await page.getByTestId('sheet-scale').fill('4');
       await page.getByTestId('sheet-packing').selectOption('lines');
       await page.getByLabel('denoise (NLM)').uncheck();

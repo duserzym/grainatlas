@@ -33,7 +33,7 @@ async function drag(page:Page,points:number[][],modifiers:string[]=[]) {
   for(const key of modifiers.reverse())await page.keyboard.up(key);
 }
 async function print(page:Page) {
-  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Layout',exact:true}).click();
+  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();
   await page.getByTestId('sheet-packing').selectOption('packed');await page.getByTestId('sheet-scale').fill('4');
   await page.getByLabel('denoise (NLM)').uncheck();await page.getByLabel('sharpen',{exact:true}).uncheck();
   await page.getByTestId('sheets').click();await expect(page.getByTestId('sheet-stats')).toBeVisible();
