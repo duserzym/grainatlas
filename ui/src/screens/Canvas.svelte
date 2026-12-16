@@ -32,6 +32,10 @@
   import MosaicExportDialog from '../components/MosaicExportDialog.svelte';
   import { saveGrainExport } from '../lib/save-grain-export';
   import SpotBatchDialog from '../components/SpotBatchDialog.svelte';
+  import RandomSpotsDialog from '../components/RandomSpotsDialog.svelte';
+  import ChromiumPanel from '../components/ChromiumPanel.svelte';
+  import type { RefMark } from '../lib/chromium';
+  import { newSeed, pickComment, placementOf, redrawSpot, type RandomOptions, type RandomPick } from '../lib/random-spots';
   import { RingContrasts, type Contrast } from '../lib/canvas/contrast';
   import type { Core } from '../lib/core/core';
   import { ARTIFACT_LABELS, type ArtifactReason, type EditOp, type Grain, type GrainOwner, type Label, type SegmentParams, type Spot, type SpotKind } from '../lib/core/types';
@@ -120,7 +124,7 @@
     else if (pluck && !pluck.scope && scope) pluck.scope = scope;
   });
   function contextSpot(e: MouseEvent) {
-    if ((!isViewer && !canPluck) || !view || !(e.target instanceof Element)) return;
+    if ((!isViewer && !canPluck && ro) || !view || !(e.target instanceof Element)) return;
     // Editing: only a plain right-click opens the pluck menu. macOS fires contextmenu for
     // Ctrl+press, which is the Ctrl-drag box gesture, and that must keep its selection.
     if (!isViewer && (e.button !== 2 || e.ctrlKey)) return;
@@ -131,6 +135,7 @@
     const spot = hitSpot(point[0] * umPerPx, point[1] * umPerPx);
     const grain = spot?.grain_id ?? grainAt(detections, point[0] * umPerPx, point[1] * umPerPx, app.layers.artifacts)?.id;
     if (!spot && (!grain || isViewer)) return;
+    if (!isViewer && !canPluck && !spot) return;
     e.preventDefault();
     if (isViewer && spot) pickSpot(spot.id, 'only', true);
     spotMenu = { spot: spot?.id, grain, x: Math.max(0, Math.min(e.clientX, innerWidth - 175)), y: Math.max(0, Math.min(e.clientY, innerHeight - 80)) };
@@ -344,6 +349,10 @@
   }
   let spotSort = $state<'name' | 'diameter' | null>(null);
   let batch = $state<{ numbering: boolean; ids: string[] } | null>(null);
+  let randomOpen = $state(false);
+  /** Chromium reference points to mark while the Laser tab is open. */
+  let chromiumMarks = $state<RefMark[]>([]);
+  let pendingCentre = $state<{ area: string; x: number; y: number } | null>(null);
   let rectangle = $state<{ x: number; y: number; x2: number; y2: number; moved: boolean; start: CanvasPoint; how: 'only' | 'add' | 'toggle'; grains: boolean; fallbackGrains: boolean } | null>(null);
   let collapseSpot: string | null = null;
   let pressScreen: [number, number] | null = null;
@@ -889,6 +898,57 @@
     batch = null;
     app.notice = `Renamed ${replacements.length} spots (⌘Z undoes).`;
   }
+  /** Grains of this area that another area holds: picked there, never twice. */
+  const heldElsewhere = $derived(new Set([...owners.values()].filter((o) => o.duplicate_of).map((o) => o.grain_id)));
+  /** Places the random picks as spots: one undo step, named in order from Next n, each comment recording the pick. */
+  function placeRandom(picks: RandomPick[], options: RandomOptions, eligible: number) {
+    if (ro || !areaId || !picks.length) return;
+    const comment = pickComment(options, eligible);
+    const made: Spot[] = [];
+    for (const { grain: g, x, y } of picks) {
+      const s = g.sample || sample;
+      const n = !made.length && s === sample ? nextRun : nextNumber([...app.spots, ...made], s, app.settings.n_per_sample);
+      made.push({
+        id: newId(), area_id: areaId, name: formatName(patternFor(areaId), s, g.number, n), sample: s,
+        grain_id: g.id, grain_number: g.number, n, x_um: x, y_um: y, x2_um: null, y2_um: null,
+        diameter_um: app.diameter, kind: 'spot', comment, created: now(), created_by: app.settings.user,
+      });
+    }
+    app.checkpoint();
+    app.spots = [...app.spots, ...made];
+    setSpotSelection({ ids: made.map((m) => m.id), anchor: made[0].id }, true);
+    const last = made[made.length - 1];
+    app.nextN = last.n + 1;
+    app.lastPlaced = { id: last.id, n: last.n };
+    app.persist();
+    randomOpen = false;
+    const names = new Set(made.map((m) => m.name));
+    const clashes = app.spots.filter((q) => !made.includes(q) && names.has(q.name)).length;
+    app.notice = `Placed ${made.length} random spots, ${made[0].name} to ${last.name} (seed ${options.seed}). ${clashes ? `${clashes} ${clashes === 1 ? 'name is' : 'names are'} already used; Renumber fixes that. ` : ''}${modName}+Z undoes.`;
+  }
+  /** Moves one spot to another grain drawn at random (keeps its number, renames from the pattern). */
+  function redrawOne(id: string) {
+    spotMenu = null;
+    const s = app.spots.find((q) => q.id === id);
+    if (ro || !s || s.kind !== 'spot' || s.area_id !== areaId) return;
+    if (s.acquisition_id) { app.notice = `${s.name} is already measured; it stays where it is.`; return; }
+    const seed = newSeed();
+    const pick = redrawSpot(detections, app.spots.filter((q) => q.area_id === areaId), s,
+      { seed, diameter_um: spotDiameter(s) ?? app.diameter, margin_um: app.settings.outline_margin_um, placement: placementOf(s.comment), skipUnreviewed: true }, heldElsewhere);
+    if (!pick) { app.notice = `No other grain without a spot fits ${s.name}.`; return; }
+    const from = s.grain_number ?? '–', g = pick.grain;
+    const note = `redrawn from grain ${from} to ${grainNumber(g)}, seed ${seed}`;
+    updateSpot(s.id, {
+      grain_id: g.id, grain_number: g.number, x_um: pick.x, y_um: pick.y,
+      name: formatName(patternFor(s.area_id), s.sample, g.number, s.n),
+      comment: s.comment ? `${s.comment}; ${note}` : note,
+    });
+    app.persist();
+    app.selection = [s.id];
+    app.focusSpot = s.id;
+    app.flash = { kind: 'spot', id: s.id, area: s.area_id };
+    app.notice = `Moved ${s.name} from grain ${from} to grain ${grainNumber(g)}. ${modName}+Z undoes.`;
+  }
   const activeIds = $derived(new Set(gesture?.ids ?? []));
   const autoColour = $derived(app.settings.spot_cursor_colour === 'auto');
   let contrasts = $state.raw<Record<string, Contrast>>({});
@@ -1075,6 +1135,21 @@
     if (view) viewer?.centerOn(x / umPerPx, y / umPerPx, Math.max(view.zoom, Math.min(view.w, view.h) / (wUm / umPerPx) / 3));
   }
 
+  /** Shows a point of any area: switches (stitching if needed), then centres once the view is ready. */
+  async function gotoPoint(area: string, x: number, y: number) {
+    const state = current();
+    if (area !== areaId) {
+      if (!state.stitched[area] && !(await stitch(area, state))) return;
+      state.areaId = area;
+    }
+    pendingCentre = { area, x, y };
+  }
+  $effect(() => {
+    const c = pendingCentre;
+    if (!c || c.area !== areaId || !view || !viewer) return;
+    pendingCentre = null;
+    centerOnUm(c.x, c.y, 300);
+  });
   // A deep link asked for a spot: center on it once the viewer has a size.
   $effect(() => {
     const id = app.focusSpot;
@@ -2094,7 +2169,10 @@
     {#if isViewer}
     <button role="menuitem" onclick={() => actionSpot('edit')}>Edit in grainatlas</button>
     <button role="menuitem" onclick={() => actionSpot('studio')}>Open in Studio</button>
-    {:else if canPluck && spotMenu.grain}<button role="menuitem" onclick={pluckContext}>Pluck for TIMS…</button>{/if}
+    {:else}
+      {#if !ro && spotMenu.spot}<button role="menuitem" onclick={() => redrawOne(spotMenu!.spot!)} data-testid="redraw-spot">Move to another random grain</button>{/if}
+      {#if canPluck && spotMenu.grain}<button role="menuitem" onclick={pluckContext}>Pluck for TIMS…</button>{/if}
+    {/if}
   </div>
 {/if}
 
@@ -2116,6 +2194,10 @@
 {/snippet}
 {#if !isViewer && batch}
   <SpotBatchDialog spots={areaSpots.filter((s) => batch!.ids.includes(s.id))} project={app.spots} {grains} tableIds={tableSpots.map((s) => s.id)} pattern={patternFor(areaId ?? '')} numbering={batch.numbering} onapply={applyBatch} oncancel={() => batch = null} />
+{/if}
+
+{#if !isViewer && randomOpen && areaId}
+  <RandomSpotsDialog grains={detections} spots={app.spots.filter((s) => s.area_id === areaId)} duplicates={heldElsewhere} selected={selGrains} diameter={app.diameter} margin={app.settings.outline_margin_um} onapply={placeRandom} oncancel={() => randomOpen = false} />
 {/if}
 
 {#if sizeRepairs && sizeRepairs.project === app.project?.uuid}
@@ -2216,6 +2298,16 @@
               {#each outlinedGrains as g (g.id)}
                 {@const own = owners.get(g.id)}
                 <polygon class="grain" class:cropped={cropExcluded.has(g.id)} class:added={!!g.added} class:sel={selGrains.includes(g.id)} class:dup={!!own?.duplicate_of} style:--grain-owner={own?.duplicate_of ? ownerColourToken(own.owner_area, app.project?.areas ?? []) : undefined} class:cut={!!own?.cut && !own?.duplicate_of} points={outlinePoints.get(g.id)} data-testid={own?.duplicate_of ? 'grain-dup' : undefined} />
+              {/each}
+            {/if}
+            {#if tab === 'laser'}
+              {#each chromiumMarks.filter((m) => m.area_id === areaId) as m (m.label)}
+                <g class="refmark" data-testid="chromium-mark">
+                  <circle cx={m.x} cy={m.y} r={9 * overlayK} />
+                  <line x1={m.x - 16 * overlayK} x2={m.x - 4 * overlayK} y1={m.y} y2={m.y} /><line x1={m.x + 4 * overlayK} x2={m.x + 16 * overlayK} y1={m.y} y2={m.y} />
+                  <line x1={m.x} x2={m.x} y1={m.y - 16 * overlayK} y2={m.y - 4 * overlayK} /><line x1={m.x} x2={m.x} y1={m.y + 4 * overlayK} y2={m.y + 16 * overlayK} />
+                  <text style:transform={screenLabel(m.x, m.y)} dx="12" dy="-12">{m.label}</text>
+                </g>
               {/each}
             {/if}
             {#if flashingSpot}
@@ -2514,6 +2606,7 @@
             title={hosted ? (focus.acquisition_id ? 'Open this acquisition in the Sessions tab' : `Search UPbDB for the label ${focus.name}`) : 'Available when grainatlas runs inside UPb Lab'}>Open in UPbDB</button>
           <div class="two">
             <button onclick={() => renameFromPattern([focus.id])}>Rename from pattern</button>
+            {#if focus.kind === 'spot' && focus.area_id === areaId}<button onclick={() => redrawOne(focus.id)} title="Move this spot to another grain without spots, drawn at random" data-testid="panel-redraw">Another random grain</button>{/if}
             <button class="danger" onclick={() => { app.selection = [focus.id]; deleteSelection(); }}>Delete</button>
           </div>
         {:else if focusGrain}
@@ -2593,6 +2686,7 @@
         {#if !ro}
           <div class="presets"><SegmentedControl label="Spot diameter" size="small" wrap value={String(sizeValue)} onchange={value => setDiameter(Number(value))}
             options={app.settings.spot_presets_um.map((d, i) => ({ value: String(d), label: `${d} µm`, title: `Preset ${i + 1}` }))} /></div>
+          {#if grains.length}<div class="row"><button onclick={() => (randomOpen = true)} disabled={!!app.busy} title="Place spots on grains drawn at random" data-testid="random-spots">Random spots…</button></div>{/if}
         {/if}
         {#if missingSizes}<p class="faint small" data-testid="spots-no-size">{missingSizes} {missingSizes === 1 ? 'spot has' : 'spots have'} no size{#if !ro} <button onclick={fixSizes}>Fix sizes…</button>{/if}</p>{/if}
         {#if !ro && !noPixels && areaId && !grains.length}
@@ -2665,7 +2759,12 @@
           </section>
         {/each}
       {:else if tab === 'laser'}
-        <LaserPanel {core} {areaId} {spots} selected={app.selection} />
+        <h3 class="sub">Chromium laser</h3>
+        <ChromiumPanel areaId={areaId ?? ''} selectedSpots={app.selection} selectedGrains={selGrains} bind:marks={chromiumMarks} ongoto={(a, x, y) => void gotoPoint(a, x, y)} />
+        <details class="other-laser">
+          <summary>Other laser software (one area at a time)</summary>
+          <LaserPanel {core} {areaId} {spots} selected={app.selection} />
+        </details>
       {:else if tab === 'link'}
         <MountPicker value={app.project?.upbdb.mount_id ?? null} onchange={setMount} disabled={ro} />
         <p class="faint small-text">Server: {app.server ?? 'none — set it in Settings'}</p>
@@ -3235,6 +3334,18 @@
   }
   :global(.ga-root) .refimg {
     vector-effect: none;
+  }
+  :global(.ga-root) .refmark circle, :global(.ga-root) .refmark line {
+    fill: none;
+    stroke: var(--ov-measure);
+    stroke-width: 2;
+  }
+  :global(.ga-root) .refmark text {
+    fill: var(--ov-measure);
+    font: 700 13px var(--font-sans);
+    paint-order: stroke;
+    stroke: var(--bg);
+    stroke-width: 3px;
   }
   :global(.ga-root) .pairmark line {
     stroke: var(--ov-measure);

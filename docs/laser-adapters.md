@@ -22,6 +22,54 @@ rotation and whether an axis is flipped, for a sanity check against the laser.
 The registration is stored per area in `project.json` under
 `laser.areas.<area id>` (`units`, `adapter`, `fiducials`, `fit`).
 
+## Chromium (Teledyne Photon Machines)
+
+Canvas → Laser tab → **Chromium laser** registers the whole mount at once and
+saves the spots as a `.lase` session file that Chromium opens directly
+(`ui/src/lib/chromium.ts`, `ui/src/components/ChromiumPanel.svelte`).
+
+1. **Suggest references** picks four grain tips, one near each corner of
+   the mount, ordered top left, bottom right, top right, bottom left (R1 to
+   R4) and marks them on the canvas while the Laser tab is open; R1 to R4 in
+   the table centre the canvas on each. A tip qualifies when the grain is at
+   least 40 µm across and not flagged or unreviewed, the outline turns by at
+   least 80° there (angle at most 100°, measured over 15 % of the grain's
+   size), and no other grain is within 60 µm; sharper and clearer tips win
+   among those near the corner. A tip is easier to hit on the laser camera
+   than a centre, and four corners give the widest baseline with two spare
+   readings. To pick by hand instead, select a grain on the canvas (select
+   tool) and press **Add selected grain**; its centre is the reference. Add a second far away (top
+   left and bottom right of the mount work well) and, recommended, a third.
+   A spot can be a reference too (**Add selected spot**). References may lie in
+   different areas: every area maps to the SEM stage, so the fit is from SEM
+   stage µm to laser stage µm.
+2. In Chromium, put a spot on each reference (the tip, or the grain's centre) in the same order and save
+   the session as a `.lase` file. **Load Chromium .lase…** reads the stage
+   positions (µm) and focus of its spots; the references take them in order,
+   and each row's menu can change the match.
+3. The fit is a similarity (rotation, offset, scale). With two references it
+   is exact and the scale, which must be close to 1.0000, is the check; a
+   scale off by more than 0.2 % is flagged. After two, a reference without a
+   reading shows the predicted stage position to drive to. With three or more
+   each reference shows how far it misses; above 10 µm is flagged.
+4. **Mirror x** is a setting, kept on this computer: whether the laser stage
+   is mirrored relative to the SEM stage is fixed for the instrument pair.
+   With three references, the panel suggests switching when the other setting
+   fits much better. Set it once with three references; later two suffice.
+5. **Save .lase for Chromium** writes a copy of the loaded file with only
+   `[Scans]` replaced: one spot per grainatlas spot (all on the mount, this
+   area, or the selected spots), named as in grainatlas, x and y in µm with 2
+   decimals, and focus z from the references (their value when all equal, a
+   plane through three or more, else their mean). Preablation, ablation and
+   data fields are copied from the file's first spot; with **Spot size from
+   grainatlas** only `Laser.SpotSize=<d>µm` changes per spot. Gas, events and
+   laser settings stay byte for byte. Lines and rasters are left out and
+   counted. The file is Windows-1252 with CRLF line ends, as Chromium writes.
+
+The references, their matches and the loaded file are kept per project in
+this computer's browser storage, not in the project: registration belongs to
+the session on the laser computer.
+
 ## Generic CSV
 
 Always available; one row per spot, line or raster of the area:
