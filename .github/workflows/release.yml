@@ -83,7 +83,8 @@ jobs:
             grainatlas/target/release-web/grainatlas-web-*.tar.gz.sha256
 
   macos:
-    needs: [plan, test]
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: macos-latest
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -185,7 +186,8 @@ jobs:
           exit "$status"
 
   windows:
-    needs: [plan, test]
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}

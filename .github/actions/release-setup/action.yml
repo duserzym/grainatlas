@@ -5,12 +5,11 @@ runs:
   steps:
     - uses: actions/setup-node@v4
       with:
-        node-version: 24
+        node-version: 26 # the UI tests need its built-in localStorage
     - name: Enable pnpm
       shell: bash
       run: |
-        corepack enable
-        corepack prepare pnpm@10 --activate
+        npm install --global pnpm@10
     - uses: actions/cache@v4
       with:
         path: |

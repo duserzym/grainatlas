@@ -24,7 +24,7 @@ jobs:
           path: upblab
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - uses: actions/cache@v4
         with:
           path: |
@@ -37,8 +37,7 @@ jobs:
             ci-${{ runner.os }}-${{ hashFiles('grainatlas/Cargo.lock') }}-
       - name: Tools
         run: |
-          corepack enable
-          corepack prepare pnpm@10 --activate
+          npm install --global pnpm@10
           rustup default stable
           rustup target add wasm32-unknown-unknown
       # The same entry point as on a laptop: Rust unit tests and the web build.
