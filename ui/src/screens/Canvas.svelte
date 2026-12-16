@@ -40,7 +40,7 @@
   import type { Core } from '../lib/core/core';
   import { ARTIFACT_LABELS, type ArtifactReason, type EditOp, type Grain, type GrainOwner, type Label, type SegmentParams, type Spot, type SpotKind } from '../lib/core/types';
   import { download } from '../lib/files';
-  import { formatName, grainAt, relinkSpots, newId, nextNumber, stageOf, type SnapTarget } from '../lib/spots';
+  import { formatName, grainAt, relinkSpots, registeredSpot, newId, nextNumber, stageOf, type SnapTarget } from '../lib/spots';
   import { findGrainsInArea } from '../lib/grain-finding';
   import FloatingPanel from '../components/FloatingPanel.svelte';
   import PointerPreview from '../lib/canvas/PointerPreview.svelte';
@@ -931,7 +931,7 @@
     spotMenu = null;
     const s = app.spots.find((q) => q.id === id);
     if (ro || !s || s.kind !== 'spot' || s.area_id !== areaId) return;
-    if (s.acquisition_id) { app.notice = `${s.name} is already measured; it stays where it is.`; return; }
+    if (registeredSpot(s)) { app.notice = `${s.name} is already measured; it stays where it is.`; return; }
     const seed = newSeed();
     const pick = redrawSpot(detections, app.spots.filter((q) => q.area_id === areaId), s,
       { seed, diameter_um: spotDiameter(s) ?? app.diameter, margin_um: app.settings.outline_margin_um, placement: placementOf(s.comment), skipUnreviewed: true }, heldElsewhere);

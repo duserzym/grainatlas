@@ -126,3 +126,11 @@ test('redrawing one spot moves it to a grain without spots and never back to its
   assert.equal(placementOf('random pick: seed 4, 3 of 9 grains, random point, margin 4 µm'), 'random');
   assert.equal(placementOf(''), 'deepest');
 });
+
+test('a spot measured in the database counts as registered, so a redraw leaves it in place', async () => {
+  const { registeredSpot } = await import('./spots.ts');
+  assert.equal(registeredSpot({ acquisition_id: 'a1' }), true);
+  assert.equal(registeredSpot({ acquisition_ids: ['a1'] }), true);
+  assert.equal(registeredSpot({ acquisition_ids: [] }), false);
+  assert.equal(registeredSpot({}), false);
+});

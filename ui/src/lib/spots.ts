@@ -73,7 +73,7 @@ function uniqueGrain(grains: Grain[], s: Spot): Grain | null {
     && contains(hits[0].polygon_um, [s.x_um, s.y_um], false) ? hits[0] : null;
 }
 const reviewedLink = (s: Spot) => s.grain_link_review && s.grain_link_review.grain_id === s.grain_id;
-const registeredSpot = (s: Spot) => !!s.acquisition_id || ('acquisition_ids' in s && Array.isArray(s.acquisition_ids) && s.acquisition_ids.length > 0);
+export const registeredSpot = (s: Spot) => !!s.acquisition_id || ('acquisition_ids' in s && Array.isArray(s.acquisition_ids) && s.acquisition_ids.length > 0);
 export function relinkSpots(spots: Spot[], areaId: string, grains: Grain[]): Spot[] {
   return spots.map((s) => {
     if (s.area_id !== areaId) return s;
