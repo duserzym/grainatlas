@@ -77,7 +77,7 @@ test('worker preserves exact wire bytes, canonical request keys, diffs, first me
     assert.equal(JSON.stringify(display),JSON.stringify({spots:uiSpots(copy(elements.spots),elements.grains,previous.spots,{a:'synthetic'}),grains:groupedGrains(copy(elements.grains),previous.grains),labels:copy(elements.labels.filter(l=>!l.retired))}));
     const parsed=await job({op:'parse',text:JSON.stringify(elements)});
     assert.equal(JSON.stringify(parsed),JSON.stringify(elements));
-    const expected={spots:'16c832d050ee9654f619a0646714c9e96f7a692aa2acf257c84c863081eb9602',grains:'0c35c429b4c4a8a4d37bc75fd2640ee1e66685ed78072ed0472e7a18e7647572',labels:'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'};
+    const expected={spots:'16c832d050ee9654f619a0646714c9e96f7a692aa2acf257c84c863081eb9602',grains:'b09a25d2a5cba741669936b1ddf43a0f32e87f4acc3d36ca73959b67d8af9a3c',labels:'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'};
     for(const kind of ['spots','grains','labels'])assert.equal(await elementHash(storedElements(parsed)[kind]),expected[kind]);
     await assert.rejects(job({op:'parse',text:'broken'}));
   } finally { await worker.terminate(); }

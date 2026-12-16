@@ -1,4 +1,6 @@
 import type { Grain, Project, Spot } from '../../ui/src/lib/core/types.ts';
+/** sin and cos may differ in the last bit between processors; rounding keeps the recorded hashes equal everywhere. */
+const unit = (v: number) => Math.round(v * 1e12) / 1e12;
 /** Invented geometry only, shared by CPU, integration and browser tests. */
 export function syncFixture(template?: Project): Project {
   const original = (template?.grainatlas_ui as { grains?: Record<string, Grain[]> } | undefined)?.grains?.a;
@@ -11,7 +13,7 @@ export function syncFixture(template?: Project): Project {
     const x = left + (i % 15 + .5) * width / 15, y = top + (Math.floor(i / 15) + .5) * height / 10;
     return { id: `70000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, number: i + 1,
       label: `a/${i + 1}`, sample: 'synthetic', centroid_um: [x, y], bbox_um: [x-rx,y-ry,x+rx,y+ry],
-      polygon_um: Array.from({length: 256}, (_, j) => [x + rx * Math.cos(j*Math.PI/128), y + ry*Math.sin(j*Math.PI/128)]),
+      polygon_um: Array.from({length: 256}, (_, j) => [x + rx * unit(Math.cos(j*Math.PI/128)), y + ry * unit(Math.sin(j*Math.PI/128))]),
       area_um2: 377 * width / 600 * height / 400, major_um: 2*rx, minor_um: 2*ry, eq_diameter_um: 22 * Math.sqrt(width / 600 * height / 400), orientation_deg: i % 180,
       mean_intensity: 100, scale_bar_um: 10, manual: false };
   });
