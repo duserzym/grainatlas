@@ -40,14 +40,19 @@ export function verifyArtifact(file, signature, pubkey) {
   if (!verify(null, Buffer.concat([sig, trusted]), publicKey, global)) throw new Error('Global signature verification failed');
 }
 
-export function generateFeed({ root = fileURLToPath(new URL('../', import.meta.url)), version, darwinAarch64, windowsX8664, out = 'latest.json', now = new Date() }) {
-  const config = JSON.parse(readFileSync(resolve(root, 'tauri/src-tauri/tauri.conf.json'), 'utf8'));
-  version ??= config.version;
+export function releaseNotes(root, version) {
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:\+[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('Version must be a stable semantic version without a v prefix');
   // Check the original text length, including whitespace, before trimming for display.
   const text = readFileSync(resolve(root, 'release-notes', `${version}.md`), 'utf8');
   if (!text.trim() || Array.from(text).length > 600) throw new Error('Release notes must be nonempty and at most 600 characters');
   if (/^\s*#/m.test(text) || (text.match(/^- /gm)?.length ?? 0) > 5) throw new Error('Release notes must have no headings and at most five bullets');
+  return text;
+}
+
+export function generateFeed({ root = fileURLToPath(new URL('../', import.meta.url)), version, darwinAarch64, windowsX8664, out = 'latest.json', now = new Date() }) {
+  const config = JSON.parse(readFileSync(resolve(root, 'tauri/src-tauri/tauri.conf.json'), 'utf8'));
+  version ??= config.version;
+  const text = releaseNotes(root, version);
   if (!darwinAarch64) throw new Error('--darwin-aarch64 is required');
   if (!config.plugins?.updater?.pubkey?.trim()) throw new Error('Updater public key is empty');
   const platforms = {};

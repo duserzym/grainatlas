@@ -1,68 +1,278 @@
-# Pre-release: runs on v* tags and by hand only; push triggers return at the first release (see README).
+# A version bump plus release notes on main releases macOS, Windows and web together.
 name: release
-# On a v* tag: build the static web build and attach it to a draft release as
-# grainatlas-web-<version>.tar.gz (index.html at the top) plus its .sha256.
-# UPb Studio pins that asset in its modules.lock.json (url + sha256).
-#
-# @lab/bridge is a sibling-checkout dependency until it is published, so the
-# job checks out grainatlas and upblab side by side (ui/package.json has
-# "file:../../upblab/bridge"). If duserzym/upblab is private, add a
-# read-only token as the UPBSTUDIO_TOKEN secret.
-#
-# A manual run (gh workflow run release) builds the same archive and skips the
-# tag check and the draft release.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['release-notes/**']
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and verify all assets without publishing
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  web:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+      bridge_sha: ${{ steps.plan.outputs.bridge_sha }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: plan
+        name: Validate version, notes and publication policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node scripts/release-plan.mjs
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: grainatlas
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           path: grainatlas
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: duserzym/upblab
+          ref: ${{ needs.plan.outputs.bridge_sha }}
           path: upblab
-          token: ${{ secrets.UPBSTUDIO_TOKEN || github.token }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: grainatlas
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Tag matches ui/package.json
-        if: github.ref_type == 'tag'
+          persist-credentials: false
+      - name: Desktop system libraries
         run: |
-          V=$(node -p "require('./ui/package.json').version")
-          test "v$V" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME but ui/package.json is $V"; exit 1; }
-      - name: Tools and dependencies
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - uses: ./grainatlas/.github/actions/release-setup
+      - name: All required checks
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          V=$(grep -A1 'name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p' | head -1)
-          cargo install --locked wasm-bindgen-cli --version "$V"
-          make bridge
-          cd ui && pnpm install --frozen-lockfile
-      - name: Web build archive
+          test "$(node scripts/check-version.mjs)" = "$RELEASE_VERSION"
+          make full
+      - name: Web archive
         run: make release-web
-      - uses: softprops/action-gh-release@v2
-        if: github.ref_type == 'tag'
+      - uses: actions/upload-artifact@v4
         with:
-          draft: true
-          files: |
+          name: web
+          if-no-files-found: error
+          path: |
             grainatlas/target/release-web/grainatlas-web-*.tar.gz
             grainatlas/target/release-web/grainatlas-web-*.tar.gz.sha256
+
+  macos:
+    needs: [plan, test]
+    runs-on: macos-latest
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+    defaults:
+      run:
+        working-directory: grainatlas
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: grainatlas
+          persist-credentials: false
+      - name: Import signing certificate or select ad hoc signing
+        id: signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          PUBLISH: ${{ needs.plan.outputs.publish }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          if test -z "$APPLE_CERTIFICATE" || test -z "$APPLE_CERTIFICATE_PASSWORD"; then
+            if test "$PUBLISH" = true; then
+              echo '::error::Publishing requires APPLE_CERTIFICATE (base64 p12) and APPLE_CERTIFICATE_PASSWORD.'
+              exit 1
+            fi
+            echo '::warning::Certificate secrets are missing; this dry run uses ad hoc macOS signing.'
+            echo 'identity=-' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          keychain="$RUNNER_TEMP/grainatlas-signing.keychain-db"
+          password=$(openssl rand -hex 32)
+          # Decode portably without printing the p12 or password.
+          node -e 'require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/grainatlas-signing.p12", Buffer.from(process.env.APPLE_CERTIFICATE, "base64"))'
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/grainatlas-signing.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          security find-certificate -c 'UPb Lab Code Signing' -p "$keychain" > "$RUNNER_TEMP/grainatlas-signing.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/grainatlas-signing.pem"
+          security find-identity -v -p codesigning "$keychain" | grep -F '"UPb Lab Code Signing"'
+          echo 'identity=UPb Lab Code Signing' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: duserzym/upblab
+          ref: ${{ needs.plan.outputs.bridge_sha }}
+          path: upblab
+          persist-credentials: false
+      - uses: ./grainatlas/.github/actions/release-setup
+      - name: Web UI and icons
+        run: make ui-build icons
+      - name: Signed macOS bundles
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+          SIGNING_IDENTITY: ${{ steps.signing.outputs.identity }}
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo '::error::TAURI_SIGNING_PRIVATE_KEY is required for updater signatures, including dry runs.'; exit 1; }
+          node -e 'require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/grainatlas-signing.json", JSON.stringify({bundle:{macOS:{signingIdentity:process.env.SIGNING_IDENTITY}}}))'
+          cd tauri
+          cargo tauri build --bundles dmg,app --config src-tauri/tauri.release.conf.json --config "$RUNNER_TEMP/grainatlas-signing.json"
+      - name: Verify app identity, version and updater archive
+        env:
+          SIGNING_IDENTITY: ${{ steps.signing.outputs.identity }}
+        run: |
+          set -euo pipefail
+          app=target/release/bundle/macos/grainatlas.app
+          codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$RELEASE_VERSION"
+          if test "$SIGNING_IDENTITY" != '-'; then
+            codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'Authority=UPb Lab Code Signing'
+            codesign -dr - "$app" 2>&1 | grep -Ei 'certificate root = H"27c0e699[0-9a-f]*"$' || { echo '::error::The designated requirement does not match the installed app certificate root (27c0e699...).'; exit 1; }
+          fi
+          mkdir -p dist "$RUNNER_TEMP/grainatlas-unpacked"
+          cp "target/release/bundle/dmg/grainatlas_${RELEASE_VERSION}_aarch64.dmg" dist/
+          cp target/release/bundle/macos/grainatlas.app.tar.gz "dist/grainatlas_${RELEASE_VERSION}_aarch64.app.tar.gz"
+          cp target/release/bundle/macos/grainatlas.app.tar.gz.sig "dist/grainatlas_${RELEASE_VERSION}_aarch64.app.tar.gz.sig"
+          tar -xzf "dist/grainatlas_${RELEASE_VERSION}_aarch64.app.tar.gz" -C "$RUNNER_TEMP/grainatlas-unpacked"
+          codesign --verify --deep --strict "$RUNNER_TEMP/grainatlas-unpacked/grainatlas.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$RUNNER_TEMP/grainatlas-unpacked/grainatlas.app/Contents/Info.plist")" = "$RELEASE_VERSION"
+          cmp "$app/Contents/MacOS/grainatlas-desktop" "$RUNNER_TEMP/grainatlas-unpacked/grainatlas.app/Contents/MacOS/grainatlas-desktop"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          if-no-files-found: error
+          path: grainatlas/dist/*
+      - name: Delete temporary signing material
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/grainatlas-signing.keychain-db"
+          status=0
+          if test -f "$keychain"; then security delete-keychain "$keychain" || status=$?; fi
+          rm -f "$RUNNER_TEMP/grainatlas-signing.p12" "$RUNNER_TEMP/grainatlas-signing.pem" "$RUNNER_TEMP/grainatlas-signing.json"
+          exit "$status"
+
+  windows:
+    needs: [plan, test]
+    runs-on: windows-latest
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+    defaults:
+      run:
+        working-directory: grainatlas
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: grainatlas
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: duserzym/upblab
+          ref: ${{ needs.plan.outputs.bridge_sha }}
+          path: upblab
+          persist-credentials: false
+      - uses: ./grainatlas/.github/actions/release-setup
+      - name: Web UI and icons (Git Bash, without make)
+        run: |
+          cargo build -p grainatlas-wasm --target wasm32-unknown-unknown --release
+          wasm-bindgen --target web --out-dir ui/src/lib/core/pkg --out-name grainatlas target/wasm32-unknown-unknown/release/grainatlas_wasm.wasm
+          pnpm --dir ui build
+          cd tauri
+          cargo tauri icon assets-icon.svg -o src-tauri/icons
+          rm -rf src-tauri/icons/android src-tauri/icons/ios
+          touch src-tauri/build.rs
+      - name: Native MSVC installer and portable executable
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          set -euo pipefail
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo '::error::TAURI_SIGNING_PRIVATE_KEY is required for updater signatures, including dry runs.'; exit 1; }
+          rustup target add x86_64-pc-windows-msvc
+          cd tauri
+          cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release.conf.json
+          cd ..
+          mkdir -p dist
+          cp "target/x86_64-pc-windows-msvc/release/bundle/nsis/grainatlas_${RELEASE_VERSION}_x64-setup.exe" dist/
+          cp "target/x86_64-pc-windows-msvc/release/bundle/nsis/grainatlas_${RELEASE_VERSION}_x64-setup.exe.sig" dist/
+          cp target/x86_64-pc-windows-msvc/release/grainatlas-desktop.exe "dist/grainatlas_${RELEASE_VERSION}_x64_portable.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          path: grainatlas/dist/*
+
+  publish:
+    needs: [plan, test, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{macos,windows,web}'
+          merge-multiple: true
+          path: dist
+      - name: Verify signatures and assemble checksums
+        run: node scripts/release-assets.mjs
+      - name: Release notes and contributors
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-body.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.plan.outputs.version }}
+          if-no-files-found: error
+          path: |
+            dist/*
+            release-body.md
+      - name: Publish draft and verify live feed
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-publish.mjs

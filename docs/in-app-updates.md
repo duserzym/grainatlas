@@ -57,19 +57,20 @@ button that opens the update popover.
 
 ## Release flow
 
-1. Bump the version (the three copies must agree; see the repository section),
-   commit and push.
-2. Tag the stable version `vX.Y.Z` and push the tag.
-3. The release workflow (`v*` tags and manual dispatch only, never on push)
-   builds the installers, signs the update bundles with the private key from
-   the `TAURI_SIGNING_PRIVATE_KEY` secret, and creates a draft GitHub Release
-   with the installers, the signed bundles (`.app.tar.gz` + `.sig` on macOS,
-   `.exe`/`.msi` + `.sig` on Windows) and `latest.json`.
-4. Publish the draft after the workflows pass. Installed copies see the new
-   version at their next check.
+1. Bump the version files and add `release-notes/<version>.md`, then push
+   them to `main`. See [Automatic releases](developing.md#automatic-releases)
+   for the file list and the three required Actions secrets.
+2. The `release` workflow runs the required checks, builds macOS arm64,
+   Windows x64 NSIS and portable assets, and the web archive. It verifies
+   updater signatures and checksums, creates a draft targeted at that exact
+   commit, and publishes it as latest with all ten assets.
+3. Installed copies see the new version at their next check. Existing tags
+   or published releases skip a push run; a leftover draft can be retried.
 
-A manual run (`gh workflow run <name>`) builds the same artifacts and keeps
-them as workflow artifacts without publishing a release; it is the dry run.
+A manual run defaults to `dry_run=true` and keeps the complete release as a
+workflow artifact without creating a GitHub tag or release:
+`gh workflow run release.yml --ref main -f dry_run=true`. To publish manually,
+use `--ref main -f dry_run=false`.
 
 ### Windows release from a Mac
 
@@ -123,7 +124,7 @@ Include the setup exe with `--windows-x86_64` when generating the feed below.
    The script verifies the artifact and global minisign signatures against
    the configured public key before writing anything. It refuses missing,
    empty or oversized notes and invalid signatures. This replaces writing
-   `latest.json` by hand; the release workflows are unchanged.
+   `latest.json` by hand and is also used by the automatic workflow.
 4. Upload the dmg, `.app.tar.gz`, adjacent `.sig`, and `latest.json` to the
    matching stable GitHub Release. For Windows, also upload the setup exe
    and its `.sig`. Publish the draft after checking the assets.
@@ -145,8 +146,10 @@ Include the setup exe with `--windows-x86_64` when generating the feed below.
    paste the file's contents in GitHub > Settings > Secrets and variables >
    Actions). The key has no password, so `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
    stays unset.
-3. Nothing else: GitHub Releases is the only hosting the updater needs, and
-   the default `GITHUB_TOKEN` can publish releases in the same repository.
+3. Configure `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD` for the
+   macOS code-signing identity, as described in
+   [Automatic releases](developing.md#automatic-releases). The default
+   `GITHUB_TOKEN` publishes releases in the same repository.
 
 ## Checks in the repository
 
@@ -168,16 +171,13 @@ Include the setup exe with `--windows-x86_64` when generating the feed below.
   `ui/src/screens/Settings.svelte`.
 - Version copies that must agree: `Cargo.toml` (`[workspace.package] version`),
   `tauri/src-tauri/tauri.conf.json` (`version`) and `ui/package.json`
-  (`version`); `make check-version` compares them and the `desktop` workflow
-  refuses a tag that does not match.
+  (`version`); `make check-version` compares them before release planning.
 - Signing key: `~/.tauri/grainatlas-updater.key`; setup script
   `scripts/setup-updater.mjs` (run from the repository root with Node 22).
-- Release workflow: `.github/workflows/desktop.yml` (macOS arm64 and Windows
-  x86-64; the installers, the signed update bundles and `latest.json` go to
-  the GitHub Release of the tag; the separate `release` workflow still attaches
-  the web archive that UPb Studio pins). Both are draft releases: publish the
-  draft on GitHub once both workflows are green, and the updater endpoint
-  starts serving it.
+- Release workflow: `.github/workflows/release.yml` builds macOS arm64,
+  Windows x64 and web assets together, publishing only after all checks pass.
+  Versioned release notes pushed to `main` trigger a release. Manual dispatch
+  defaults to a dry run; it can publish only from `main`.
 - Update endpoint: `https://github.com/duserzym/grainatlas/releases/latest/download/latest.json`.
 - Settings: `localStorage['grainatlas.updates']` holds the
   automatic-download switch, the last check, `lastSeenVersion` and the saved

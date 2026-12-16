@@ -1,14 +1,16 @@
-# Pre-release: runs on v* tags and by hand only; push triggers return at the first release (see README).
+# Checks run on v* tags and manual dispatch; release.yml handles release-note pushes.
 name: ci
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
     # grainatlas and upblab side by side: @lab/bridge is "file:../../upblab/bridge"
-    # until it is published (README, Dependencies). Private upblab: UPBSTUDIO_TOKEN secret.
+    # until it is published (README, Dependencies). Both repositories are public.
     defaults:
       run:
         working-directory: grainatlas
@@ -20,21 +22,25 @@ jobs:
         with:
           repository: duserzym/upblab
           path: upblab
-          token: ${{ secrets.UPBSTUDIO_TOKEN || github.token }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: grainatlas
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: grainatlas/ui/pnpm-lock.yaml
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin
+            grainatlas/target
+          key: ci-${{ runner.os }}-${{ hashFiles('grainatlas/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ci-${{ runner.os }}-${{ hashFiles('grainatlas/Cargo.lock') }}-
+      - name: Tools
+        run: |
+          corepack enable
+          corepack prepare pnpm@10 --activate
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
       # The same entry point as on a laptop: Rust unit tests and the web build.
       - run: make setup
       - run: make test

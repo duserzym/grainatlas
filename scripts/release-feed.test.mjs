@@ -136,3 +136,47 @@ test('CLI accepts only the named arguments with values', () => {
   });
   for (const args of [['--wrong', 'x'], ['--version'], ['--out', '--version'], ['--out', 'a', '--out', 'b']]) assert.throws(() => parseArgs(args));
 });
+
+// Exercise the exact workflow assembly with signed synthetic assets, never lab files.
+function releaseFixture(t) {
+  const f = fixture(t);
+  mkdirSync(join(f.root, 'dist'));
+  const names = ['grainatlas_1.2.3_aarch64.dmg', 'grainatlas_1.2.3_aarch64.app.tar.gz', 'grainatlas_1.2.3_x64-setup.exe', 'grainatlas_1.2.3_x64_portable.exe', 'grainatlas-web-1.2.3.tar.gz'];
+  for (const name of names) {
+    const bytes = Buffer.from(`synthetic ${name}`);
+    writeFileSync(join(f.root, 'dist', name), bytes);
+    if (name.endsWith('.app.tar.gz') || name.endsWith('setup.exe')) writeFileSync(join(f.root, 'dist', `${name}.sig`), f.key.signature(bytes));
+    if (name.startsWith('grainatlas-web-')) writeFileSync(join(f.root, 'dist', `${name}.sha256`), `${createHash('sha256').update(bytes).digest('hex')}  ${name}\n`);
+  }
+  return f;
+}
+test('release assembly produces the ten-asset recipe and hashes all nine other files', async t => {
+  const { assembleRelease } = await import('./release-assets.mjs');
+  const { root } = releaseFixture(t);
+  assembleRelease(root, '1.2.3');
+  const { readdirSync } = await import('node:fs');
+  assert.equal(readdirSync(join(root, 'dist')).length, 10);
+  const lines = readFileSync(join(root, 'dist/SHA256SUMS.txt'), 'utf8').trim().split('\n');
+  assert.equal(lines.length, 9);
+  for (const line of lines) {
+    const [hash, file] = line.split('  ');
+    assert.equal(hash, createHash('sha256').update(readFileSync(join(root, 'dist', file))).digest('hex'));
+  }
+  const feed = JSON.parse(readFileSync(join(root, 'dist/latest.json')));
+  assert.deepEqual(Object.keys(feed.platforms), ['darwin-aarch64', 'windows-x86_64']);
+});
+for (const [name, change] of [
+  ['a missing installer signature', root => rmSync(join(root, 'dist/grainatlas_1.2.3_x64-setup.exe.sig'))],
+  ['a changed Windows installer', root => writeFileSync(join(root, 'dist/grainatlas_1.2.3_x64-setup.exe'), 'changed')],
+  ['a changed web archive', root => writeFileSync(join(root, 'dist/grainatlas-web-1.2.3.tar.gz'), 'changed')],
+  ['an unexpected extra asset', root => writeFileSync(join(root, 'dist/extra'), 'extra')],
+]) {
+  test(`release assembly refuses ${name} before writing a feed or checksums`, async t => {
+    const { assembleRelease } = await import('./release-assets.mjs');
+    const { root } = releaseFixture(t);
+    change(root);
+    assert.throws(() => assembleRelease(root, '1.2.3'));
+    assert.equal(existsSync(join(root, 'dist/latest.json')), false);
+    assert.equal(existsSync(join(root, 'dist/SHA256SUMS.txt')), false);
+  });
+}

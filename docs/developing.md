@@ -21,12 +21,11 @@ Development desktop builds use the separate `dev` browser storage profile by def
 Test bundles must be launched with `GRAINATLAS_PROFILE=test` or `--profile test`; named profiles keep localStorage separate and show their name in the window title (on macOS, separate stores require macOS 14 or later).
 Release launches without a profile keep the normal app's existing storage.
 
-CI: `ci`, `desktop` and `release` run on `v*` tags and by hand, never on
-branch pushes or pull requests. They check out `upblab` alongside this
-repository; a private checkout needs the read-only `UPBSTUDIO_TOKEN` secret.
-`desktop` builds macOS and Windows installers and signed updates; `release`
-builds the web archive. Tags attach assets to a draft release; manual runs
-keep workflow artifacts. Pages is a separate, manual-only workflow.
+CI runs on `v*` tags and by hand. The `release` workflow runs when a push
+to `main` changes `release-notes/`, or by manual dispatch. Ordinary branch
+pushes and pull requests do not run workflows. Both build workflows check
+out public `duserzym/upblab` alongside this repository and build its bridge;
+no checkout token secret is needed. Pages remains manual-only.
 
 ## What it does, in detail
 
@@ -123,8 +122,7 @@ depends on a sibling checkout, `"@lab/bridge": "file:../../upblab/bridge"`
 (paths from `ui/`), so clone `upblab` next to `grainatlas`. `make setup`
 builds `../upblab/bridge/dist` if it is missing (`make bridge`), before
 `pnpm install`. CI checks out both repositories side by side
-(`duserzym/upblab`; a private one needs a read-only `UPBSTUDIO_TOKEN`
-secret).
+(`duserzym/upblab` is public; no token secret is needed).
 
 Without an `upblab` checkout, take the bridge tarball from someone who has
 one (`pnpm --filter @lab/bridge pack` in `upbstudio` writes
@@ -258,10 +256,50 @@ make updater-setup
 make check-version
 ```
 
-Back up `~/.tauri/grainatlas-updater.key`. The `desktop` workflow now publishes
-a draft release with installers, signed update bundles and `latest.json` on
-`v*` tags; manual runs keep workflow artifacts. Publish the draft after the
-workflows pass. See [In-app updates](in-app-updates.md) for setup and channels.
+Keep a backup of the updater signing key. See
+[In-app updates](in-app-updates.md) for key setup and channels.
+
+### Automatic releases
+
+If `release` is disabled in GitHub Actions, enable it once in the Actions UI
+or with `gh workflow enable release.yml` before pushing release notes.
+
+Bump the version in `Cargo.toml`, the four workspace packages in `Cargo.lock`,
+`tauri/src-tauri/tauri.conf.json`, `ui/package.json`, and the download filename
+in `site/install.html`. Add `release-notes/<version>.md`: nonempty, at most
+600 characters, no headings and at most five `- ` bullets. Run `make full`
+and `make check-version`, then push the changes to `main`.
+
+The `release` workflow freezes the commit SHA, runs `make full`, and builds
+macOS arm64, native Windows x64 and the web archive. It verifies updater
+signatures and checksums before creating a draft with ten assets, then
+publishes it as latest and checks the live `latest.json`. The release body
+adds known contributor GitHub logins since the previous version tag,
+excluding the owner and bots. An existing tag or published release skips a
+push run; a leftover draft can be replaced on retry.
+
+Configure these three repository Actions secrets:
+
+- `APPLE_CERTIFICATE`: base64 of the lab's code-signing certificate and
+  private key exported as a p12, with identity `UPb Lab Code Signing`.
+- `APPLE_CERTIFICATE_PASSWORD`: password for that p12.
+- `TAURI_SIGNING_PRIVATE_KEY`: updater signing key matching the public key
+  in `tauri.conf.json`; its password must be empty.
+
+The macOS certificate must preserve the installed app's designated requirement
+with certificate root prefix `27c0e699` (case-insensitive). Publishing fails
+if the certificate secrets are missing. The runner imports them into a
+temporary keychain, trusts the self-signed certificate for code signing, and
+removes the temporary keychain and files even after failure.
+
+For a dry run, choose Actions → release → Run workflow, leave `dry_run`
+checked, or run `gh workflow run release.yml --ref main -f dry_run=true`.
+It builds even an existing version and uploads the full release artifact
+with signatures, `latest.json`, checksums and the release body, creating no
+GitHub tag or release. Without the certificate secrets it warns and signs
+macOS ad hoc; the updater key is still required. To publish manually, run
+from `main` with `dry_run=false`; publishing dispatches from other branches
+are rejected. Local release commands below remain a fallback.
 
 ### Windows installer from macOS
 
@@ -308,9 +346,9 @@ make release-web
 builds `ui/dist` and packs it as
 `target/release-web/grainatlas-web-<version>.tar.gz` (`index.html` at the top,
 `<version>` from `ui/package.json`), printing its SHA-256 and writing it to
-`grainatlas-web-<version>.tar.gz.sha256`. Pushing a tag `v<version>` runs
-`.github/workflows/release.yml`, which builds the same archive on
-`ubuntu-latest` and attaches it and the `.sha256` to a draft release. For
+`grainatlas-web-<version>.tar.gz.sha256`. The automatic release workflow
+builds the same archive on `ubuntu-latest` and publishes it with the desktop
+assets when versioned release notes are pushed to `main`. For
 `upbstudio/modules.lock.json`:
 
 - `url`: `https://github.com/duserzym/grainatlas/releases/download/v<version>/grainatlas-web-<version>.tar.gz`

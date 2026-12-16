@@ -1,0 +1,42 @@
+name: Release tools
+description: Build the public bridge and install native and wasm build tools.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - name: Enable pnpm
+      shell: bash
+      run: |
+        corepack enable
+        corepack prepare pnpm@10 --activate
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ~/.cargo/bin
+          grainatlas/target
+        key: release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('grainatlas/Cargo.lock') }}-${{ hashFiles('grainatlas/crates/**', 'grainatlas/tauri/**') }}
+        restore-keys: |
+          release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('grainatlas/Cargo.lock') }}-
+    - name: Install Rust tools and dependencies
+      shell: bash
+      working-directory: grainatlas
+      run: |
+        rustup update stable --no-self-update
+        rustup default stable
+        rustup target add wasm32-unknown-unknown
+        cargo tauri --version || cargo install tauri-cli --version '^2' --locked
+        if test "$RUNNER_OS" = Windows; then
+          # Git Bash has no guaranteed make. Use the same setup/bridge recipe directly.
+          version=$(grep -A1 'name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p' | head -1)
+          if ! wasm-bindgen --version 2>/dev/null | grep -q "$version"; then
+            cargo install --locked wasm-bindgen-cli --version "$version"
+          fi
+          (cd ../upblab && pnpm install --frozen-lockfile --filter @lab/bridge && pnpm --filter @lab/bridge build)
+          pnpm --dir ui install --frozen-lockfile
+        else
+          make setup
+        fi

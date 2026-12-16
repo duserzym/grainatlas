@@ -23,8 +23,9 @@ audits every diff, runs the browser and app checks and makes the commits.
    A source package may be copied only into an ignored `target/` folder to
    make screenshots (`scripts/neutralise_package.py`), never anywhere else in
    the repository, and is never committed.
-3. **CI stays quiet.** Workflows run only on `v*` tags and
-   `workflow_dispatch`. Never add push or pull-request triggers.
+3. **CI stays quiet.** Workflows run on `v*` tags, `workflow_dispatch`,
+   and a push to `main` that changes `release-notes/`. Never add
+   pull-request triggers. Ordinary pushes stay quiet.
 4. **Light theme by default; every screen fits 1440 x 900 and 1280 x 800**
    CSS px (`docs/ux-conventions.md`). Use the design tokens in
    `ui/src/app.css` and the existing classes (`glass`, `panel`, `field`,
