@@ -27,11 +27,11 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - id: plan
@@ -50,12 +50,12 @@ jobs:
         working-directory: grainatlas
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           path: grainatlas
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: duserzym/upblab
           ref: ${{ needs.plan.outputs.bridge_sha }}
@@ -74,7 +74,7 @@ jobs:
           make full
       - name: Web archive
         run: make release-web
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web
           if-no-files-found: error
@@ -93,7 +93,7 @@ jobs:
         working-directory: grainatlas
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           path: grainatlas
@@ -131,7 +131,7 @@ jobs:
           sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/grainatlas-signing.pem"
           security find-identity -v -p codesigning "$keychain" | grep -F '"UPb Lab Code Signing"'
           echo 'identity=UPb Lab Code Signing' >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: duserzym/upblab
           ref: ${{ needs.plan.outputs.bridge_sha }}
@@ -171,7 +171,7 @@ jobs:
           codesign --verify --deep --strict "$RUNNER_TEMP/grainatlas-unpacked/grainatlas.app"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$RUNNER_TEMP/grainatlas-unpacked/grainatlas.app/Contents/Info.plist")" = "$RELEASE_VERSION"
           cmp "$app/Contents/MacOS/grainatlas-desktop" "$RUNNER_TEMP/grainatlas-unpacked/grainatlas.app/Contents/MacOS/grainatlas-desktop"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           if-no-files-found: error
@@ -196,12 +196,12 @@ jobs:
         working-directory: grainatlas
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           path: grainatlas
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: duserzym/upblab
           ref: ${{ needs.plan.outputs.bridge_sha }}
@@ -232,7 +232,7 @@ jobs:
           cp "target/x86_64-pc-windows-msvc/release/bundle/nsis/grainatlas_${RELEASE_VERSION}_x64-setup.exe" dist/
           cp "target/x86_64-pc-windows-msvc/release/bundle/nsis/grainatlas_${RELEASE_VERSION}_x64-setup.exe.sig" dist/
           cp target/x86_64-pc-windows-msvc/release/grainatlas-desktop.exe "dist/grainatlas_${RELEASE_VERSION}_x64_portable.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           if-no-files-found: error
@@ -247,15 +247,15 @@ jobs:
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
       RELEASE_SHA: ${{ needs.plan.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: '{macos,windows,web}'
           merge-multiple: true
@@ -266,7 +266,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-body.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ needs.plan.outputs.version }}
           if-no-files-found: error
