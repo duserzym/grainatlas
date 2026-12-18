@@ -7,7 +7,7 @@
   // zooms about the cursor, two-finger scroll pans, pinch zooms (ctrl+wheel in
   // Chromium, gesture events in WebKit), drag pans, double-click fits, arrows
   // nudge; a click without movement goes to the active tool.
-  import { flushSync, onMount, untrack, type Snippet } from 'svelte';
+  import { flushSync, onMount, tick, untrack, type Snippet } from 'svelte';
   import { registerZoomView } from '../zoom';
   import type { Core, RawImage } from '../core/core';
   import { imageTransform, identity, applyAffine, pointBounds } from '../image-edits';
@@ -17,7 +17,7 @@
   import { TileCache, type Tile } from './tiles';
   import { type View, fit, matrix, rotateAt, toMosaic, zoomAt } from './view';
   import { attachGestures, type ViewPoint } from './gestures';
-  import { timed } from '../sync-perf';
+  import { perfEnabled, timed, timedAsync } from '../sync-perf';
   import { ringLuminance, RingPixels } from './contrast';
   import { tileBitmap } from './tile-pixels';
   import { selectToneRenderer, type ToneGL, type RawTile } from './tone-gl';
@@ -197,6 +197,11 @@
     readbackActivity.moved();
     setView(next);
     imageFrame.flush();
+    // Browser diagnostics only. Draw spans end before Svelte updates the DOM;
+    // retain that separate microtask wall time without forcing a synchronous
+    // flush or changing when the browser paints the camera.
+    if (perfEnabled() && (window as Window & { __GRAINATLAS_RENDER_DIAGNOSTICS__?: boolean }).__GRAINATLAS_RENDER_DIAGNOSTICS__)
+      void timedAsync('camera.reactive', tick);
   }, { onanimating: active => {
     zoomAnimating = active;
     camera.hold(active || gestureActive);
@@ -434,7 +439,7 @@
   // Public helpers for toolbars.
   /** Screen CSS pixels relative to the Viewer, sampling the displayed ring. */
   export function luminanceAt(sx: number, sy: number, r: number): number | null {
-    return canvas && !navigating && !cameraMoving ? ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1, ringPixels, gpu ? (x,y,w,h)=>gpu!.read(x,y,w,h) : undefined) : null;
+    return canvas && !navigating && !cameraMoving ? timed('contrast.readback', () => ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1, ringPixels, gpu ? (x,y,w,h)=>gpu!.read(x,y,w,h) : undefined)) : null;
   }
   export function settleOverlay() {
     navigation.cancelZoom();

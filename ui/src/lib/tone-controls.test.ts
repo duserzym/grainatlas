@@ -86,6 +86,7 @@ for(const adjusted of [false,true])test(`GPU paints bound ${adjusted?'adjusted':
   expect(renderer.pending).toBe(false);expect(methods.drawArrays).toHaveBeenCalledTimes(12);
   expect(methods.useProgram).toHaveBeenCalledOnce();
   expect(methods.uniform2f.mock.calls.filter(([name])=>name==='translation')).toHaveLength(1);
+  expect(methods.uniform1i.mock.calls.filter(([name])=>name==='clipping')).toHaveLength(0);
   for(const name of ['texImage2D','texParameteri','readPixels'])expect(methods[name]?.mock.calls.length??0,name).toBe(0);
   if(adjusted){
     lut[128]=200;renderer.setLut(lut);renderer.fillRect(0,0,1280,800);
@@ -160,7 +161,14 @@ for (const adjusted of [false,true]) test(`120 GPU camera frames reuse ${adjuste
     expect(methods[name]?.mock.calls.length??0,name).toBe(0);
   expect(methods.uniform2f).toHaveBeenCalledWith('translation',119,-119);
   expect(methods.texParameteri?.mock.calls.length??0).toBe(0);
+  expect(methods.uniform1i.mock.calls.filter(([name])=>name==='clipping')).toHaveLength(0);
   renderer.showClipping=true;renderer.drawImage(raw,128,256,512,384,10,20,256,192);
+  expect(methods.uniform1i).toHaveBeenCalledExactlyOnceWith('clipping',1);
+  renderer.fillRect(0,0,1280,800);renderer.drawImage(raw,0,0,1024,1024);
+  expect(methods.uniform1i).toHaveBeenCalledTimes(1);
+  renderer.showClipping=false;renderer.drawImage(raw,0,0,1024,1024);
+  expect(methods.uniform1i).toHaveBeenLastCalledWith('clipping',0);
+  expect(methods.uniform1i).toHaveBeenCalledTimes(2);
   expect(methods.uniform4f).toHaveBeenCalledWith('source',.125,.25,.5,.375);
   expect(methods.uniform4f).toHaveBeenCalledWith('destination',10,20,256,192);
   expect(renderer.toneDraws).toBe(toneDraws);

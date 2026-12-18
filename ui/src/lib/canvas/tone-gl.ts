@@ -24,6 +24,7 @@ export class ToneGL {
   private identity = true;
   private preparations = 0;
   private cameraDirty = true;
+  private clippingValue: boolean | null = null;
   pending = false;
   uploads = 0;
   lutBytes = 0;
@@ -239,7 +240,12 @@ export class ToneGL {
       g.uniform4f(this.locations.destination, dx, dy!, dw!, dh!);
       g.uniform4f(this.locations.source, x / raw.w, y / raw.h, w / raw.w, h / raw.h);
     }
-    g.uniform1i(this.locations.clipping, this.showClipping ? 1 : 0);
+    // The clipping flag belongs to the image program, not to each tile. Keep
+    // it across camera paints and tone passes; only a toggle needs a command.
+    if (this.clippingValue !== this.showClipping) {
+      g.uniform1i(this.locations.clipping, this.showClipping ? 1 : 0);
+      this.clippingValue = this.showClipping;
+    }
     g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
   }
 

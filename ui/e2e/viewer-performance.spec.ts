@@ -1,15 +1,25 @@
-// Default-suite smoke coverage. PERF=1 uses longer traces and the owner's
-// 4 ms handler / 20 ms frame targets. All timing APIs work in WebKit, without CDP.
+// Default-suite smoke coverage. PERF=1 uses longer traces and a 4 ms handler target.
+// Frame budgets stay engine-specific; WebKit timings do not depend on CDP.
 import { test, expect } from './mock-session';
 import { mockImageServer, projectURL, saveImageProject } from './support/image-edit';
 import { generateViewerTiles, viewerFixture } from './support/viewer-perf';
 import { distribution, report } from './support/perf';
+import { viewerRenderDiagnostics } from './support/viewer-render-diagnostics';
+import { viewerLaunchOptions, viewerRenderer, requireHardwareRenderer } from './support/viewer-renderer';
 import type { Page } from '@playwright/test';
 import type { Grain } from '../src/lib/core/types';
 
 test.beforeAll(generateViewerTiles);
 // Correctness suites use reduced motion; this trace must exercise real animation.
-test.use({ reducedMotion: 'no-preference' });
+test.use({
+  reducedMotion: 'no-preference',
+  // Playwright 1.64 defaults to chromium-headless-shell. The chromium channel
+  // selects full Chromium's new headless mode, which can use the macOS GPU.
+  // Scope this to this file; WebKit and all other specs retain their options.
+  launchOptions: async ({ browserName, launchOptions }, use) => {
+    await use(viewerLaunchOptions(launchOptions, browserName, process.platform));
+  },
+});
 const overlayMode = process.env.PERF_OVERLAY ?? 'composited';
 if (!['composited', 'live'].includes(overlayMode)) throw new Error('PERF_OVERLAY must be composited or live');
 test.beforeEach(async ({ page }) => {
@@ -24,6 +34,12 @@ function frameBudget(engine: string) {
 }
 const warmup = 8;
 type Gesture = 'drag' | 'trackpad' | 'wheel' | 'pinch' | 'webkit-pinch' | 'keyboard' | 'hover';
+const renderDiagnostics = new WeakMap<Page, NonNullable<Awaited<ReturnType<typeof viewerRenderDiagnostics>>>>();
+test.afterEach(async ({ page }) => {
+  const diagnostics = renderDiagnostics.get(page);
+  renderDiagnostics.delete(page);
+  await diagnostics?.finish();
+});
 
 async function openViewer(page: Page) {
   const fixture = await viewerFixture();
@@ -151,6 +167,7 @@ async function trace(page: Page, gesture: Gesture) {
         if (previous !== null) frameMs.push(time-previous);
         previous=time; frame=requestAnimationFrame(sample);
       };
+      performance.mark(`viewer:${gesture}:start`);
       frame=requestAnimationFrame(sample);
       try {
         for (let i=0; i<samples; i++) {
@@ -166,9 +183,14 @@ async function trace(page: Page, gesture: Gesture) {
         if (gesture === 'webkit-pinch') webkitGesture('gestureend', 1);
         await nextFrame(); await nextFrame();
         if (observer) longTasks.push(...observer.takeRecords().map(e => e.duration));
+        performance.mark(`viewer:${gesture}:end`);
         const spans = (name: string) => performance.getEntriesByName(`grainatlas:${name}`, 'measure').map(e => e.duration);
         const inputDispatchMs = inputDispatchAt.slice(1).map((t,i) => t-inputDispatchAt[i]);
         return { gesture, samples, handlerMs, frameMs, inputDispatchAt, inputDispatchMs, rafAt, rafObservedAt, longTasks, longTaskSupported,
+          rafDelayMs: rafObservedAt.map((time, i) => time - rafAt[i]),
+          renderStages: { reactiveWallMs: spans('camera.reactive'), contrastMs: spans('pointer-contrast'), readbackMs: spans('contrast.readback') },
+          phaseSpans: (window as any).__GRAINATLAS_RENDER_DIAGNOSTICS__ ? performance.getEntriesByType('measure')
+            .filter(e => e.name.startsWith('grainatlas:')).map(e => ({ name: e.name, startTime: e.startTime, duration: e.duration })) : undefined,
           keyboardStages: gesture === 'keyboard' ? { cameraFrameMs: spans('camera.frame'), overlayStartMs: spans('camera.overlay-start'), settleMs: spans('camera.settle') } : undefined,
           hoverMs: spans('pointer-hover'), drawMs: spans('drag.image-draw'), tileCoreWallMs: spans('tile-core'), bitmapWallMs: spans('tile-bitmap'),
           geometryBuilds: spans('drag.outline-points').length, screenTransformReads: spans('tool.screen-transform').length,
@@ -180,6 +202,7 @@ async function trace(page: Page, gesture: Gesture) {
       } finally {
         observer?.disconnect(); mutations.disconnect(); decorations.disconnect(); cancelAnimationFrame(frame);
         (window as any).__GRAINATLAS_PERF__ = false;
+        performance.clearMarks(`viewer:${gesture}:start`); performance.clearMarks(`viewer:${gesture}:end`);
       }
     }, { gesture, samples: traceSamples, warmup });
   } finally {
@@ -188,14 +211,18 @@ async function trace(page: Page, gesture: Gesture) {
 }
 
 test('large mosaic: drag, trackpad, wheel, both pinch paths, keyboard, Fit and 1:1', async ({ page, browserName }, info) => {
+  const diagnostics = await viewerRenderDiagnostics(page, browserName, info, process.env.PERF_RENDER_DIAGNOSTICS === '1');
+  if (diagnostics) renderDiagnostics.set(page, diagnostics);
   const fixture = await openViewer(page);
+  const bitmap = await viewerRenderer(page, browserName);
+  await info.attach('viewer-renderer', { body: JSON.stringify(bitmap, null, 2), contentType: 'application/json' });
   await page.getByTestId('tool-select').click();
   const before = JSON.parse(await saveImageProject(page)).grainatlas_ui;
   const host = page.getByRole('application', { name: 'Mosaic canvas' });
   await host.focus();
   const traces = [];
   for (const gesture of ['drag','trackpad','wheel','pinch','webkit-pinch','keyboard','hover'] as const) {
-    traces.push(await trace(page, gesture));
+    traces.push(await (diagnostics ? diagnostics.gesture(gesture, () => trace(page, gesture)) : trace(page, gesture)));
   }
   const commands: { command: string; elapsedMs: number }[] = [];
   // Measure the real command handlers through the next two frames, excluding
@@ -217,13 +244,14 @@ test('large mosaic: drag, trackpad, wheel, both pinch paths, keyboard, Fit and 1
     return Math.max(Math.abs(m.a-1), Math.abs(m.d-1), Math.abs(m.b), Math.abs(m.c));
   })));
   const after = JSON.parse(await saveImageProject(page)).grainatlas_ui;
-  const result = { overlayMode, engine: browserName, browserVersion: page.context().browser()?.version(), viewport: page.viewportSize(),
+  const result = { overlayMode, engine: browserName, browserVersion: page.context().browser()?.version(), bitmap, viewport: page.viewportSize(),
     mosaic: [fixture.width,fixture.height], pyramidLevels: fixture.bundle.atlas.areas[0].levels.length,
     grains: 1050, spots: 350, samples, warmup, frameBudget: frameBudget(browserName), mode: manual ? 'benchmark' : 'smoke', commands, labelError, tileRequests: fixture.tileRequests,
     traces: traces.map(t => ({ ...t, handler: distribution(t.handlerMs), frames: distribution(t.frameMs), inputDispatch: distribution(t.inputDispatchMs), draw: distribution(t.drawMs) })),
     method: 'Browser DOM dispatch and continuous rAF intervals, portable to WebKit. Middle-drag starts with a real captured pointer. Optional longtask observer; frame gaps also cover WebKit stalls. Worker spans are wall time. Repeated synthetic texture excludes image entropy/network throughput. No OS-input latency measurement.' };
   await report(`viewer-gestures-${browserName}`, result);
   await info.attach('viewer-performance', { body: JSON.stringify(result,null,2), contentType: 'application/json' });
+  requireHardwareRenderer(browserName, bitmap);
   expect(after.grains).toEqual(before.grains); expect(after.spots).toEqual(before.spots); expect(fixture.unexpected).toEqual([]);
   expect(labelError).toBeLessThan(1e-5);
   for (const t of result.traces) {
@@ -250,6 +278,8 @@ test('large mosaic: drag, trackpad, wheel, both pinch paths, keyboard, Fit and 1
 
 test('large mosaic: Spot hover and placement retain geometry and registered records', async ({ page, browserName }, info) => {
   const fixture = await openViewer(page);
+  const bitmap = await viewerRenderer(page, browserName);
+  await info.attach('viewer-renderer', { body: JSON.stringify(bitmap, null, 2), contentType: 'application/json' });
   const before = JSON.parse(await saveImageProject(page)).grainatlas_ui;
   await page.getByTestId('tool-spot').click();
   const hover = await trace(page, 'hover');
@@ -308,13 +338,14 @@ test('large mosaic: Spot hover and placement retain geometry and registered reco
     if (await close.count()) await close.click();
   }
   const after = JSON.parse(await saveImageProject(page)).grainatlas_ui;
-  const result = { overlayMode, engine:browserName, browserVersion:page.context().browser()?.version(), mosaic:[fixture.width,fixture.height], grains:1050, spots:350,
+  const result = { overlayMode, engine:browserName, browserVersion:page.context().browser()?.version(), bitmap, mosaic:[fixture.width,fixture.height], grains:1050, spots:350,
     hover:{ ...hover, handler:distribution(hover.handlerMs), cpu:distribution(hover.hoverMs), frames:distribution(hover.frameMs) }, placements,
     placementHandler:distribution(placements.map(p => p.handlerMs)), placementCpu:distribution(placements.flatMap(p => p.placeMs)),
     tileRequests:fixture.tileRequests,
     note:'12 smoke or 60 benchmark placements through genuine captured presses and in-page releases. DOM visible at next rAF is not a physical display latency measurement.' };
   await report(`viewer-placement-${browserName}`, result);
   await info.attach('viewer-placement', { body:JSON.stringify(result,null,2), contentType:'application/json' });
+  requireHardwareRenderer(browserName, bitmap);
   expect(result.placementHandler.p95!).toBeLessThan(manual ? 4 : 8);
   expect(result.placementCpu.p95!).toBeLessThan(manual ? 4 : 8);
   expect(after.grains).toEqual(before.grains); expect(after.spots.slice(0,350)).toEqual(before.spots);
