@@ -29,14 +29,19 @@ if curl --fail --location --retry 2 --connect-timeout 20 --speed-limit 1024 --sp
    curl --fail --location --retry 2 --connect-timeout 20 --speed-limit 1024 --speed-time 60 "$url.sha256sum" -o "$scratch/$archive.sha256sum"; then
   # Fail closed on a bad checksum or malformed archive, rather than hiding it
   # with a source build. Git Bash has sha256sum; macOS has shasum.
-  (
-    cd "$scratch"
-    if command -v sha256sum >/dev/null 2>&1; then
-      sha256sum --check "$archive.sha256sum"
-    else
-      shasum -a 256 --check "$archive.sha256sum"
-    fi
-  )
+  # The published .sha256sum names the file under a build folder, so compare
+  # the hash value itself.
+  expected=$(awk 'NR==1 {print tolower($1)}' "$scratch/$archive.sha256sum")
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$scratch/$archive" | awk '{print tolower($1)}')
+  else
+    actual=$(shasum -a 256 "$scratch/$archive" | awk '{print tolower($1)}')
+  fi
+  if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || test "$expected" != "$actual"; then
+    echo "::error::wasm-bindgen $version checksum mismatch (expected $expected, got $actual)." >&2
+    exit 1
+  fi
+  echo "wasm-bindgen $version checksum OK"
   tar -xzf "$scratch/$archive" -C "$scratch"
   suffix=''
   if test "$RUNNER_OS" = Windows; then suffix=.exe; fi
