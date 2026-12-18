@@ -10,16 +10,24 @@ runs:
       shell: bash
       run: |
         npm install --global pnpm@10
-    - uses: actions/cache@v6
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          ~/.cargo/bin
-          grainatlas/target
-        key: release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('grainatlas/Cargo.lock') }}-${{ hashFiles('grainatlas/crates/**', 'grainatlas/tauri/**') }}
-        restore-keys: |
-          release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('grainatlas/Cargo.lock') }}-
+    - name: Install prebuilt Tauri CLI
+      shell: bash
+      working-directory: grainatlas
+      run: |
+        set -euo pipefail
+        # Keep the exact npm pin in the same major.minor as the Rust crate.
+        crate_version=$(grep -A1 'name = "tauri"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
+        test "${crate_version%.*}" = "2.12" || { echo '::error::Update the pinned Tauri CLI to match Cargo.lock.'; exit 1; }
+        npm install --global @tauri-apps/cli@2.12.5
+        tauri --version
+        if test "$RUNNER_OS" != Windows; then
+          # Cargo searches CARGO_HOME/bin before PATH for subcommands.
+          shim_dir="${CARGO_HOME:-$HOME/.cargo}/bin"
+          mkdir -p "$shim_dir"
+          printf '%s\n' '#!/usr/bin/env bash' 'if test "${1:-}" = tauri; then shift; fi' 'exec tauri "$@"' > "$shim_dir/cargo-tauri"
+          chmod +x "$shim_dir/cargo-tauri"
+          echo "$shim_dir" >> "$GITHUB_PATH"
+        fi
     - name: Install Rust tools and dependencies
       shell: bash
       working-directory: grainatlas
@@ -27,13 +35,33 @@ runs:
         rustup update stable --no-self-update
         rustup default stable
         rustup target add wasm32-unknown-unknown
-        cargo tauri --version || cargo install tauri-cli --version '^2' --locked
+    - name: Cache compiled Rust dependencies
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: grainatlas -> target
+        key: release-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-native-wasm
+        cache-on-failure: false
+        cache-bin: false
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Clear restored release outputs
+      shell: bash
+      working-directory: grainatlas
+      run: |
+        # Never consume bundles or web archives restored with target artifacts.
+        if test -d target; then find target -type d -name bundle -prune -exec rm -rf {} +; fi
+        rm -rf dist target/release-web
+    - name: Install matching prebuilt wasm-bindgen
+      shell: bash
+      working-directory: grainatlas
+      env:
+        RELEASE_SETUP_PATH: ${{ github.action_path }}
+      run: bash "$RELEASE_SETUP_PATH/install-wasm-bindgen.sh"
+    - name: Install UI dependencies and build the bridge
+      shell: bash
+      working-directory: grainatlas
+      run: |
         if test "$RUNNER_OS" = Windows; then
           # Git Bash has no guaranteed make. Use the same setup/bridge recipe directly.
-          version=$(grep -A1 'name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p' | head -1)
-          if ! wasm-bindgen --version 2>/dev/null | grep -q "$version"; then
-            cargo install --locked wasm-bindgen-cli --version "$version"
-          fi
           (cd ../upblab && pnpm install --frozen-lockfile --filter @lab/bridge && pnpm --filter @lab/bridge build)
           pnpm --dir ui install --frozen-lockfile
         else

@@ -25,21 +25,20 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/bin
-            grainatlas/target
-          key: ci-${{ runner.os }}-${{ hashFiles('grainatlas/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            ci-${{ runner.os }}-${{ hashFiles('grainatlas/Cargo.lock') }}-
       - name: Tools
         run: |
           npm install --global pnpm@10
           rustup default stable
           rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: grainatlas -> target
+          key: ci-test-${{ runner.os }}-${{ runner.arch }}-native-wasm
+          cache-on-failure: false
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install matching prebuilt wasm-bindgen
+        run: bash .github/actions/release-setup/install-wasm-bindgen.sh
       # The same entry point as on a laptop: Rust unit tests and the web build.
       - run: make setup
       - run: make test

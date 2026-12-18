@@ -150,7 +150,7 @@ jobs:
           test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo '::error::TAURI_SIGNING_PRIVATE_KEY is required for updater signatures, including dry runs.'; exit 1; }
           node -e 'require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/grainatlas-signing.json", JSON.stringify({bundle:{macOS:{signingIdentity:process.env.SIGNING_IDENTITY}}}))'
           cd tauri
-          cargo tauri build --bundles dmg,app --config src-tauri/tauri.release.conf.json --config "$RUNNER_TEMP/grainatlas-signing.json"
+          tauri build --bundles dmg,app --config src-tauri/tauri.release.conf.json --config "$RUNNER_TEMP/grainatlas-signing.json"
       - name: Verify app identity, version and updater archive
         env:
           SIGNING_IDENTITY: ${{ steps.signing.outputs.identity }}
@@ -214,7 +214,7 @@ jobs:
           wasm-bindgen --target web --out-dir ui/src/lib/core/pkg --out-name grainatlas target/wasm32-unknown-unknown/release/grainatlas_wasm.wasm
           pnpm --dir ui build
           cd tauri
-          cargo tauri icon assets-icon.svg -o src-tauri/icons
+          tauri icon assets-icon.svg -o src-tauri/icons
           rm -rf src-tauri/icons/android src-tauri/icons/ios
           touch src-tauri/build.rs
       - name: Native MSVC installer and portable executable
@@ -226,7 +226,7 @@ jobs:
           test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo '::error::TAURI_SIGNING_PRIVATE_KEY is required for updater signatures, including dry runs.'; exit 1; }
           rustup target add x86_64-pc-windows-msvc
           cd tauri
-          cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release.conf.json
+          tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release.conf.json
           cd ..
           mkdir -p dist
           cp "target/x86_64-pc-windows-msvc/release/bundle/nsis/grainatlas_${RELEASE_VERSION}_x64-setup.exe" dist/
