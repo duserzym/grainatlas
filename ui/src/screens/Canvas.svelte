@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { identityLut } from '../lib/tone-controls';
+  import { autoTone } from '../lib/actions';
   import SegmentedControl from '../lib/ui/SegmentedControl.svelte';
   import IconButton from '../lib/ui/IconButton.svelte';
   import MoreMenu from '../lib/ui/MoreMenu.svelte';
@@ -7,6 +9,8 @@
   import ProgressBar from '../lib/ui/ProgressBar.svelte';
   import StatusChip from '../lib/ui/StatusChip.svelte';
   import ImageEditPanel, { type ImageTool } from '../components/ImageEditPanel.svelte';
+  import PixelsLoading from '../components/PixelsLoading.svelte';
+  import { loadPublishedPixels } from '../lib/published-pixels';
   import ImageEditOverlay from '../components/ImageEditOverlay.svelte';
   import { areaImageEdits, imagePointVisible, levelsLut, overviewHistogram, pointBounds, inverseAffine, storeImageEdits, type Point } from '../lib/image-edits';
   import type { AreaImageEdits } from '../lib/core/types';
@@ -161,6 +165,7 @@
   let viewer = $state<ReturnType<typeof Viewer>>();
   let overlayView = $state<View>();
   let cameraMoving = $state(false);
+  let navigating = $state(false);
   $effect(() => { app.tool; untrack(() => viewer?.settleOverlay()); });
   // The screen is made again on a tab switch: the tab keeps its view and gets it back.
   let viewport = $state<{ area: string; view: View } | null>(
@@ -176,6 +181,14 @@
     if (id !== app.areaId) app.areaId = id;
   }
   let editImage = $state(false);
+  // Server tiles already contain the raw display tone. Load their source and
+  // adopt its hash-bound overlay before exposing editable tone controls.
+  $effect(() => {
+    if (editImage && app.remote && !ro && !bundlePixels(app)) {
+      const state = current();
+      untrack(() => { if (!state.pixelsLoad) void loadPublishedPixels(state); });
+    }
+  });
   let publicationOpen = $state(false);
   const namedSpotCount = $derived(app.spots.filter(s => s.name.trim()).length);
   const publishStage = $derived(publicationOpen || app.sync.imageBusy ? 2 : !app.checksRan ? 0 : namedSpotCount !== app.spots.length ? 1 : 2);
@@ -567,11 +580,8 @@
     spotIndex; grainIndex; snapIndex; previousSpot; k; app.settings.snap;
     if (!cameraMoving && lastHover) hoverFrame.push(lastHover);
   });
-  const imageHist=$derived.by(()=>{
-    if(!rawImageHist)return null;
-    const h=new Uint32Array(256);for(let i=0;i<256;i++)h[lut[i]]+=rawImageHist[i];return h;
-  });
-  const imageLut = $derived(levelsLut(lut, imageEdits));
+  let before=$state(false), showClipping=$state(false), gpu=$state(false);
+  const imageLut = $derived(before?identityLut():levelsLut(lut, imageEdits));
   const cropExcluded = $derived(new Set(grains.filter(g => !imagePointVisible(g.centroid_um, imageEdits)).map(g=>g.id)));
   const cropRegistered = $derived(new Set(areaSpots.filter(s=>s.grain_id && cropExcluded.has(s.grain_id)).map(s=>s.grain_id)).size);
   const spotNameOrder = new Intl.Collator(undefined, { numeric: true });
@@ -955,6 +965,8 @@
   const ringContrasts = new RingContrasts();
   let contrastScene = 0;
   let contrastFrame = 0;
+  let contrastTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastContrast = -Infinity;
   // Store the latest geometry; rapid pointer events collapse into one frame.
   const movingContrastRings = $derived((gesture?.spots ?? []).map((s) => ({ id: s.id, x: s.x_um + moveOffset[0], y: s.y_um + moveOffset[1], r: spotRadius(s) })));
   const contrastRings = $derived([
@@ -963,9 +975,19 @@
   ]);
   function scheduleContrast(newPixels = false) {
     if (newPixels) contrastScene++;
-    if (!contrastFrame) contrastFrame = requestAnimationFrame(() => {
+    if (navigating || cameraMoving || !autoColour || !view || !viewer) return;
+    if (contrastFrame || contrastTimer !== null) return;
+    // Readbacks can synchronise the GPU. Only sample active pointer/move rings,
+    // at most 20 times/s, and never while the camera is moving.
+    const wait = 50 - (performance.now() - lastContrast);
+    if (wait > 0) {
+      contrastTimer = setTimeout(() => { contrastTimer = null; scheduleContrast(); }, wait);
+      return;
+    }
+    contrastFrame = requestAnimationFrame(() => {
       contrastFrame = 0;
-      if (cameraMoving || !autoColour || !view || !viewer) return;
+      if (navigating || cameraMoving || !autoColour || !view || !viewer) return;
+      lastContrast = performance.now();
       const rings = contrastRings.map(ring => {
         const [x, y] = toScreen(view!, ring.x / umPerPx, ring.y / umPerPx);
         return { id: ring.id, x, y, r: ring.r / k };
@@ -975,10 +997,10 @@
     });
   }
   $effect(() => {
-    contrastRings; view; viewer; autoColour; cameraMoving;
+    contrastRings; view; viewer; autoColour; cameraMoving; navigating;
     scheduleContrast();
   });
-  onDestroy(() => cancelAnimationFrame(contrastFrame));
+  onDestroy(() => { cancelAnimationFrame(contrastFrame); if (contrastTimer !== null) clearTimeout(contrastTimer); });
   function activeColour(id: string) {
     return autoColour ? (contrasts[id] === 'dark' ? '#111' : '#fff') : app.settings.spot_cursor_colour;
   }
@@ -1023,7 +1045,9 @@
     if (!core) return;
     if (!t) { lut=Uint8Array.from({length:256},(_,i)=>i); return; }
     const snap = $state.snapshot(t);
-    core.toneLut(snap).then((l) => (lut = l));
+    let cancelled=false;
+    core.toneLut(snap).then(l=>{if(!cancelled)lut=l;});
+    return()=>{cancelled=true;};
   });
   $effect(() => {
     if (app.diameter <= 0) app.diameter = app.settings.default_diameter_um;
@@ -2211,7 +2235,7 @@
     {/if}
     {#key areaId}
       {@const viewerArea = areaId}
-      <Viewer bind:this={viewer} bind:overlayView bind:cameraMoving bind:view={() => view, (next) => setAreaView(viewerArea, next)} core={tiles!} {areaId} {mosaic} lut={imageLut} {imageEdits} {umPerPx} version={app.pixelsVersion} cursor={editImage && imageTool ? 'crosshair' : cursor}
+      <Viewer bind:this={viewer} bind:overlayView bind:cameraMoving bind:navigating bind:view={() => view, (next) => setAreaView(viewerArea, next)} core={tiles!} {areaId} {mosaic} lut={imageLut} {showClipping} onrenderer={v=>gpu=v} {imageEdits} {umPerPx} version={app.pixelsVersion} cursor={editImage && imageTool ? 'crosshair' : cursor}
         preview={app.preview[areaId] ?? null} onlevel={(l) => (app.drawLevel = l)} ondraw={() => scheduleContrast(true)} canNudge={() => isViewer || !selSpots.length}
         onpress={press} ondrag={drag} onrelease={release} oncancel={cancelGesture} onclick={click} ondblclick={dblclick} onhover={hover}>
         {#snippet pointerOverlay(pointerView)}
@@ -2432,7 +2456,7 @@
       </div>
       <ViewerMountInset areas={app.project?.areas ?? []} current={areaId} mosaics={insetMosaics} tiles={tiles!} {lut} {view} {viewer} selected={insetSpots} groups={insetGroups} onarea={changeArea} />
     {:else}
-    <EditorMountInset current={areaId} tiles={tiles!} {lut} {view} currentPictureOnly={!!(app.remote && app.remoteTiles)} onarea={changeArea} />
+    <EditorMountInset current={areaId} tiles={tiles!} lut={imageLut} {view} currentPictureOnly={!!(app.remote && app.remoteTiles)} onarea={changeArea} />
     <div class="glass toolbar" data-ui data-mount-inset-top role="toolbar" aria-label="Canvas tools" data-testid="canvas-toolbar" title={!app.project?.upbdb.mount_id ? 'Link the mount to the database first to pluck grains for TIMS' : undefined}>
       <SegmentedControl label="Canvas mode" size="small" value={editImage ? 'image' : 'view'} onchange={imageMode} disabled={ro}
         options={[{ value: 'image', label: 'Edit image', testid: 'edit-image' }, { value: 'view', label: 'View', testid: 'canvas-view' }]} />
@@ -2656,7 +2680,11 @@
     {#if !isViewer}
     {#if editImage}
       <aside class="glass side image-editor" data-ui data-mount-inset-right aria-label="Edit image controls">
-        <ImageEditPanel edits={imageEdits} bind:tool={imageTool} bind:radius={brushRadius} hist={imageHist} leftOff={cropExcluded.size} registered={cropRegistered} canUndo={app.canUndo} canRedo={app.canRedo} change={changeImage} undo={()=>app.undo()} redo={()=>app.redo()} close={()=>{editImage=false;imageTool=null;polygonPoints=[];}} finishPolygon={finishImagePolygon} polygonCount={polygonPoints.length} readOnly={ro} />
+        {#if app.remote && !bundlePixels(app)}
+          <PixelsLoading />
+        {:else}
+        <ImageEditPanel edits={imageEdits} bind:tool={imageTool} bind:radius={brushRadius} hist={rawImageHist} tone={app.tone[areaId]??app.params[areaId].tone} lut={imageLut} bind:more={app.layout.toneMore} bind:before bind:showClipping {gpu} autoDisabled={!!app.busy||!mosaic} autoTone={()=>{app.checkpoint();void autoTone(areaId);}} toneStart={()=>app.checkpoint()} toneEnd={()=>app.persist()} leftOff={cropExcluded.size} registered={cropRegistered} canUndo={app.canUndo} canRedo={app.canRedo} change={changeImage} undo={()=>app.undo()} redo={()=>app.redo()} close={()=>{editImage=false;imageTool=null;polygonPoints=[];}} finishPolygon={finishImagePolygon} polygonCount={polygonPoints.length} readOnly={ro} />
+        {/if}
       </aside>
     {:else if app.layout.sideCollapsed}
       <aside class="glass side-mini" data-ui data-mount-inset-top>

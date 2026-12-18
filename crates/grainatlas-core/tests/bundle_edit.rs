@@ -35,11 +35,16 @@ fn published_source_retone_eviction_preview_and_bake() {
     session.retone("a", &json(&tone)).unwrap();
     assert_eq!(session.rebuild_heavy_calls, calls+1);
     assert_eq!(&*session.outputs["a"].base, &*base);
-    let auto: grainatlas_core::project::AreaParams = serde_json::from_str(&session.auto_params("a", &params).unwrap()).unwrap();
+    let mut auto_current=record.params.clone();
+    auto_current.tone.exposure=1.0;auto_current.tone.contrast=80.0;auto_current.tone.invert=true;
+    let auto: grainatlas_core::project::AreaParams = serde_json::from_str(&session.auto_params("a", &json(&auto_current)).unwrap()).unwrap();
+    assert_eq!(auto.tone.exposure,0.0);assert_eq!(auto.tone.contrast,0.0);
+    assert_eq!((auto.tone.highlights,auto.tone.shadows,auto.tone.whites,auto.tone.blacks),(0.0,0.0,0.0,0.0));
+    assert!(!auto.tone.invert);
     assert_eq!(auto.stitch, record.params.stitch);
     assert_eq!(auto.photometric, record.params.photometric);
     assert_eq!(auto.blend, record.params.blend);
-    let mut display = neutral.clone(); display.gamma = 1.6;
+    let mut display = neutral.clone(); display.gamma = 1.6; display.exposure = 0.6; display.contrast = 35.0;
     let lut = grainatlas_core::photometric::tone::lut(&display);
     let expected: Vec<_> = base.iter().map(|&v| lut[v as usize]).collect();
     let mosaic: Value = serde_json::from_str(&session.bake_bundle_area("a", &json(&display)).unwrap()).unwrap();
@@ -55,7 +60,7 @@ fn bundle_export_uses_only_overlay_and_strips_it_without_mutating_project() {
     let (session, mut project, pixels) = synthetic();
     let digest = session.package_digest().unwrap();
     assert_eq!(digest.sha256, "d".repeat(64)); assert_eq!(digest.files, 1);
-    let mut display = ToneParams::neutral(); display.gamma = 2.0;
+    let mut display = ToneParams::neutral(); display.gamma = 2.0; display.shadows = 45.0; display.invert = true;
     project.extra.get_mut("grainatlas_ui").unwrap()["bundle_tone"] = json!({"a":{"curve":ToneParams::neutral(),"display":display,"on_sha256":"source"}});
     let files = session.atlas_files(&project.to_json(), "").unwrap();
     let saved: Value = serde_json::from_slice(&files.iter().find(|(p,_)| p=="project.json").unwrap().1).unwrap();

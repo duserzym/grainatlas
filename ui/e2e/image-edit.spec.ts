@@ -99,16 +99,18 @@ test('crop changes print selection; reset restores grains and registered spots s
   await expect(page.getByRole('status').filter({hasText:'stays registered'})).toHaveText('1 of these grains has a registered spot, which stays registered.');
   await screenshots(page,'crop');
   await print(page);await expect(page.getByTestId('sheet-stats')).toContainText('20 grains');await expect(page.getByTestId('sheet-stats')).toContainText('10 grains left off by crop');
-  await canvas(page);await page.getByRole('button',{name:'Reset',exact:true}).click();await expect(page.getByTestId('image-crop-count')).toHaveText('0 grains left off by the crop');
+  await canvas(page);await page.getByTestId('image-edit-footer').getByRole('button',{name:'Reset',exact:true}).click();await expect(page.getByTestId('image-crop-count')).toHaveText('0 grains left off by the crop');
   await print(page);await expect(page.getByTestId('sheet-stats')).toContainText('30 grains');
   const saved=JSON.parse(await saveImageProject(page));expect(saved.grainatlas_ui.grains).toEqual(before.grainatlas_ui.grains);expect(saved.grainatlas_ui.spots).toEqual(before.grainatlas_ui.spots);expect(unexpected).toEqual([]);
 });
 
 test('rotation and flip inverse place a spot in mount µm, save and reopen retain the recipe',async({page})=>{
-  const fixture:SavedFixture={syncOnSave:false};const unexpected=await open(page,fixture);
+  const legacy=JSON.parse(await readFile(path.join(generated,'project.json'),'utf8'));
+  legacy.image_edits={version:1,areas:{a:{rotate_deg:0,flip_h:false,flip_v:false,masks:[],levels:{black:18,white:236}}}};
+  const fixture:SavedFixture={saved:JSON.stringify(legacy),syncOnSave:false};const unexpected=await open(page,fixture);
   const before=JSON.parse(await saveImageProject(page));
   await page.getByRole('button',{name:'90° right',exact:true}).click();await page.getByRole('button',{name:'Flip horizontal',exact:true}).click();
-  await page.getByLabel('Black point',{exact:true}).fill('18');await page.getByLabel('White point',{exact:true}).fill('236');await page.getByLabel('White point',{exact:true}).press('Tab');
+  await expect(page.getByTestId('legacy-image-levels')).toContainText('Image levels 18-236');
   const source=JSON.parse(await readFile(path.join(generated,'project.json'),'utf8'));
   // A central grain remains clear of the toolbar and side panel after fitting the orientation.
   const p=source.grainatlas_ui.grains.a[12].centroid_um;
@@ -129,7 +131,7 @@ test('rotation and flip inverse place a spot in mount µm, save and reopen retai
   await expect(page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Open',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(page.getByTestId('mount-tile').locator('button.row-open')).toBeVisible();
   await page.goto(projectURL);await expect(page.getByTestId('edit-copy')).toHaveText('Edit');await page.getByTestId('edit-copy').click();await page.getByTestId('edit-image').click();
-  await expect(page.getByRole('button',{name:'Flip horizontal',exact:true})).toHaveAttribute('aria-pressed','true');await expect(page.getByLabel('Black point',{exact:true})).toHaveValue('18');await expect(page.getByLabel('White point',{exact:true})).toHaveValue('236');
+  await expect(page.getByRole('button',{name:'Flip horizontal',exact:true})).toHaveAttribute('aria-pressed','true');await expect(page.getByTestId('legacy-image-levels')).toContainText('Image levels 18-236');
   const reopened=JSON.parse(await saveImageProject(page));
   expect(reopened.image_edits).toEqual(saved.image_edits);
   expect(registeredSpots(reopened.grainatlas_ui.spots)).toEqual(registeredSpots(saved.grainatlas_ui.spots));

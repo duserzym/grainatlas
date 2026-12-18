@@ -66,6 +66,8 @@ export interface GestureOptions {
   canNudge?(): boolean;
   /** A held pan/pinch cannot refresh its cached overlay during an input pause. */
   oncameraactive?(active: boolean): void;
+  /** Navigation input has arrived, before its coalesced camera frame. */
+  onnavigation?(): void;
   /** Shared by plain keys, exported commands and native input. */
   navigation?: ReturnType<typeof animatedView>;
 }
@@ -145,7 +147,7 @@ export function attachGestures(o: GestureOptions): () => void {
     return { x, y, sx, sy, ev: e };
   };
   const onUi = (e: Event) => !!(e.target as Element | null)?.closest?.('[data-ui]');
-  const set = (v: View) => view.set(v);
+  const set = (v: View) => { o.onnavigation?.(); view.set(v); };
 
   function down(e: PointerEvent) {
     if (onUi(e)) return;

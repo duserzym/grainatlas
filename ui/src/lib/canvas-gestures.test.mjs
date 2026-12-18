@@ -48,6 +48,20 @@ function harness(t, takesDrag = true, options = {}) {
   return { host, window, document, captures, calls, send };
 }
 
+test('pan, wheel, both pinch paths and keyboard pan announce input before the camera frame', t => {
+  let inputs = 0, paints = 0;
+  const h = harness(t, false, { onnavigation: () => { inputs++; }, setView: () => { paints++; } });
+  h.send('pointerdown', { button: 1 });h.send('pointermove', { clientX: 120 });h.send('pointerup');
+  assert.equal(inputs,1);assert.equal(paints,0);
+  h.send('wheel', { deltaX: 3.1, deltaY: 2.3, deltaMode: 0 });
+  h.send('wheel', { deltaX: 0, deltaY: 40, deltaMode: 0 });
+  h.send('wheel', { deltaX: 0, deltaY: 2, deltaMode: 0, ctrlKey: true });
+  h.send('gesturestart');h.send('gesturechange', { scale: 1.1, rotation: 0 });h.send('gestureend');
+  h.host.focus();
+  const key = new Event('keydown', { cancelable: true });Object.assign(key,{key:'ArrowLeft'});h.window.dispatchEvent(key);
+  assert.equal(inputs,6);assert.equal(paints,0,'all notifications precede the pending rAF');
+});
+
 for (const interruption of ['pointercancel', 'lostpointercapture', 'blur']) {
   for (const moved of [false, true]) {
     test(`${interruption} ${moved ? 'during a box' : 'before click slop'} cancels once without release or click`, t => {

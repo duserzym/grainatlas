@@ -10,10 +10,13 @@ export class RingPixels {
   constructor(limit = 128) { this.limit = limit; }
   clear() { this.blocks.clear(); }
   read(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): ImageData {
+    return this.readSource((x,y,w,h)=>ctx.getImageData(x,y,w,h),x,y,w,h);
+  }
+  readSource(read:(x:number,y:number,w:number,h:number)=>ImageData,x:number,y:number,w:number,h:number):ImageData {
     const key = `${x}/${y}/${w}/${h}`;
     let block = this.blocks.get(key);
     if (block) this.blocks.delete(key);
-    else block = ctx.getImageData(x, y, w, h);
+    else block = read(x, y, w, h);
     this.blocks.set(key, block);
     while (this.blocks.size > this.limit) this.blocks.delete(this.blocks.keys().next().value!);
     return block;
@@ -32,10 +35,10 @@ export function spotContrast(luma: number | null, previous: Contrast = 'light'):
  * Read only intersecting, canvas-clamped boxes, each at most 64×64 device pixels.
  * No SVG overlays are included. Null means the ring is entirely off canvas.
  */
-export function ringLuminance(canvas: HTMLCanvasElement, sx: number, sy: number, r: number, dpr: number, pixels?: RingPixels): number | null {
+export function ringLuminance(canvas: HTMLCanvasElement, sx: number, sy: number, r: number, dpr: number, pixels?: RingPixels, read?: (x:number,y:number,w:number,h:number)=>ImageData): number | null {
   if (![sx, sy, r, dpr].every(Number.isFinite) || r < 0 || dpr <= 0) return null;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+  const ctx = read ? null : canvas.getContext('2d');
+  if (!ctx && !read) return null;
   const cx = sx * dpr, cy = sy * dpr;
   const inner2 = Math.max(0, (r - 2) * dpr) ** 2, outer = (r + 2) * dpr, outer2 = outer ** 2;
   const x0 = Math.max(0, Math.floor(cx - outer)), x1 = Math.min(canvas.width, Math.ceil(cx + outer));
@@ -47,7 +50,7 @@ export function ringLuminance(canvas: HTMLCanvasElement, sx: number, sy: number,
       const near2 = Math.max(x - cx, 0, cx - (x + w)) ** 2 + Math.max(y - cy, 0, cy - (y + h)) ** 2;
       const far2 = Math.max(Math.abs(x - cx), Math.abs(x + w - cx)) ** 2 + Math.max(Math.abs(y - cy), Math.abs(y + h - cy)) ** 2;
       if (near2 > outer2 || far2 < inner2) continue;
-      const { data } = pixels ? pixels.read(ctx, x, y, w, h) : ctx.getImageData(x, y, w, h);
+      const { data } = read ? (pixels?pixels.readSource(read,x,y,w,h):read(x,y,w,h)) : pixels ? pixels.read(ctx!, x, y, w, h) : ctx!.getImageData(x, y, w, h);
       for (let j = Math.max(0, y0 - y); j < Math.min(h, y1 - y); j++) for (let i = Math.max(0, x0 - x); i < Math.min(w, x1 - x); i++) {
         const d2 = (x + i + 0.5 - cx) ** 2 + (y + j + 0.5 - cy) ** 2;
         if (d2 < inner2 || d2 > outer2) continue;

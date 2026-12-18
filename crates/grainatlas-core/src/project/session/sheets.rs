@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(first, cache.image(&img, rect, &style, &source, &[], &e));
         assert_eq!(cache.misses.load(std::sync::atomic::Ordering::Relaxed), 1);
         let cropped = cache.image(&img, [0.0, 0.0, 40.0, 50.0], &style, &source, &[], &e); assert_ne!(first.0, cropped.0);
-        img.lut = std::array::from_fn(|i| (255 - i) as u8);
+        img.lut = crate::photometric::tone::lut(&ToneParams { exposure: 0.7, contrast: 40.0, ..ToneParams::neutral() });
         let retone = cache.image(&img, rect, &image_style(&e, &img, &[]), &source, &[], &e); assert_ne!(first.0, retone.0);
         let next = std::sync::Arc::new(vec![1; 64*64]); img.px = &next;
         let replaced = cache.image(&img, rect, &image_style(&e, &img, &[]), &next, &[], &e); assert_ne!(retone.0, replaced.0);

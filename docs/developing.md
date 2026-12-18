@@ -576,3 +576,46 @@ mounted; the availability metric excludes Playwright pagination round trips.
 
 Cache lifetime, implementation and measured results are in
 [print-performance.md](print-performance.md).
+
+## Saved display tone
+
+Schema version 1 retains the per-area `areas[].params.tone` record and the
+current `grainatlas_ui.tone[areaId]` display record. The point fields are
+`black` (0), `white` (1), `gamma` (1), `exposure` (0 stops, -2 to +2),
+`contrast`, `highlights`, `shadows`, `whites`, `blacks` (all 0, -100 to +100),
+and `invert` (false). Missing new fields are neutral, preserving old LUT bytes.
+Rust omits neutral extension fields when serializing to preserve legacy bundle bytes.
+Project save and auto-recovery retain these fields. Published-source edits use
+`grainatlas_ui.bundle_tone[areaId].{curve,display,on_sha256}` and retain the
+original source record. Display point fields are excluded from the base curve,
+and publication signatures ignore missing versus neutral extension fields.
+Print image caches include the complete resolved LUT bytes.
+
+The operator order is Levels black/white, Exposure, Whites then Blacks,
+Highlights then Shadows, Contrast, Gamma, Invert. Legacy image-edit byte Levels
+are composed after this LUT. Gamma keeps the existing power curve exactly;
+a new shadow toe would change old projects. All point operations compose into
+one 256-byte LUT used by display, print, displayed mosaic/grain exports,
+TIMS crops and atlas publication. Highlights and Shadows are global, not local.
+The spatial percentile stretch, CLAHE and per-grain equalisation still produce
+the base image; segmentation and snapping read the same inputs as before.
+
+Exposure decodes with power 2.2, multiplies by `2^ev`, then encodes with power
+`1/2.2`. Positive exposure uses an extended Reinhard shoulder above linear 0.5:
+`y=.5+.5*z*(1+z/zw^2)/(1+z)`, `z=(linear*gain-.5)/.5`,
+`zw=(gain-.5)/.5`. For normalized slider amount `t=amount/100`, Whites adds
+`.2*t*x^4`, Blacks adds `.2*t*(1-x)^4`, with clamping after each. Highlights
+adds `.8*t*x^2*(1-x)` and Shadows adds `.8*t*x*(1-x)^2`. Contrast uses symmetric
+Hermite segments, with end slope `1-c` and midpoint slope `1+c`, `c=amount/128`:
+`(1-c)*x+2*c*x^2` below .5, reflected above .5. These curves are monotone across
+the supported ranges; Invert intentionally reverses their direction.
+
+The viewer uploads raw R8 tile textures within the former 96 MiB bitmap budget,
+keeps the existing 32 MiB raw cache and two-request queue, and uploads a 256×1 R8
+LUT only when it changes. Its SVG coordinate system and LOD rules are unchanged.
+A separate Canvas2D surface provides fallback on initialization failure or
+context loss; in-flight worker mappings discard stale output and map only the
+latest requested LUT next. Live preview and inset mappings use the tile worker.
+Spot contrast reads bounded 64×64 framebuffer blocks on WebGL (never overlays).
+`__GRAINATLAS_CANVAS2D__` forces fallback in the browser harness. Browser timing,
+real WebKit rendering and screenshot inspection remain supervisor checks.

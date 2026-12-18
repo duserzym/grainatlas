@@ -300,6 +300,8 @@ fn displayed_lut_and_published_source_are_exact_and_tile_is_unknown() {
     };
     let mut tone = crate::photometric::ToneParams::neutral();
     tone.gamma = 2.0;
+    tone.exposure = 0.7;
+    tone.highlights = -40.0;
     opts.display_tone.insert("a".into(), tone.clone());
     let files = run(&mut s, &p, &opts);
     let rows = csv(&files);

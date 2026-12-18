@@ -5,6 +5,7 @@ import { grainMapWithoutBlankArtifacts } from './sync.ts';
 import type { Grain, Label, Project, Spot, ToneParams } from './core/types';
 import type { AppState } from './store.svelte';
 import { PROJECT_PREFIX, readRecent, RECENT_KEY } from './deeplink.ts';
+import { normalizedTone } from './tone-controls.ts';
 
 type CopyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export interface StoredCopy {
@@ -70,6 +71,17 @@ function canonical(value: unknown): string {
     ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v);
 }
 
+/** Missing UI tone records and neutral extension fields in old files are not edits. */
+function recoveryChanges(project: Project) {
+  const changes = projectChanges(project);
+  const tone = { ...changes.tone };
+  for (const area of project.areas) {
+    const saved = tone[area.id] ?? area.params?.tone;
+    if (saved) tone[area.id] = normalizedTone(saved);
+  }
+  return { ...changes, tone };
+}
+
 /** Prefer this path's copy; an absent copy falls back to the package-name key. */
 export function newerStoredCopy(file: Project, path: string, modifiedMs: number, storage?: CopyStorage): StoredCopy | null {
   try {
@@ -88,8 +100,8 @@ export function newerStoredCopy(file: Project, path: string, modifiedMs: number,
     if (copy.project.uuid !== file.uuid || !copy.saved_at || !Number.isFinite(modifiedMs)) return null;
     const savedMs = Date.parse(copy.saved_at);
     if (!Number.isFinite(savedMs) || savedMs <= modifiedMs) return null;
-    const { tone: _fileTone, ...fileContent } = projectChanges(file);
-    const { tone: _copyTone, ...copyContent } = projectChanges(copy.project);
+    const fileContent = recoveryChanges(file);
+    const copyContent = recoveryChanges(copy.project);
     if (canonical(fileContent) === canonical(copyContent)) return null;
     return { ...copy, ready: false };
   } catch {

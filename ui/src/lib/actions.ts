@@ -1,3 +1,4 @@
+import { baseTone } from './tone-controls';
 import { printCache } from './print-cache';
 import { flushWrites } from './deferred-writes';
 import { canWrite } from './presentation';
@@ -583,7 +584,7 @@ const PREVIEW_PIXELS = 1.5e6;
  * grains when per-grain normalisation is on. */
 export function liveKey(p: AreaParams | undefined, t: ToneParams | undefined, grains?: Grain[]): string {
   if (!p) return '';
-  const { black: _b, white: _w, gamma: _g, ...tone } = (t ?? p.tone) as ToneParams;
+  const tone = baseTone(t ?? p.tone);
   return canonical([p.photometric, p.blend, tone, tone.grain_norm?.enabled ? grainsKey(grains) : null]);
 }
 

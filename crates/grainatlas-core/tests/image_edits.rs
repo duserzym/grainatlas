@@ -499,3 +499,20 @@ fn arranged_cropped_piece_rescales_rotates_and_maps_paper_back_to_mount() {
         }
     }
 }
+
+#[test]
+fn display_tone_round_trips_without_changing_registered_data() {
+    let (_,mut p,_)=support::synthetic();
+    let before=p.extra["grainatlas_ui"].clone();
+    let legacy_lut=grainatlas_core::photometric::tone::lut(&p.areas[0].params.tone);
+    let tone=&mut p.areas[0].params.tone;
+    tone.exposure=0.75;tone.contrast=35.0;tone.highlights = -20.0;tone.shadows=45.0;
+    tone.whites=12.0;tone.blacks = -10.0;tone.invert=true;
+    let reopened=Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(reopened.areas[0].params.tone,p.areas[0].params.tone);
+    assert_eq!(reopened.extra["grainatlas_ui"],before);
+    let mut old=serde_json::to_value(&p).unwrap();
+    for key in ["exposure","contrast","highlights","shadows","whites","blacks","invert"] {old["areas"][0]["params"]["tone"].as_object_mut().unwrap().remove(key);}
+    let old=Project::from_json(&old.to_string()).unwrap();
+    assert_eq!(grainatlas_core::photometric::tone::lut(&old.areas[0].params.tone),legacy_lut);
+}

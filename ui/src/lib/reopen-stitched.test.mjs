@@ -27,10 +27,13 @@ const { tabs } = await import('./store.svelte.ts');
 const { appStorage } = await import('./app-storage.ts');
 const { flushWrites } = await import('./deferred-writes.ts');
 const { neutralTone } = await import('./bundle-tone.ts');
-const { openFiles, openPaths, loadProjectFile, restoreAreas, stitch, liveChanged, liveIdle } = await import('./actions.ts');
+const { openFiles, openPaths, loadProjectFile, restoreAreas, stitch, liveChanged, liveIdle, liveKey } = await import('./actions.ts');
 const { openRecent } = await import('./recent.ts');
 const { stitchSettingsChanged, stitchSourceChanged } = await import('./stitch-state.ts');
 const { recoverStitchResults, storedCopyKey } = await import('./stored-copy.ts');
+
+const editedTone = () => ({ ...neutralTone(), black: .12, white: .89, gamma: 1.4,
+  exposure: .8, contrast: 23, highlights: -34, shadows: 45, whites: -16, blacks: 27, invert: true });
 
 function fixture() {
   const tile = { file: 'synthetic.png', sha256: 'invented-hash', pos_um: [0, 0], stage_nm: null, pixel_size_nm: 1000, w: 64, h: 64 };
@@ -71,6 +74,39 @@ function setup(t) {
   t.after(() => { flushWrites(); tabs.remove(app.id); });
   return { app, project, info, core, storage, renders };
 }
+
+test('raw tone controls survive fullProject save, file reopen and package auto-recovery', async t => {
+  const { app, project, info, storage, renders } = setup(t);
+  app.project = project; app.pkg = info; app.adopt(project);
+  app.tone.a = editedTone();
+  const saved = JSON.parse(JSON.stringify(app.fullProject()));
+  assert.deepEqual(saved.areas[0].params.tone, editedTone());
+  assert.deepEqual(saved.grainatlas_ui.tone.a, editedTone());
+  app.tone = {};
+  await loadProjectFile(new File([JSON.stringify(saved)], 'Synthetic.gaproj'), app, true);
+  assert.deepEqual(app.tone.a, editedTone());
+  assert.deepEqual(renders.at(-1).tone, editedTone());
+  storage.set('grainatlas.project.' + project.package.name, JSON.stringify(saved));
+  app.tone = {};
+  await openFiles(project.package.name, [], app);
+  assert.deepEqual(app.tone.a, editedTone());
+  assert.deepEqual(app.fullProject().areas[0].params.tone, editedTone());
+});
+
+test('old raw projects reopen with neutral display extensions, with or without a UI tone record', async t => {
+  const { app, project, storage } = setup(t);
+  const fields = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'invert'];
+  for (const withUI of [false, true]) {
+    const old = structuredClone(project);
+    for (const field of fields) delete old.areas[0].params.tone[field];
+    if (withUI) old.grainatlas_ui.tone.a = structuredClone(old.areas[0].params.tone);
+    storage.set('grainatlas.project.' + project.package.name, JSON.stringify(old));
+    app.tone = { a: editedTone() };
+    await openFiles(project.package.name, [], app);
+    for (const field of fields) assert.equal(app.tone.a[field] ?? neutralTone()[field], neutralTone()[field]);
+    assert.equal(app.tone.a.gamma, 1);
+  }
+});
 
 for (const kind of ['package path', 'kept package files', 'project folder', 'gaproj path', 'gaproj file', 'local column', 'database column']) {
   test(`reopens ${kind} from saved placement without registration or changing registered rows`, async t => {
@@ -254,4 +290,12 @@ test('stitch recovery rejects an older, moved or mismatched copy', () => {
     change(); assert.equal(recoverStitchResults(project, path, modified, storage), project);
     Object.assign(copy, original);
   }
+});
+
+test('liveKey excludes every display-only tone field but retains local processing',()=>{
+  const tone={low_pct:.1,high_pct:99.9,black:0,white:1,gamma:1,clahe:false,grain_norm:{enabled:false}};
+  const p={tone,photometric:{},blend:{}};
+  const key=liveKey(p,tone);
+  for(const field of ['black','white','gamma','exposure','contrast','highlights','shadows','whites','blacks','invert'])assert.equal(liveKey(p,{...tone,[field]:field==='invert'?true:.75}),key,field);
+  assert.notEqual(liveKey(p,{...tone,clahe:true}),key);
 });

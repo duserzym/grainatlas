@@ -11,9 +11,10 @@
   // (App.svelte watches the parameters; lib/actions.ts liveChanged).
   import { app, current } from '../lib/store.svelte';
   import { findGrainsInArea } from '../lib/grain-finding';
-  import { autoTone, changeScale, exportPng, resetTone, scaleText, stitch, stitchAll, toggleBeforeAfter } from '../lib/actions';
+  import { autoTone, changeScale, exportPng, resetTone, scaleText, stitch, stitchAll } from '../lib/actions';
   import { rawToCanvas } from '../lib/files';
-  import Histogram from '../components/Histogram.svelte';
+  import ToneControls from '../components/ToneControls.svelte';
+  import { identityLut } from '../lib/tone-controls';
   import EditorMountInset from '../lib/EditorMountInset.svelte';
   import Viewer, { type CanvasPoint } from '../lib/canvas/Viewer.svelte';
   import type { View } from '../lib/canvas/view';
@@ -25,7 +26,8 @@
   let viewer = $state<ReturnType<typeof Viewer>>();
   const imageEdits=$derived(areaImageEdits(app.project,app.areaId));
   let lut = $state<Uint8Array>(Uint8Array.from({ length: 256 }, (_, i) => i));
-  const imageLut=$derived(levelsLut(lut,imageEdits));
+  let before=$state(false), showClipping=$state(false), gpu=$state(false);
+  const imageLut=$derived(before?identityLut():levelsLut(lut,imageEdits));
 
   let thumbs = $state<Record<string, string>>({});
   let tileSel = $state<number | null>(null);
@@ -48,7 +50,6 @@
   const stitchChanged = $derived(!!summary && !!applied && !!params &&
     (stitchSettingsChanged(applied.params.stitch, params.stitch) || !!app.stitchSources[applied.id]));
   const placement = $derived(summary?.placement ?? null);
-  const compare = $derived(app.areaId ? (app.compare[app.areaId] ?? null) : null);
   const areaGrains = $derived(app.areaId ? (app.grains[app.areaId] ?? []) : []);
   const umPerPx = $derived((meta?.pixel_size_nm ?? 1000) / 1000);
   const viewScale = $derived(summary?.mosaic.um_per_px ?? umPerPx);
@@ -89,7 +90,9 @@
   $effect(() => {
     const t = tone;
     if (!t || !core) return;
-    core.toneLut($state.snapshot(t)).then((l) => (lut = l));
+    let cancelled=false;
+    core.toneLut($state.snapshot(t)).then(l=>{if(!cancelled)lut=l;});
+    return()=>{cancelled=true;};
   });
 
   function tileClick(p: CanvasPoint) {
@@ -194,7 +197,7 @@
         {#if tiles}
           {#key viewKey}
             {@const sourceKey = viewKey}
-            <Viewer bind:this={viewer} bind:view={() => view, next => setView(sourceKey, next)} core={tiles} areaId={meta.id} mosaic={summary?.mosaic ?? null} extent={frame} lut={imageLut} {imageEdits} umPerPx={viewScale} version={app.pixelsVersion}
+            <Viewer bind:this={viewer} bind:view={() => view, next => setView(sourceKey, next)} core={tiles} areaId={meta.id} mosaic={summary?.mosaic ?? null} extent={frame} lut={imageLut} {showClipping} onrenderer={v=>gpu=v} {imageEdits} umPerPx={viewScale} version={app.pixelsVersion}
               preview={app.preview[meta.id] ?? null} onlevel={(l) => (app.drawLevel = l)} onclick={tileClick}>
               {#snippet overlay(v)}
                 {#each boxes as b (b.i)}
@@ -223,7 +226,7 @@
         {/if}
         {#if app.rendering}<span class="rendering" role="status"><StatusChip text="rendering…" /></span>{/if}
         {#if tiles}
-          <EditorMountInset current={meta.id} {tiles} {lut} {view} frame={summary ? undefined : { ...frame, um_per_px: viewScale }}
+          <EditorMountInset current={meta.id} {tiles} lut={imageLut} {view} frame={summary ? undefined : { ...frame, um_per_px: viewScale }}
             allAreasClickable currentPictureOnly={!!remoteTiles} onarea={changeArea} />
         {/if}
         <div class="viewbtns glass" data-ui data-mount-inset-bottom>
@@ -248,30 +251,7 @@
       <fieldset disabled={published && !bundle} inert={published && !bundle} aria-label="Image controls">
       <section>
         <h3>Tone</h3>
-        <div class="row3">
-          <button class="primary" onclick={() => autoTone(meta.id)} disabled={!summary || !!app.busy} title={bundle ? "Stretch and CLAHE chosen from the published image" : "Background leveling on, stretch and CLAHE chosen from the histogram"} data-testid="auto-tone">Auto</button>
-          <button aria-pressed={compare?.showing === 'before'} disabled={!compare} onclick={() => toggleBeforeAfter(meta.id)} title="Swap between the result of Auto and what was there before" data-testid="before-after">{compare?.showing === 'before' ? 'Before' : 'After'} ⇄</button>
-          <button onclick={() => resetTone(meta.id)} title={bundle ? "Back to the published image" : "Correction, blending and tone back to the defaults"} data-testid="reset-tone">Reset</button>
-        </div>
-        <Histogram bins={hist} bind:black={tone.black} bind:white={tone.white} gamma={tone.gamma} />
-        <div class="row3">
-          <label class="field">Black <input type="number" step="0.01" min="0" max="1" bind:value={tone.black} /></label>
-          <label class="field">White <input type="number" step="0.01" min="0" max="1" bind:value={tone.white} /></label>
-          <label class="field">Gamma <input type="number" step="0.05" min="0.1" max="5" bind:value={tone.gamma} /></label>
-        </div>
-        <label class="field">Gamma <input type="range" min="0.2" max="3" step="0.01" bind:value={tone.gamma} /></label>
-        <div class="row3">
-          <label class="field">Low % <input type="number" step="0.1" min="0" max="50" bind:value={tone.low_pct} data-testid="low-pct" /></label>
-          <label class="field">High % <input type="number" step="0.1" min="50" max="100" bind:value={tone.high_pct} /></label>
-          <label class="check"><input type="checkbox" bind:checked={tone.clahe} data-testid="clahe" /> CLAHE</label>
-        </div>
-        {#if tone.clahe}
-          <div class="row3">
-            <label class="field">Tile px <input type="number" min="16" step="16" bind:value={tone.clahe_tile} /></label>
-            <label class="field">Clip <input type="number" min="1" step="0.5" bind:value={tone.clahe_clip} /></label>
-          </div>
-        {/if}
-        <button onclick={() => Object.assign(tone, { black: 0, white: 1, gamma: 1 })}>Reset levels</button>
+        <ToneControls {tone} bins={hist} lut={imageLut} bind:more={app.layout.toneMore} bind:before bind:showClipping {gpu} autoDisabled={!summary||!!app.busy} auto={()=>autoTone(meta.id)} reset={()=>resetTone(meta.id)} />
       </section>
 
       <section>

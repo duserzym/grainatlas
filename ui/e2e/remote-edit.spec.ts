@@ -15,6 +15,11 @@ test.beforeAll(() => {
   execFileSync('cargo', ['run', '-p', 'grainatlas-core', '--example', 'synthetic_bundle'], { cwd: root, stdio: 'pipe' });
 });
 
+async function showToneMore(page:Page) {
+  await expect(page.getByTestId('tone-more')).toBeEnabled();
+  if(await page.getByTestId('tone-more').getAttribute('aria-expanded')==='false')await page.getByTestId('tone-more').click();
+}
+
 async function command(page: Page, value: object) {
   await page.evaluate(value => {
     (window as any).__commands.push(value);
@@ -360,19 +365,22 @@ test('published images support tone, sheets, save, sync and returning to view', 
   await expect(page.getByTestId('pixels-loading')).toHaveCount(0);
   await area.click();
   await expect(page.getByTestId('busy')).toHaveCount(0);
+  await showToneMore(page);
   await expect(page.getByTestId('low-pct')).toBeEnabled();
   await expect(page.getByTestId('pixels-loading')).toHaveCount(0);
   await expect(page.getByText('Published image from the database. Stitching and shading correction need the raw package.')).toBeVisible();
   expect(bundleRequests.filter(r => r.path.includes('/0/')).map(r => r.path).sort()).toEqual(
     atlas.files.map((f: any) => f.path).filter((name: string) => name.includes('/0/')).sort());
   const histogram = page.locator('svg.hist path').first();
-  await expect(histogram).toHaveAttribute('d', /^M0 90 L/);
+  const plotHeight = await page.locator('svg.hist').evaluate((svg: SVGSVGElement) => svg.viewBox.baseVal.height);
+  expect(plotHeight).toBeGreaterThan(0);
+  await expect(histogram).toHaveAttribute('d', new RegExp(`^M0 ${String(plotHeight).replace('.', '\\.')} L`));
   const before = await histogram.getAttribute('d');
-  const mosaicBefore = await page.getByTestId('area-view').locator('canvas').first().evaluate((c: HTMLCanvasElement) => c.toDataURL());
+  const mosaicBefore = await page.getByTestId('area-view').locator('.viewer > canvas:visible').first().evaluate((c: HTMLCanvasElement) => c.toDataURL());
   await page.getByTestId('low-pct').fill('12');
   await expect(page.getByTestId('area-view')).toHaveAttribute('data-live', 'idle');
   await expect(histogram).not.toHaveAttribute('d', before!);
-  await expect.poll(() => page.getByTestId('area-view').locator('canvas').first().evaluate((c: HTMLCanvasElement) => c.toDataURL())).not.toBe(mosaicBefore);
+  await expect.poll(() => page.getByTestId('area-view').locator('.viewer > canvas:visible').first().evaluate((c: HTMLCanvasElement) => c.toDataURL())).not.toBe(mosaicBefore);
   await layout.click();
   await page.getByTestId('sheets').click();
   await expect(page.getByTestId('busy')).toHaveCount(0);
@@ -429,9 +437,12 @@ test('publishing a tone change bakes the overlay and reopens the new images with
   await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
   await page.getByTestId('edit-copy').click();
   await area.click();
+  await showToneMore(page);
   await expect(low).toBeEnabled();
   await expect(low).toHaveValue('0');
-  await expect(histogram).toHaveAttribute('d', /^M0 90 L/);
+  const plotHeight = await page.locator('svg.hist').evaluate((svg: SVGSVGElement) => svg.viewBox.baseVal.height);
+  expect(plotHeight).toBeGreaterThan(0);
+  await expect(histogram).toHaveAttribute('d', new RegExp(`^M0 ${String(plotHeight).replace('.', '\\.')} L`));
   const originalHistogram = await histogram.getAttribute('d');
   await low.fill('12');
   await expect(page.getByTestId('area-view')).toHaveAttribute('data-live', 'idle');
@@ -470,10 +481,11 @@ test('publishing a tone change bakes the overlay and reopens the new images with
   await expect(chip).toHaveText('Up to date');
   await expect(chip).toHaveAttribute('title', /v2/);
   await expect(chip).not.toHaveAttribute('title', /New images not published/);
+  await showToneMore(page);
   await expect(low).toBeEnabled();
   await expect(low).toHaveValue('0');
   await expect(page.getByTestId('busy')).toHaveCount(0);
-  await expect(histogram).toHaveAttribute('d', /^M0 90 L/);
+  await expect(histogram).toHaveAttribute('d', new RegExp(`^M0 ${String(plotHeight).replace('.', '\\.')} L`));
   await expect(histogram).not.toHaveAttribute('d', originalHistogram!);
   const publishedHistogram = await histogram.getAttribute('d');
   const syncsBeforeSave = syncBodies.length;
@@ -490,6 +502,7 @@ test('publishing a tone change bakes the overlay and reopens the new images with
   await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
   await page.getByTestId('edit-copy').click();
   await area.click();
+  await showToneMore(page);
   await expect(low).toBeEnabled();
   await expect(low).toHaveValue('0');
   await expect(page.getByTestId('area-view')).toHaveAttribute('data-live', 'idle');
@@ -538,11 +551,11 @@ test('published pixels load without a modal, can stop and retry, and survive a r
   const status = page.getByTestId('pixels-loading');
   await expect(status).toContainText('Loading full-resolution images:');
   await expect(page.getByTestId('area-view')).toBeVisible();
-  await expect(page.getByTestId('low-pct')).toBeDisabled();
+  await expect(page.getByTestId('tone-exposure')).toBeDisabled();
   await expect(page.getByTestId('busy')).toHaveCount(0);
   // Both screens keep navigation available while the image load is in flight.
   await nav.getByRole('button', { name: 'Canvas', exact: true }).click();
-  await expect(page.locator('.canvas canvas').first()).toBeVisible();
+  await expect(page.locator('.canvas .viewer > canvas:visible').first()).toBeVisible();
   await expect(page.getByTestId('tool-spot')).toBeEnabled();
   await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
   await expect(status).toBeVisible();
@@ -552,6 +565,7 @@ test('published pixels load without a modal, can stop and retry, and survive a r
   await expect(status.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled();
   release();
   await status.getByRole('button', { name: 'Retry', exact: true }).click();
+  await showToneMore(page);
   await expect(page.getByTestId('low-pct')).toBeEnabled();
   await expect(status).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__pixelsBusyShown)).toBe(false);
@@ -560,6 +574,7 @@ test('published pixels load without a modal, can stop and retry, and survive a r
   await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
   await page.getByTestId('edit-copy').click();
   await area.click();
+  await showToneMore(page);
   await expect(page.getByTestId('low-pct')).toBeEnabled();
   await expect(status).toHaveCount(0);
   expect(levelZeroRequests - beforeReload).toBe(0);
@@ -725,6 +740,7 @@ test('quiet sync recovers the exact pending request after reloading mid-reply', 
 async function quietTone(page: Page) {
   await openQuietEdit(page);
   await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Area', exact: true }).click();
+  await showToneMore(page);
   await expect(page.getByTestId('low-pct')).toBeEnabled();
   await page.getByTestId('low-pct').fill('12');
   await expect(page.getByTestId('area-view')).toHaveAttribute('data-live', 'idle');
@@ -740,6 +756,7 @@ test('quiet images upload only changed tiles after idle and settle without a mod
   await expect(chip).toHaveText('Syncing images…', { timeout: 20000 });
   await expect(chip).toHaveAttribute('title', /Syncing images….*files/);
   await expect(page.getByTestId('busy')).toHaveCount(0);
+  await showToneMore(page);
   await expect(page.getByTestId('low-pct')).toBeEnabled();
   release();
   await expect(chip).toHaveText('Up to date');
@@ -760,6 +777,7 @@ test('quiet images resume a persisted upload after reload while a PUT is held an
   page.on('dialog', dialog => { void dialog.accept(); });
   await openQuietEdit(page);
   await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Area', exact: true }).click();
+  await showToneMore(page);
   await expect(page.getByTestId('low-pct')).toHaveValue('12');
   release();
   await expect(page.getByTestId('sync-chip')).toHaveText('Up to date', { timeout: 40000 });

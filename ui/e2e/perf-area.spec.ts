@@ -58,7 +58,7 @@ async function startAreaRecorder(page: Page) {
             if (colours.size > 4) { state.firstImageMs = elapsed; break; }
           }
         }
-        const low = document.querySelector<HTMLInputElement>('[data-testid=low-pct]');
+        const low = document.querySelector<HTMLInputElement>('[data-testid=tone-exposure]');
         if (state.editableMs === null && low && !low.matches(':disabled') && !document.querySelector('[data-testid=busy]')) {
           state.editableMs = elapsed;
         }
@@ -81,7 +81,8 @@ async function measureArea(page: Page) {
   await nav.getByRole('button', { name: 'Area', exact: true }).click();
   await page.waitForFunction(() => window.__areaPerf.firstImageMs !== null && window.__areaPerf.editableMs !== null,
     undefined, { timeout: 8 * 60_000 });
-  await expect(page.locator('svg.hist path').first()).toHaveAttribute('d', /^M0 90 L/);
+  await expect(page.locator('svg.hist path').first()).toHaveAttribute('d', /^M0 68 L/);
+  if(await page.getByTestId('tone-more').getAttribute('aria-expanded')==='false')await page.getByTestId('tone-more').click();
   await expect(page.getByTestId('low-pct')).toBeEnabled();
   await expect(page.getByTestId('pixels-loading')).toHaveCount(0);
   await expect(page.getByTestId('busy')).toHaveCount(0);

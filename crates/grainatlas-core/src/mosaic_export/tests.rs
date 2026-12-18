@@ -167,7 +167,10 @@ fn export_matches_stitched_pixels_and_centroid_stage_frame() {
 }
 #[test]
 fn displayed_matches_canvas_lut_and_whole_mount_flips_stage_axes() {
-    let (mut s, p) = crate::grain_export::synthetic::mount();
+    let (mut s, mut p) = crate::grain_export::synthetic::mount();
+    p.areas[0].params.tone.exposure = 0.65;
+    p.areas[0].params.tone.contrast = 43.0;
+    s.project = Some(p.clone());
     let mut job = Export::begin(&s, &p.to_json(), &options(Values::Displayed, true)).unwrap();
     assert_eq!(job.plan.images.len(), 1);
     let t = job.plan.images[0].pixel_to_stage_um.unwrap();

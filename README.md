@@ -42,8 +42,11 @@ open as tabs.
 
 **Stitch all areas** aligns tiles from stage positions, refines overlaps and
 corrects gain, offset, beam-exposure steps and background in one solve.
-**Auto** sets tone from the histogram; controls update the mosaic live, and
-**After ⇄** compares it with the state before Auto.
+**Auto** sets tone from the histogram. Drag the Black, Gamma and White histogram
+handles, or adjust Exposure and Contrast. **More** opens the global tone zones,
+percentile stretch and Local contrast. **Before / After** compares the display
+curve with neutral at any time. The same controls are in Canvas → Edit image;
+they change display and exports without editing the stored images.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/stitch-1440x900-dark.webp">

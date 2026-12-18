@@ -28,6 +28,7 @@ export class TileCache {
   private gen = 0;
   private bitmapBytes = 0;
   private rawBytes = 0;
+  rawOnly = false;
   onLoad: () => void = () => {};
 
   private core: Pick<Core, 'pyramidTile'>;
@@ -108,6 +109,20 @@ export class TileCache {
     return null;
   }
 
+  peekRaw(area:string,level:number,col:number,row:number) {
+    const key=`${area}/${level}/${col}/${row}`,raw=this.raw.get(key);
+    if(!raw)return null;
+    this.raw.delete(key);this.raw.set(key,raw);
+    const tile = raw as RawImage & { width: number; height: number };
+    tile.width = raw.w; tile.height = raw.h;
+    return tile;
+  }
+  getRaw(area:string,level:number,col:number,row:number) {
+    const raw=this.peekRaw(area,level,col,row);
+    if(!raw)this.get(area,level,col,row);
+    return raw;
+  }
+
   /** Export callers await the same tile loader and display LUT as the viewer. */
   async ready(area: string, level: number, col: number, row: number): Promise<ImageBitmap> {
     const bitmap = this.get(area, level, col, row);
@@ -163,13 +178,18 @@ export class TileCache {
       }
     }
     if (this.raw.has(k)) { this.raw.delete(k); this.raw.set(k, r); }
-    const lut = this.lut;
+    if(this.rawOnly){this.onLoad();return;}
+    // Coalesce all updates arriving during the fetch/task boundary.
     const raw = r;
-    const bmp = await timedAsync('tile-bitmap', () => this.bitmap(raw, lut));
-    if (lut !== this.lut || gen !== this.gen) {
+    let bmp:ImageBitmap;
+    // One mapping in flight per tile. Intermediate LUTs are never queued:
+    // after completion only the newest requested curve is mapped.
+    for(;;){
+      const lut=this.lut;
+      bmp=await timedAsync('tile-bitmap',()=>this.bitmap(raw,lut));
+      if(gen!==this.gen){bmp.close();return;}
+      if(lut===this.lut)break;
       bmp.close();
-      if (gen === this.gen) this.onLoad();
-      return;
     }
     this.bmp.set(k, bmp);
     this.bitmapBytes += bmp.width * bmp.height * 4;

@@ -80,3 +80,5 @@
 
 - The repository contains no SEM data. `docs/app-blank.png` is a screenshot
   of the app itself.
+
+Tone formula ideas adapted independently from LightCraft and PhotoCraft (MIT OR Apache-2.0), ArtCraft Team and contributors; no source code copied.

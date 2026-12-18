@@ -1,6 +1,7 @@
 <script lang="ts">
   // Locate the current image on the mount, with Review's regions when provided.
   // The editor keeps the inset settings for this tab; Review sends them to UPb Lab.
+  import { tileBitmap } from '../lib/canvas/tile-pixels';
   import { onDestroy } from 'svelte';
   import { cubicOut } from 'svelte/easing';
   import type { Core } from '../lib/core/core';
@@ -20,6 +21,7 @@
     mosaics: Record<string, MosaicJson>;
     tiles: Pick<Core, 'pyramidTile'>;
     lut: Uint8Array;
+    luts?:Record<string,Uint8Array>;
     view: View | undefined;
     selected: Spot[];
     /** The nominal tile preview, before a stitched mosaic is available. */
@@ -33,7 +35,7 @@
     onsample?: (group: GroupRegion, area: string) => void;
     onarea: (id: string) => void;
   }
-  let { areas, current, mosaics, tiles, lut, view, selected, frame, allAreasClickable, currentPictureOnly,
+  let { areas, current, mosaics, tiles, lut, luts={}, view, selected, frame, allAreasClickable, currentPictureOnly,
     editorInset = $bindable(), groups = [], mountLabel = 'Mount', onmount, onsample, onarea }: Props = $props();
   const isViewer = $derived(presentation.current === 'viewer');
 
@@ -292,27 +294,30 @@
     }
   });
   /** Data URLs of the pictures, made again only when a tile lands or the tone changes. */
-  const hrefs = $derived.by(() => {
+  const encoded=new Map<string,{raw:Raw;key:string;picture:{href:string;w:number;h:number;level:number}}>();
+  let hrefs=$state<Record<string,{href:string;w:number;h:number;level:number}>>({});
+  $effect(()=>{
     rawVersion;
-    const out: Record<string, { href: string; w: number; h: number; level: number }> = {};
-    if (typeof document === 'undefined') return out;
-    for (const [id, m] of Object.entries(mosaics)) {
-      const L = m.levels.length - 1;
-      const raw = raws.get(`${id}/${m.sha256}/${L}`);
-      if (!raw || raw === 'failed') continue;
-      const canvas = document.createElement('canvas');
-      canvas.width = raw.w; canvas.height = raw.h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) continue;
-      const img = ctx.createImageData(raw.w, raw.h);
-      for (let i = 0, j = 0; i < raw.data.length; i++, j += 4) {
-        const v = lut[raw.data[i]];
-        img.data[j] = img.data[j + 1] = img.data[j + 2] = v; img.data[j + 3] = 255;
+    const mappings=luts, fallback=lut, currentId=current;
+    const entries=Object.entries(mosaics);let cancelled=false;
+    void (async()=>{
+      const out:typeof hrefs={};
+      for(const [id,m] of entries){
+        const L=m.levels.length-1,raw=raws.get(`${id}/${m.sha256}/${L}`);
+        if(!raw||raw==='failed')continue;
+        const curve=mappings[id]??(id===currentId?fallback:Uint8Array.from({length:256},(_,i)=>i));
+        const key=curve.join(','),cached=encoded.get(id);
+        if(cached?.raw===raw&&cached.key===key){out[id]=cached.picture;continue;}
+        const bitmap=await tileBitmap(raw,curve);
+        if(cancelled){bitmap.close();return;}
+        const canvas=document.createElement('canvas');canvas.width=raw.w;canvas.height=raw.h;
+        canvas.getContext('2d')?.drawImage(bitmap,0,0);bitmap.close();
+        out[id]={href:canvas.toDataURL('image/png'),w:raw.w,h:raw.h,level:L};
+        encoded.set(id,{raw,key,picture:out[id]});
       }
-      ctx.putImageData(img, 0, 0);
-      out[id] = { href: canvas.toDataURL('image/png'), w: raw.w, h: raw.h, level: L };
-    }
-    return out;
+      if(!cancelled)hrefs=out;
+    })();
+    return()=>{cancelled=true;};
   });
   const pictures = $derived.by(() => {
     const out: Record<string, { href: string; x: number; y: number; w: number; h: number }> = {};

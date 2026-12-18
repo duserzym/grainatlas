@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The infinite canvas: a 2D canvas drawing the pyramid level closest to the
+  // The infinite canvas: one bitmap canvas drawing the pyramid level closest to the
   // current zoom (or a live preview of the whole mosaic while a photometric
   // control moves), plus an SVG overlay in mosaic-pixel coordinates. Without a
   // mosaic (an area not stitched yet) only the overlay is drawn, over `extent`.
@@ -19,10 +19,13 @@
   import { attachGestures, type ViewPoint } from './gestures';
   import { timed } from '../sync-perf';
   import { ringLuminance, RingPixels } from './contrast';
+  import { tileBitmap } from './tile-pixels';
+  import { selectToneRenderer, type ToneGL, type RawTile } from './tone-gl';
   import { framePaint } from './frame-paint';
   import { overlayCamera, overlayDelta, OVERLAY_MARGIN } from './overlay-camera';
   import { screenTransform } from './screen-transform';
   import { animatedView } from './animated-view';
+  import { navigationIdle } from './navigation-idle';
 
   /** A point on the canvas: `x`, `y` in mosaic pixels, `sx`, `sy` on screen. */
   export type CanvasPoint = ViewPoint;
@@ -40,6 +43,7 @@
     view = $bindable(),
     overlayView = $bindable(),
     cameraMoving = $bindable(false),
+    navigating = $bindable(false),
     cursor = 'default',
     overlay,
     grainOverlay,
@@ -58,6 +62,7 @@
     rotate = true,
     imageEdits,
     umPerPx = 1,
+    showClipping=false, onrenderer,
   }: {
     /** Where pyramid tiles come from: the core, or a published bundle on a server. */
     core: Pick<Core, 'pyramidTile'>;
@@ -77,6 +82,8 @@
     /** Frozen rendering camera; the tool/hit-testing camera remains live. */
     overlayView?: View;
     cameraMoving?: boolean;
+    /** Includes pending input, held gestures and camera idle time, in both overlay modes. */
+    navigating?: boolean;
     cursor?: string;
     overlay?: Snippet<[View]>;
     /** Dense grain geometry has an independent paint root from committed spots. */
@@ -102,10 +109,13 @@
     rotate?: boolean;
     imageEdits?: AreaImageEdits;
     umPerPx?: number;
+    showClipping?:boolean;onrenderer?:(gpu:boolean)=>void;
   } = $props();
 
   let host: HTMLDivElement;
-  let canvas: HTMLCanvasElement;
+  let canvas = $state<HTMLCanvasElement>(undefined!);
+  let fallback = $state(false);
+  let gpu=$state<ToneGL|null>(null);
   let overlayRoot: SVGGElement;
   let cache: TileCache | null = null;
   let size = $state({ w: 800, h: 600 });
@@ -141,14 +151,8 @@
     }
     const tag = {};
     previewFor = tag;
-    const rgba = new Uint8ClampedArray(p.img.w * p.img.h * 4);
-    const d = p.img.data;
-    for (let i = 0, j = 0; i < d.length; i++, j += 4) {
-      const g = l[d[i]];
-      rgba[j] = rgba[j + 1] = rgba[j + 2] = g;
-      rgba[j + 3] = 255;
-    }
-    createImageBitmap(new ImageData(rgba, p.img.w, p.img.h)).then((b) => {
+    if(gpu){schedule();return;}
+    tileBitmap(p.img,l).then((b) => {
       if (previewFor !== tag) {
         b.close();
         return;
@@ -188,17 +192,22 @@
 
   let zoomAnimating = $state(false);
   let gestureActive = false;
+  const readbackActivity = navigationIdle(active => { navigating = active; });
   const navigation = animatedView(() => untrack(() => v), next => {
+    readbackActivity.moved();
     setView(next);
     imageFrame.flush();
   }, { onanimating: active => {
     zoomAnimating = active;
     camera.hold(active || gestureActive);
+    readbackActivity.hold(active || gestureActive);
   } });
 
   const imageFrame = framePaint(
-    () => [v, lodZoom, cache, tileScene, size, lut, mosaic, previewBmp, preview, version, areaId], draw);
-  function schedule() { imageFrame.schedule(); }
+    () => [v, lodZoom, cache, tileScene, size, lut, showClipping, gpu, canvas, mosaic, previewBmp, preview, version, areaId], draw);
+  // Scheduling must not make the cache/source effects depend on every frame
+  // input: otherwise a later LUT drag can recreate the raw tile cache.
+  function schedule() { untrack(() => imageFrame.schedule()); }
 
   function draw() {
     if (!canvas || !cache) return;
@@ -207,6 +216,9 @@
     } finally {
       ringPixels.clear();
       ondraw?.();
+      // Deferred GPU tiles remain visible through the cached coarse fallback.
+      // Drain at most one preparation on each subsequent paint, even at rest.
+      if (gpu?.pending) { tileScene++; schedule(); }
     }
   }
 
@@ -217,9 +229,10 @@
       canvas.width = W;
       canvas.height = H;
     }
-    const ctx = canvas.getContext('2d')!;
+    if (gpu) gpu.showClipping = showClipping;
+    const ctx = gpu ?? canvas.getContext('2d')!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = getComputedStyle(host).getPropertyValue('--image-bg').trim() || '#05070b';
+    if (!gpu) ctx.fillStyle = getComputedStyle(host).getPropertyValue('--image-bg').trim() || '#05070b';
     ctx.fillRect(0, 0, W, H);
     if (!mosaic) return;
     const levels = mosaic.levels;
@@ -236,13 +249,15 @@
     ctx.imageSmoothingQuality = 'high';
     // Live preview: alone while it is newer than the tiles, else as a backdrop while they load.
     const drawPreview = () => {
-      if (!previewBmp || !preview) return;
+      if ((!previewBmp && !gpu) || !preview) return;
+      const pic = gpu ? preview.img as RawTile : previewBmp!;
+      if ('data' in pic) { pic.width = pic.w; pic.height = pic.h; }
       const f = 1 << preview.level;
       ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(previewBmp, 0, 0, previewBmp.width * f, previewBmp.height * f);
+      ctx.drawImage(pic as ImageBitmap, 0, 0, pic.width * f, pic.height * f);
       ctx.imageSmoothingEnabled = vv.zoom * dpr < 1;
     };
-    if (previewBmp && preview && preview.over === version) {
+    if ((previewBmp || gpu) && preview && preview.over === version) {
       drawPreview();
       return;
     }
@@ -273,27 +288,32 @@
           coarse.push({ area: areaId, level: maxL, col, row });
     }
     cache.viewport([...coarse, ...visible]);
-    for (const t of coarse) cache.get(t.area, t.level, t.col, t.row);
-    const got = new Map<string, ImageBitmap | null>();
-    for (const t of visible) got.set(`${t.col}/${t.row}`, cache.get(t.area, t.level, t.col, t.row));
+    const get=(area:string,level:number,col:number,row:number)=>{
+      if (!gpu) return cache.get(area,level,col,row);
+      const raw = cache.getRaw(area,level,col,row);
+      return raw && gpu.prepare(raw) ? raw : null;
+    };
+    for (const t of coarse) get(t.area, t.level, t.col, t.row);
+    const got = new Map<string, ImageBitmap | RawTile | null>();
+    for (const t of visible) got.set(`${t.col}/${t.row}`, get(t.area, t.level, t.col, t.row));
     // The backdrop only while some visible tile is still loading.
     if ([...got.values()].some((b) => !b)) drawPreview();
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         const b = got.get(`${c}/${r}`);
         if (b) {
-          ctx.drawImage(b, c * span, r * span, b.width * (1 << L) + eps, b.height * (1 << L) + eps);
+          ctx.drawImage(b as ImageBitmap, c * span, r * span, b.width * (1 << L) + eps, b.height * (1 << L) + eps);
         } else {
           // Fallback: the nearest coarser level already loaded.
           for (let k = L + 1; k <= maxL; k++) {
             const f = 1 << (k - L);
             const pc = Math.floor(c / f), pr = Math.floor(r / f);
-            const pb = cache.peek(areaId, k, pc, pr);
-            if (!pb) continue;
+            const pb = gpu?cache.peekRaw(areaId,k,pc,pr):cache.peek(areaId, k, pc, pr);
+            if (!pb || gpu && !gpu.prepare(pb as RawTile)) continue;
             const sub = T / f;
             const sx = (c % f) * sub, sy = (r % f) * sub;
             const sw = Math.min(sub, pb.width - sx), sh = Math.min(sub, pb.height - sy);
-            if (sw > 0 && sh > 0) ctx.drawImage(pb, sx, sy, sw, sh, c * span, r * span, sw * (1 << k) + eps, sh * (1 << k) + eps);
+            if (sw > 0 && sh > 0) ctx.drawImage(pb as ImageBitmap, sx, sy, sw, sh, c * span, r * span, sw * (1 << k) + eps, sh * (1 << k) + eps);
             break;
           }
         }
@@ -304,12 +324,16 @@
   $effect(() => {
     core;
     cache?.clear();
+    untrack(()=>gpu?.clear());
     cache = new TileCache(core);
+    cache.rawOnly=!!untrack(()=>gpu);
     cache.onLoad = () => { tileScene++; schedule(); };
     cache.setLut(untrack(() => lut));
     schedule();
   });
   $effect(() => {
+    if(cache)cache.rawOnly=!!gpu;
+    gpu?.setLut(lut);
     cache?.setLut(lut);
     schedule();
   });
@@ -317,7 +341,7 @@
   $effect(() => {
     const key = `${version}/${areaId}`;
     if (key !== seen) {
-      if (seen) cache?.clear();
+      if (seen) {cache?.clear();gpu?.clear();}
       seen = key;
     }
     schedule();
@@ -325,13 +349,36 @@
   $effect(() => {
     v;
     lodZoom;
+    showClipping;
     schedule();
   });
+
+  // Contexts cannot change type. Replace the single canvas after GL failure or
+  // loss, so every consumer (contrast, copy, screenshots) sees the active bitmap.
+  function bitmapRenderer(node: HTMLCanvasElement) {
+    const force = fallback || !!(window as Window & {__GRAINATLAS_CANVAS2D__?:boolean}).__GRAINATLAS_CANVAS2D__;
+    const renderer = selectToneRenderer(node, force);
+    gpu = renderer;
+    if (!renderer && !force) fallback = true;
+    onrenderer?.(!!gpu);
+    const lost = (e: Event) => {
+      e.preventDefault();
+      gpu = null;
+      fallback = true;
+      if (cache) { cache.rawOnly = false; cache.clear(); }
+      onrenderer?.(false);
+      schedule();
+    };
+    node.addEventListener('webglcontextlost', lost);
+    schedule();
+    return { destroy() { node.removeEventListener('webglcontextlost', lost); renderer?.dispose(); } };
+  }
 
   onMount(() => {
     // A keyed area replacement must not inherit the previous area's frozen camera.
     overlayView = v;
     cameraMoving = false;
+    navigating = false;
     // Diagnostic A/B path for the browser harness, never a user GPU setting.
     composite = !(window as Window & { __GRAINATLAS_LIVE_OVERLAY__?: boolean }).__GRAINATLAS_LIVE_OVERLAY__;
     const unregisterZoom = registerZoomView(host, { zoomBy, fit: fitAll });
@@ -352,7 +399,12 @@
       onviewframe: () => imageFrame.flush(),
       fit: () => fitAll(),
       rotate,
-      oncameraactive: (active) => { gestureActive = active; camera.hold(active || zoomAnimating); },
+      oncameraactive: (active) => {
+        gestureActive = active;
+        camera.hold(active || zoomAnimating);
+        readbackActivity.hold(active || zoomAnimating);
+      },
+      onnavigation: () => readbackActivity.moved(),
       beforepress: () => flushSync(() => camera.settle()),
       contentTransform: bounds => toolTransform(v, rendered, bounds),
       onpress: (p) => onpress?.(p) ?? false,
@@ -370,6 +422,7 @@
       detach();
       navigation.dispose();
       camera.dispose();
+      readbackActivity.dispose();
       imageFrame.dispose();
       ringPixels.clear();
       cache?.clear();
@@ -381,7 +434,7 @@
   // Public helpers for toolbars.
   /** Screen CSS pixels relative to the Viewer, sampling the displayed ring. */
   export function luminanceAt(sx: number, sy: number, r: number): number | null {
-    return canvas ? ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1, ringPixels) : null;
+    return canvas && !navigating && !cameraMoving ? ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1, ringPixels, gpu ? (x,y,w,h)=>gpu!.read(x,y,w,h) : undefined) : null;
   }
   export function settleOverlay() {
     navigation.cancelZoom();
@@ -427,7 +480,9 @@
   data-view
   data-zoom-animating={zoomAnimating}
 >
-  <canvas bind:this={canvas} style:width="{size.w}px" style:height="{size.h}px"></canvas>
+  {#key fallback}
+    <canvas bind:this={canvas} use:bitmapRenderer style:width="{size.w}px" style:height="{size.h}px" data-testid={gpu ? 'tone-gpu-canvas' : undefined}></canvas>
+  {/key}
   <div class="overlay-layer" class:composited={composite} data-testid="overlay-layer" data-moving={cameraMoving} data-renderer={composite ? 'composited-svg' : 'live-svg'}
     style:--overlay-margin="{OVERLAY_MARGIN}px"
     style:transform="matrix3d({delta[0]}, {delta[1]}, 0, 0, {delta[2]}, {delta[3]}, 0, 0, 0, 0, 1, 0, {delta[4]}, {delta[5]}, 0, 1)">

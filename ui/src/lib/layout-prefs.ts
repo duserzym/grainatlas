@@ -3,6 +3,7 @@ export interface LayoutPrefs {
   panel: { x: number; y: number };
   sideCollapsed: boolean;
   printCollapsed?: boolean;
+  toneMore?: boolean;
   infoCollapsed: boolean;
   menuCollapsed: boolean;
   layersOpen: boolean;
@@ -12,7 +13,7 @@ export interface LayoutPrefs {
   startView: 'database' | 'local';
 }
 export const LAYOUT_KEY = 'grainatlas.layout';
-export const DEFAULT_LAYOUT: LayoutPrefs = { panel: { x: 16, y: 150 }, sideCollapsed: false, infoCollapsed: false, menuCollapsed: false, layersOpen: false, spotEntryOpen: true, ...DEFAULT_START_LAYOUT };
+export const DEFAULT_LAYOUT: LayoutPrefs = { panel: { x: 16, y: 150 }, sideCollapsed: false, toneMore: false, infoCollapsed: false, menuCollapsed: false, layersOpen: false, spotEntryOpen: true, ...DEFAULT_START_LAYOUT };
 export function loadLayout(storage: Pick<Storage, 'getItem'> = localStorage): LayoutPrefs {
   try {
     const v = JSON.parse(storage.getItem(LAYOUT_KEY) || '{}');

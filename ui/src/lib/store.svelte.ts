@@ -145,6 +145,7 @@ interface Snapshot {
   labels: Label[];
   grains: Record<string, Grain[]>;
   tone: Record<string, ToneParams>;
+  processing?:Record<string,Pick<AreaParams,'photometric'|'blend'>>;
   print_sheets?: unknown;
   image_edits?: Project['image_edits'];
 }
@@ -487,7 +488,7 @@ class AppState {
 
   // ---- undo / redo over spots, labels and grains ----------------------------
   private snap(): Snapshot {
-    return { spots: this.spots, labels: this.labels, grains: this.grains, tone: $state.snapshot(this.tone) as Record<string, ToneParams>, image_edits: $state.snapshot(this.project?.image_edits), print_sheets: $state.snapshot(this.project?.print_sheets) };
+    return { spots: this.spots, labels: this.labels, grains: this.grains, tone: $state.snapshot(this.tone) as Record<string, ToneParams>, processing: Object.fromEntries(Object.entries($state.snapshot(this.params)).map(([id,p])=>[id,{photometric:p.photometric,blend:p.blend}])), image_edits: $state.snapshot(this.project?.image_edits), print_sheets: $state.snapshot(this.project?.print_sheets) };
   }
   /** Transient transaction generation; never saved in a project. */
   historyRevision = 0;
@@ -507,6 +508,7 @@ class AppState {
     this.labels = s.labels;
     this.grains = s.grains;
     this.tone = s.tone;
+    for(const [id,p] of Object.entries(s.processing??{}))if(this.params[id])this.params[id]={...this.params[id],...p};
     if (this.project) {
       if (s.image_edits !== undefined) this.project.image_edits = s.image_edits;
       else delete this.project.image_edits;
@@ -566,6 +568,7 @@ class AppState {
     const p = $state.snapshot(record) as Project;
     // Segmentation controls are UI-held until the next run; save edits immediately too.
     for (const a of p.areas) {
+      if(this.tone[a.id]) a.params.tone=$state.snapshot(this.tone[a.id]);
       const segment = this.params[a.id]?.segment;
       if (segment) a.params.segment = { ...$state.snapshot(segment), signal: segment.signal ?? null };
     }

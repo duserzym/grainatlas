@@ -89,6 +89,7 @@ export interface GrainNorm { enabled: boolean; strength: number; reference: stri
 
 export interface ToneParams {
   low_pct: number; high_pct: number; black: number; white: number; gamma: number;
+  exposure?: number; contrast?: number; highlights?: number; shadows?: number; whites?: number; blacks?: number; invert?: boolean;
   clahe: boolean; clahe_tile: number; clahe_clip: number;
   grain_norm: GrainNorm;
 }
