@@ -101,6 +101,14 @@ impl Session {
         let ctl = Ctl { cancel: &canc, progress: &prog };
         self.0.recompute(area_id, params, &ctl, &now_ms).map_err(err)
     }
+    pub fn render_saved(&mut self, area_id: &str, params: &str, progress: &js_sys::Function, cancel: &js_sys::Function) -> Result<String, JsError> {
+        let prog = |stage: &str, f: f32| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(stage), &JsValue::from_f64(f as f64));
+        };
+        let canc = || cancel.call0(&JsValue::NULL).ok().and_then(|v| v.as_bool()).unwrap_or(false);
+        let ctl = Ctl { cancel: &canc, progress: &prog };
+        self.0.render_saved(area_id, params, &ctl, &now_ms).map_err(err)
+    }
     /// The whole mosaic at pyramid `level` with `params` (live preview while a control moves).
     pub fn preview(&mut self, area_id: &str, params: &str, level: usize) -> Result<Vec<u8>, JsError> {
         self.0.preview(area_id, params, level).map_err(err)
@@ -305,6 +313,9 @@ impl Session {
     pub fn print_task(&self, job: usize, action: &str, page: usize) -> Result<Vec<u8>, JsError> {
         self.0.print_task(job, action, page).map_err(err)
     }
+    pub fn print_task_with_paper(&self, job: usize, action: &str, page: usize, paper: &str) -> Result<Vec<u8>, JsError> {
+        self.0.print_task_with_paper(job, action, page, serde_json::from_str(paper).map_err(err)?).map_err(err)
+    }
     /// Header metadata of the open package for print sheets.
     pub fn sheet_meta(&self) -> Result<String, JsError> {
         self.0.sheet_meta().map_err(err)
@@ -325,6 +336,11 @@ impl Session {
 #[wasm_bindgen]
 pub fn renumber(grains: &str, tolerance: f64, from: &str) -> Result<String, JsError> {
     session::renumber(grains, tolerance, from).map_err(err)
+}
+
+#[wasm_bindgen]
+pub fn paper_output(pages: &str, settings: &str) -> Result<String, JsError> {
+    grainatlas_core::layout::paper_lift::output(pages, settings).map_err(err)
 }
 
 #[wasm_bindgen]

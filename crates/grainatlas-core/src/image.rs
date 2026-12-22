@@ -180,6 +180,22 @@ pub fn encode_png_gray(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Display pixels are sRGB encoded, just like the editor canvas. Tag print
+/// PNGs explicitly; keep source/pyramid encoders and their stored files intact.
+pub fn encode_png_display_gray(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut e = png::Encoder::new(&mut out, w as u32, h as u32);
+        e.set_color(png::ColorType::Grayscale);
+        e.set_depth(png::BitDepth::Eight);
+        e.set_compression(png::Compression::Fast);
+        e.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
+        let mut wr = e.write_header().expect("png header");
+        wr.write_image_data(px).expect("png data");
+    }
+    out
+}
+
 /// 8-bit RGBA PNG.
 pub fn encode_png_rgba(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();

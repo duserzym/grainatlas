@@ -1,8 +1,8 @@
 // Pyramid tile cache: raw grey tiles from the core, display bitmaps with the
 // black / white / gamma LUT applied. LUT changes re-map cached raw tiles
-// without another trip to the core. `clear()` starts a new generation: a
-// request still in flight from before (old pixels) is dropped when it lands,
-// so a re-tone can never leave stale tiles behind.
+// without another trip to the core. Viewer revisions retain one bounded old
+// generation until the visible replacement set is ready. Late work from a
+// cleared pixel generation is dropped when it lands.
 
 import type { Core, RawImage } from '../core/core';
 import { tileBitmap } from './tile-pixels';
@@ -29,6 +29,39 @@ export class TileCache {
   private bitmapBytes = 0;
   private rawBytes = 0;
   rawOnly = false;
+  /** Viewer transactions retain one bounded displayed generation until every
+   * visible replacement is ready. Export caches keep their immediate semantics. */
+  atomic = false;
+  private previous: { raw: Map<string, RawImage>; bmp: Map<string, ImageBitmap> } | null = null;
+  get hasPrevious() { return this.previous !== null; }
+
+  private retainDisplay() {
+    if (!this.previous) this.previous = { raw: new Map(this.raw), bmp: this.bmp };
+    else for (const b of this.bmp.values()) b.close();
+    this.bmp = new Map(); this.bitmapBytes = 0;
+  }
+
+  commitDisplay(ready: boolean) {
+    if (!ready || !this.previous) return;
+    for (const b of this.previous.bmp.values()) b.close();
+    this.previous = null;
+  }
+
+  peekPrevious(area: string, level: number, col: number, row: number) {
+    const key = `${area}/${level}/${col}/${row}`;
+    if (!this.rawOnly) return this.previous?.bmp.get(key) ?? null;
+    const r = this.previous?.raw.get(key);
+    return r ? Object.assign(r, { width: r.w, height: r.h }) : null;
+  }
+
+  /** New mosaic pixels, unlike a LUT change, need a fresh raw generation. */
+  invalidatePixels() {
+    this.retainDisplay();
+    const previous = this.previous;
+    this.previous = null;
+    this.clear();
+    this.previous = previous;
+  }
   onLoad: () => void = () => {};
 
   private core: Pick<Core, 'pyramidTile'>;
@@ -43,7 +76,9 @@ export class TileCache {
   }
 
   memoryReport() {
-    return { bitmapBytes: this.bitmapBytes, rawBytes: this.rawBytes, active: this.active, queued: this.queued.size };
+    return { bitmapBytes: this.bitmapBytes, rawBytes: this.rawBytes,
+      retainedBitmapBytes: [...(this.previous?.bmp.values() ?? [])].reduce((n, b) => n + b.width * b.height * 4, 0),
+      retainedRawBytes: [...(this.previous?.raw.values() ?? [])].reduce((n, r) => n + r.w * r.h, 0), active: this.active, queued: this.queued.size };
   }
 
   /** Latest viewport, centre first. Drop obsolete queued work before starting
@@ -74,13 +109,18 @@ export class TileCache {
     if (key === this.lutKey) return;
     this.lut = lut.slice();
     this.lutKey = key;
-    for (const b of this.bmp.values()) b.close();
-    this.bmp.clear();
-    this.bitmapBytes = 0;
-    this.onLoad();
+    if (!this.rawOnly) {
+      if (this.atomic) this.retainDisplay();
+      else {
+        for (const b of this.bmp.values()) b.close();
+        this.bmp.clear(); this.bitmapBytes = 0;
+      }
+      this.onLoad();
+    }
   }
 
   clear() {
+    this.commitDisplay(true);
     this.gen++;
     for (const b of this.bmp.values()) b.close();
     this.bmp.clear();

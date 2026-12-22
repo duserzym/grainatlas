@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { displayToneTable } from '../lib/tone-table.svelte';
   import { identityLut } from '../lib/tone-controls';
   import { autoTone } from '../lib/actions';
   import SegmentedControl from '../lib/ui/SegmentedControl.svelte';
@@ -236,7 +237,8 @@
     })();
     return ()=>{cancelled=true;};
   });
-  $effect(() => { areaId; imageDraft=null; polygonPoints=[]; imageDrag=null; });
+  $effect(() => { areaId; imageDraft=null; polygonPoints=[]; imageDrag=null; before=false; showClipping=false; });
+  $effect(() => { if (!editImage) { before=false; showClipping=false; } });
   function changeImage(e: AreaImageEdits) {
     if (!areaId || ro) return;
     const orientChanged=imageEdits.rotate_deg!==e.rotate_deg || imageEdits.flip_h!==e.flip_h || imageEdits.flip_v!==e.flip_v;
@@ -581,6 +583,13 @@
     if (!cameraMoving && lastHover) hoverFrame.push(lastHover);
   });
   let before=$state(false), showClipping=$state(false), gpu=$state(false);
+  $effect(() => {
+    const id = areaId; app.bundle; app.loadingProject; app.storedCopy;
+    const editable = !app.readOnly && app.screen === 'canvas';
+    const defaultTone = app.toneState.default;
+    if (id && editable && defaultTone) untrack(() => app.pinTone(id));
+  });
+
   const imageLut = $derived(before?identityLut():levelsLut(lut, imageEdits));
   const cropExcluded = $derived(new Set(grains.filter(g => !imagePointVisible(g.centroid_um, imageEdits)).map(g=>g.id)));
   const cropRegistered = $derived(new Set(areaSpots.filter(s=>s.grain_id && cropExcluded.has(s.grain_id)).map(s=>s.grain_id)).size);
@@ -1040,15 +1049,7 @@
   const focusGrain = $derived(!focus ? grainById.get(selGrains[0] ?? infoId ?? '') ?? null : null);
   const passiveInfo = $derived(!selSpots.length && !selGrains.length);
 
-  $effect(() => {
-    const t = areaId ? app.tone[areaId] : null;
-    if (!core) return;
-    if (!t) { lut=Uint8Array.from({length:256},(_,i)=>i); return; }
-    const snap = $state.snapshot(t);
-    let cancelled=false;
-    core.toneLut(snap).then(l=>{if(!cancelled)lut=l;});
-    return()=>{cancelled=true;};
-  });
+  displayToneTable(() => ({ core, tone: areaId ? app.tone[areaId] ?? null : null, active: app.screen === 'canvas' }), l => { lut = l; }, e => { app.error = `Could not update tone: ${e instanceof Error ? e.message : String(e)}`; });
   $effect(() => {
     if (app.diameter <= 0) app.diameter = app.settings.default_diameter_um;
   });
@@ -2683,7 +2684,7 @@
         {#if app.remote && !bundlePixels(app)}
           <PixelsLoading />
         {:else}
-        <ImageEditPanel edits={imageEdits} bind:tool={imageTool} bind:radius={brushRadius} hist={rawImageHist} tone={app.tone[areaId]??app.params[areaId].tone} lut={imageLut} bind:more={app.layout.toneMore} bind:before bind:showClipping {gpu} autoDisabled={!!app.busy||!mosaic} autoTone={()=>{app.checkpoint();void autoTone(areaId);}} toneStart={()=>app.checkpoint()} toneEnd={()=>app.persist()} leftOff={cropExcluded.size} registered={cropRegistered} canUndo={app.canUndo} canRedo={app.canRedo} change={changeImage} undo={()=>app.undo()} redo={()=>app.redo()} close={()=>{editImage=false;imageTool=null;polygonPoints=[];}} finishPolygon={finishImagePolygon} polygonCount={polygonPoints.length} readOnly={ro} />
+        <ImageEditPanel edits={imageEdits} bind:tool={imageTool} bind:radius={brushRadius} hist={rawImageHist} tone={app.tone[areaId]??app.params[areaId].tone} lut={imageLut} bind:more={app.layout.toneMore} bind:before bind:showClipping {gpu} autoDisabled={!!app.busy||!mosaic} autoTone={()=>void autoTone(areaId)} toneStart={()=>app.checkpoint()} toneEnd={(carry=true)=>app.rememberTone(areaId,carry)} leftOff={cropExcluded.size} registered={cropRegistered} canUndo={app.canUndo} canRedo={app.canRedo} change={changeImage} undo={()=>app.undo()} redo={()=>app.redo()} close={()=>{editImage=false;imageTool=null;polygonPoints=[];}} finishPolygon={finishImagePolygon} polygonCount={polygonPoints.length} readOnly={ro} />
         {/if}
       </aside>
     {:else if app.layout.sideCollapsed}

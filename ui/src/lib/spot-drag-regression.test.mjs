@@ -125,3 +125,36 @@ test('single spot snaps to grain targets, Alt bypasses and release modifier is a
   const free=harness();free.env.drag(free.p(102,1,false));free.env.dragFrame.flush();
   await free.env.release(free.p(102,1,true));assert.equal(free.app.spots[0].x_um,free.s.x_um+102);assert.equal(free.app.spots[0].y_um,free.s.y_um+1);
 });
+
+// Same 1050 outlined grains and 350 registered spots as viewer-performance:279.
+// Time the actual placement functions; browser DOM flush/paint is deliberately
+// measured only by the unchanged browser performance assertions.
+test('large browser fixture: actual placement handlers retain geometry and registered records',async t=>{
+  const {printBrowserFixture}=await import('../../../scripts/perf/print-browser-fixture.mjs');
+  const {spotSample}=await import('./grain-owners.ts'),{formatName,newId}=await import('./spots.ts');
+  const fixture=readFileSync(new URL('../../e2e/support/viewer-perf.ts',import.meta.url),'utf8');
+  const body=fixture.slice(fixture.indexOf('  const width ='),fixture.indexOf('  const files ='));
+  const makeFixture=new Function('project',ts.transpileModule(body+'\nreturn {grains,spots};',{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText);
+  const {grains,spots}=makeFixture(printBrowserFixture().project),original=structuredClone({grains,spots});
+  const app={spots,grains:{a:grains},tool:'spot',busy:false,diameter:80,selection:[],settings:{snap:true,user:''},nextN:351,checkpoint(){}};
+  const index=new SnapIndex(grains,80),times=[];
+  const env={app,current:()=>app,grains,owners:new Map(),sample:'synthetic',areaId:'a',ro:false,isViewer:false,editImage:false,imageTool:null,
+    spotAfterGrain:null,umPerPx:1,k:10,snapHint:null,spotSample,formatName,newId,now:()=>'',patternFor:()=>'{sample}_{n}',
+    grainAt,areaLabel:()=> 'A1',get nextRun(){return app.nextN;},get previousSpot(){return app.spots.at(-1);},snapIndex:index,
+    timed:(_name,run)=>{const start=performance.now();try{return run();}finally{times.push(performance.now()-start);}},
+    setSpotSelection(sel){app.selection=sel.ids;},};
+  env.snapped=bind(env,'  function snapped(', '  // ---- pointer', 'snapped');
+  env.makeSpot=bind(env,'  function makeSpot(', '  function addSpot(', 'makeSpot');
+  env.addSpot=bind(env,'  function addSpot(', '  function updateSpot(', 'addSpot');
+  // The following function also contains unrelated tool branches; it runs the
+  // genuine spot branch, not a replica of its placement calculations.
+  env.click=bind(env,'  async function click(', '  async function finishLasso(', 'click');
+  for(const grain of grains.filter((_,i)=>i%3!==0).slice(0,12)) {
+    await env.click({x:grain.centroid_um[0],y:grain.centroid_um[1],ev:{altKey:false}});
+    const placed=app.spots.at(-1);
+    assert.equal(placed.grain_id,grain.id);assert.equal(placed.grain_number,grain.number);
+    assert.deepEqual([placed.x_um,placed.y_um],grain.centroid_um);assert.equal(placed.diameter_um,80);
+  }
+  assert.equal(app.spots.length,362);assert.deepEqual(grains,original.grains);assert.deepEqual(app.spots.slice(0,350),original.spots);
+  times.sort((a,b)=>a-b);t.diagnostic(`12 placement CPU calls: p95 ${times.at(-1).toFixed(3)} ms; no DOM timing inferred`);
+});

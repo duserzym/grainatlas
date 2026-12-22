@@ -146,7 +146,9 @@ for (const packing of ['lines', 'packed']) {
     await page.getByTestId('move-labels').check();
     const handle = page.getByTestId('spot-label-handle').first(), b = await handle.boundingBox();
     await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2); await page.mouse.down();
-    await page.mouse.move(b!.x + b!.width / 2 + 15, b!.y + b!.height / 2 + 12, { steps: 6 }); await page.mouse.up();
+    // The modern solver puts this label left of its marker. Drag farther into
+    // that blank frame, rather than deliberately covering the fixed spot.
+    await page.mouse.move(b!.x + b!.width / 2 - 15, b!.y + b!.height / 2 + 12, { steps: 6 }); await page.mouse.up();
     await expect(page.getByTestId('spot-label-handle').first()).toHaveAttribute('data-pin', 'true');
     const pinned = await registration(page);
     await expectLabelCounts(page);

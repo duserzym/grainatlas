@@ -3,6 +3,24 @@ mod support;
 use serde_json::{Value, json};
 
 #[test]
+fn display_toned_png_exports_use_the_display_encoder_without_changing_pixels() {
+    use grainatlas_core::photometric::{ToneParams, tone};
+    let (session, _, pixels) = support::synthetic();
+    let params = ToneParams { exposure: -0.7, contrast: 35.0, ..ToneParams::neutral() };
+    let lut = tone::lut(&params);
+    let expected: Vec<_> = pixels.iter().map(|v| lut[*v as usize]).collect();
+    let reference = grainatlas_core::image::encode_png_display_gray(support::W, support::H, &expected);
+    let tone = serde_json::to_string(&params).unwrap();
+    for png in [
+        session.export_png("a", &tone).unwrap(),
+        session.export_png_enhanced("a", &tone, r#"{"denoise":false,"sharpen":false}"#, "[]").unwrap(),
+    ] {
+        assert_eq!(png, reference, "both exports carry the display encoder's colour metadata");
+        assert_eq!(image::load_from_memory(&png).unwrap().to_luma8().as_raw(), &expected);
+    }
+}
+
+#[test]
 fn staged_full_result_is_byte_identical_and_preview_keeps_geometry() {
     for strip in [false, true] {
         let (session, project) = support::print_edit();
@@ -33,7 +51,7 @@ fn staged_full_result_is_byte_identical_and_preview_keeps_geometry() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(rects(&preview), rects(&original));
-        assert_ne!(preview["pages"], original["pages"]);
+        assert_eq!(preview["pages"], original["pages"], "explicit processing must match in preview and output");
         let id = preview["job_id"].as_u64().unwrap() as usize;
         assert!(session.print_task(id, "pdf_begin", 0).is_err());
         for page in 0..preview["pages"].as_array().unwrap().len() {
@@ -165,4 +183,18 @@ fn whole_and_older_layout_previews_export_the_original_full_pixels() {
         serde_json::from_str::<Value>(&before).unwrap(),
         serde_json::from_slice::<Value>(&session.print_task(id, "full", 0).unwrap()).unwrap()
     );
+}
+
+#[test]
+fn host_plan_rejects_invalid_per_sample_scale_before_rendering() {
+    let (session,project)=support::print_edit();
+    let ui=&project.extra["grainatlas_ui"];
+    let grains=ui["grains"].to_string();let tone=ui["tone"].to_string();
+    let original:Value=serde_json::from_str(&session.print_sheets(r#"{"um_per_mm":4}"#,&grains,&tone).unwrap()).unwrap();
+    for k in [0.0,-1.0] {
+        let mut plan=original["plan"].clone();
+        plan["sample_scales"]=json!({"A1":{"um_per_mm":k,"median_um":90,"p10_um":90,"limit":"test"}});
+        let error=session.print_plan_render(&plan.to_string(),"[]",&grains,&tone).unwrap_err();
+        assert!(error.to_string().contains("invalid plan"));
+    }
 }

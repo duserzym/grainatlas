@@ -1,3 +1,4 @@
+// Historical planner assertions explicitly use planner_version 0; v2 is tested in automatic_layout.rs.
 //! Synthetic SEM tests: cross-area ownership, two-polarity segmentation with
 //! bubble / sliver / tile-block rejection, export enhancement and print sheets.
 
@@ -579,7 +580,7 @@ fn sheets_print_owned_grains_with_a_registration() {
         kv: Some(20.0),
         ..Default::default()
     };
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         packing: TEST_PACKING.get(),
         um_per_mm: 8.0,
         min_grain_um: 0.0,
@@ -611,7 +612,7 @@ fn sheets_print_owned_grains_with_a_registration() {
     );
     // The default scale is auto: these 60 um grains print at a median of 15 mm or more.
     let auto = sheets::sheets(
-        &SheetParams {
+        &SheetParams { planner_version: 0,
             um_per_mm: 0.0,
             ..p.clone()
         },
@@ -652,7 +653,7 @@ fn sheets_print_owned_grains_with_a_registration() {
         })
         .collect();
     let bse = sheets::sheets(
-        &SheetParams {
+        &SheetParams { planner_version: 0,
             um_per_mm: 0.0,
             ..p.clone()
         },
@@ -906,7 +907,7 @@ fn both_packings(test: impl Fn()) {
 }
 
 fn fast_sheets() -> SheetParams {
-    SheetParams {
+    SheetParams { planner_version: 0,
         packing: TEST_PACKING.get(),
         um_per_mm: 8.0,
         min_grain_um: 0.0,
@@ -964,7 +965,7 @@ fn field_sheets_at_pixel(
     let own = ownership::assign(recs, gs, &OwnershipParams::default());
     let result = sheets::sheets(p, &areas, gs, &own, &SheetMeta::default());
     if p.packing == Packing::Lines {
-        let packed = sheets::sheets(&SheetParams { packing: Packing::Packed, ..p.clone() }, &areas, gs, &own, &SheetMeta::default());
+        let packed = sheets::sheets(&SheetParams { planner_version: 0, packing: Packing::Packed, ..p.clone() }, &areas, gs, &own, &SheetMeta::default());
         same_cut(&result, &packed);
         assert_packed_blocks(&packed);
     }
@@ -989,7 +990,7 @@ fn field_sheets_at_pixel(
         .collect();
     assert_eq!(
         sheets::audit(&result.registration, &printed, &areas),
-        sheets::Audit {
+        sheets::Audit { unplaced:0,
             cut: 0,
             twice: 0,
             unmarked: 0,
@@ -1163,7 +1164,7 @@ fn dense_two_dimensional_context_stays_in_one_band() {
 #[test]
 fn sparse_orphans_stay_separate_when_a_join_is_expensive() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 200.0,
         ..fast_sheets()
     };
@@ -1210,7 +1211,7 @@ fn long_empty_stretches_are_separate_nonoverlapping_clusters() {
 #[test]
 fn wide_cluster_prefers_the_final_ten_percent_and_repeats_context() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 500.0,
         overlap_um: 180.0,
         ..fast_sheets()
@@ -1277,7 +1278,7 @@ fn wide_cluster_prefers_the_final_ten_percent_and_repeats_context() {
 fn cuts_keep_minimum_owned_groups_at_heads_and_tails() {
     for (d, prefill) in [(0, false), (1, false), (0, true)] {
         let step = if d == 0 { 600.0 } else { 260.0 };
-        let p = SheetParams {
+        let p = SheetParams { planner_version: 0,
             context_um: step,
             overlap_um: 80.0,
             ..fast_sheets()
@@ -1336,7 +1337,7 @@ fn cuts_keep_minimum_owned_groups_at_heads_and_tails() {
         }
         // A cluster too small to form two groups still permits small pieces.
         let step = if d == 0 { 1000.0 } else { 500.0 };
-        let p = SheetParams {
+        let p = SheetParams { planner_version: 0,
             context_um: step,
             ..p
         };
@@ -1384,7 +1385,7 @@ fn empty_repeated_strips_widen_to_show_and_register_a_neighbour() {
         // Keep the first vertical cut at the original test capacity despite the
         // shorter header, so it still exercises an initially empty strip.
         // The wider spacing needs room for three owners and both strips.
-        let p = SheetParams {
+        let p = SheetParams { planner_version: 0,
             context_um: context,
             margin_mm: if d == 1 { 16.0 } else { 8.0 },
             um_per_mm: if step > 400.0 { 18.0 } else { 8.0 },
@@ -1557,7 +1558,7 @@ fn svg_scale_bars_stay_in_owned_space_outside_repeated_strips() {
 #[test]
 fn cut_uses_the_nearest_empty_column_that_is_wide_enough() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 500.0,
         overlap_um: 180.0,
         ..fast_sheets()
@@ -1590,7 +1591,7 @@ fn cut_uses_the_nearest_empty_column_that_is_wide_enough() {
 #[test]
 fn cut_pieces_follow_their_own_grains_on_a_wandering_row() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         pad_um: 22.2,
         ..fast_sheets()
     };
@@ -1661,7 +1662,7 @@ fn auto_overlap_is_the_larger_of_reference_size_and_a_third_of_context() {
         .collect();
     let reference = segment::filter::reference_size(&gs);
     for (context, floor) in [(0.0, 420.0), (0.0, 1.0), (100.0, 420.0), (600.0, 420.0)] {
-        let p = SheetParams {
+        let p = SheetParams { planner_version: 0,
             context_um: context,
             gap_break_um: floor,
             ..fast_sheets()
@@ -1689,7 +1690,7 @@ fn auto_overlap_is_the_larger_of_reference_size_and_a_third_of_context() {
 #[test]
 fn orphan_joins_a_cluster_that_already_needs_cuts() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 100.0,
         ..fast_sheets()
     };
@@ -1739,7 +1740,7 @@ fn orphan_joins_a_cluster_that_already_needs_cuts() {
 
 #[test]
 fn wide_tall_clusters_cut_width_before_local_height() {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 200.0,
         overlap_um: 80.0,
         ..fast_sheets()
@@ -1762,7 +1763,7 @@ fn wide_tall_clusters_cut_width_before_local_height() {
 #[test]
 fn crossing_cuts_keep_each_centroid_owner_whole() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 100.0,
         overlap_um: 70.0,
         ..fast_sheets()
@@ -1799,7 +1800,7 @@ fn crossing_cuts_keep_each_centroid_owner_whole() {
 
 #[test]
 fn whole_cluster_spends_a_new_line_and_bands_never_mix_areas() {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 100.0,
         min_group: 3,
         ..fast_sheets()
@@ -1809,7 +1810,7 @@ fn whole_cluster_spends_a_new_line_and_bands_never_mix_areas() {
         .flat_map(|base| (0..17).map(move |x| grain(base + x as f64 * 80.0, 100.0, 60.0)))
         .collect();
     // Each cluster fits whole, but both plus the break cannot share one line.
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         um_per_mm: 6.0,
         ..p
     };
@@ -1849,7 +1850,7 @@ fn whole_cluster_spends_a_new_line_and_bands_never_mix_areas() {
 fn box_neighbours_and_intersecting_rectangles_merge_to_stability() {
     both_packings(|| {
     // Diagonal box gap uses max(dx, dy), not Euclidean or centroid distance.
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 50.0,
         min_group: 1,
         pad_um: 0.0,
@@ -1864,7 +1865,7 @@ fn box_neighbours_and_intersecting_rectangles_merge_to_stability() {
     assert_eq!(r.stats.clusters, 1);
     // Three initially separate rectangles. First union reaches the third,
     // even though none of its grains are neighbours of that third cluster.
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 10.0,
         min_group: 1,
         pad_um: 80.0,
@@ -1879,7 +1880,7 @@ fn box_neighbours_and_intersecting_rectangles_merge_to_stability() {
     assert_eq!((r.stats.clusters, r.stats.bands), (1, 1));
     // A cheap orphan join can still reach another retained rectangle.
     // Intersection merging runs after omission and restores property 4.
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 100.0,
         min_group: 3,
         ..fast_sheets()
@@ -1898,7 +1899,7 @@ fn box_neighbours_and_intersecting_rectangles_merge_to_stability() {
 
 #[test]
 fn cluster_order_follows_the_long_axis_and_auto_context_uses_reference_size() {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 10.0,
         min_group: 1,
         pad_um: 0.0,
@@ -1912,14 +1913,14 @@ fn cluster_order_follows_the_long_axis_and_auto_context_uses_reference_size() {
     let gs: Vec<_> = (0..6)
         .map(|i| grain(150.0 + i as f64 * 500.0, 150.0, 140.0))
         .collect();
-    let auto = SheetParams {
+    let auto = SheetParams { planner_version: 0,
         gap_break_um: 1.0,
         min_group: 1,
         ..fast_sheets()
     };
     let r = single_field(&auto, 3000, 400, gs.clone());
     assert_eq!(r.stats.clusters, 1, "3r links a 360 um box gap");
-    let explicit = SheetParams {
+    let explicit = SheetParams { planner_version: 0,
         context_um: 350.0,
         ..auto.clone()
     };
@@ -1929,7 +1930,7 @@ fn cluster_order_follows_the_long_axis_and_auto_context_uses_reference_size() {
             .clusters,
         6
     );
-    let floor = SheetParams {
+    let floor = SheetParams { planner_version: 0,
         gap_break_um: 600.0,
         ..auto
     };
@@ -1977,7 +1978,7 @@ fn old_sheet_json_defaults_and_audit_checks_ownership_not_visibility() {
     reg.bands.push(old);
     assert_eq!(
         sheets::audit(&reg, &printed, &areas),
-        sheets::Audit {
+        sheets::Audit { unplaced:0,
             cut: 0,
             twice: 1,
             unmarked: 0,
@@ -1988,7 +1989,7 @@ fn old_sheet_json_defaults_and_audit_checks_ownership_not_visibility() {
     reg.bands[1].grains.clear();
     assert_eq!(
         sheets::audit(&reg, &printed, &areas),
-        sheets::Audit {
+        sheets::Audit { unplaced:0,
             cut: 0,
             twice: 0,
             unmarked: 1,
@@ -1999,7 +2000,7 @@ fn old_sheet_json_defaults_and_audit_checks_ownership_not_visibility() {
     reg.bands[1].context = reg.bands[0].grains.clone();
     assert_eq!(
         sheets::audit(&reg, &printed, &areas),
-        sheets::Audit { bands_overlapping: 1, ..Default::default() }
+        sheets::Audit { unplaced:0, bands_overlapping: 1, ..Default::default() }
     );
     reg.bands[0].mosaic_rect_um[2] = g.bbox_um[2] - 0.1;
     assert_eq!(
@@ -2057,7 +2058,7 @@ fn oversized_clusters_use_remaining_space_only_above_forty_percent() {
 #[test]
 fn fractional_scale_and_pixels_keep_the_translation_exact() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         um_per_mm: 5.7,
         pad_um: 22.2,
         context_um: 250.0,
@@ -2086,7 +2087,7 @@ fn fractional_scale_and_pixels_keep_the_translation_exact() {
 #[test]
 fn diagonal_cluster_retains_context_when_slices_have_empty_sides() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 200.0,
         overlap_um: 100.0,
         ..fast_sheets()
@@ -2249,7 +2250,7 @@ fn sizes(n: usize, median: f64, p10: f64) -> Vec<f64> {
 
 #[test]
 fn auto_scale_prints_the_median_grain_at_the_target_on_a_round_scale() {
-    let spots = sheets::SheetParams::default().spot_sizes_um;
+    let spots = sheets::SheetParams { planner_version: 0, ..SheetParams::default() }.spot_sizes_um;
     let (cl, bse) = (sheets::AUTO_TARGET_CL_MM, sheets::AUTO_TARGET_BSE_MM);
     // (mount, median, 10th percentile of the printed grains in um, target, expected um per mm),
     // represented by synthetic distributions. Zircon mount 2 uses 8 um/mm;
@@ -2329,7 +2330,7 @@ fn sheet_scale_reads_auto_or_a_number() {
             .contains(r#""um_per_mm":"auto""#)
     );
     assert!(
-        serde_json::to_string(&SheetParams {
+        serde_json::to_string(&SheetParams { planner_version: 0,
             um_per_mm: 12.5,
             ..p
         })
@@ -2342,9 +2343,9 @@ fn sheet_scale_reads_auto_or_a_number() {
 #[test]
 fn strays_are_reported_after_orphan_merging_and_never_become_targets() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 100.0,
-        min_cluster_grains: SheetParams::default().min_cluster_grains,
+        min_cluster_grains: SheetParams { planner_version: 0, ..SheetParams::default() }.min_cluster_grains,
         ..fast_sheets()
     };
     let mut gs: Vec<_> = (0..6)
@@ -2402,7 +2403,7 @@ fn strays_are_reported_after_orphan_merging_and_never_become_targets() {
     assert!(result.pages[0].contains("10 strays left off"));
     assert_eq!(gs, original, "layout never changes the project's grains");
     let disabled = single_field(
-        &SheetParams {
+        &SheetParams { planner_version: 0,
             min_cluster_grains: 0,
             ..p.clone()
         },
@@ -2427,7 +2428,7 @@ fn strays_are_reported_after_orphan_merging_and_never_become_targets() {
 #[test]
 fn stray_rule_preserves_small_areas_and_all_largest_ties() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 100.0,
         min_cluster_grains: 5,
         ..fast_sheets()
@@ -2458,7 +2459,7 @@ fn stray_rule_preserves_small_areas_and_all_largest_ties() {
 #[test]
 fn wide_cluster_with_a_sparse_bottom_slice_stays_inside_the_body() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 1400.0,
         overlap_um: 100.0,
         ..fast_sheets()
@@ -2509,7 +2510,7 @@ fn audit_detects_a_band_outside_paper_even_when_mosaic_owners_are_whole() {
         let audit = sheets::audit(&result.registration, &[vec![&g]], &areas);
         assert_eq!(
             audit,
-            sheets::Audit {
+            sheets::Audit { unplaced:0,
                 outside_body: 1,
                 ..Default::default()
             }
@@ -2543,7 +2544,7 @@ fn fill_measures_image_area_and_mean_occupied_line_width() {
 
 #[test]
 fn a_narrow_height_remainder_shares_its_line_with_the_next_width_piece() {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 1200.0,
         overlap_um: 100.0,
         ..fast_sheets()
@@ -2572,7 +2573,7 @@ fn fitting_a_height_slice_marks_context_clipped_at_its_side_edge() {
     both_packings(|| {
     // This fixture deliberately permits a heavily repeated height slice to test
     // the side-edge hatch independently of the default panel-worth limit.
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 1000.0,
         overlap_um: 100.0,
         max_repeated_fraction: 1.0,
@@ -2613,7 +2614,7 @@ fn fitting_a_height_slice_marks_context_clipped_at_its_side_edge() {
 #[test]
 fn orphan_joins_are_bounded_by_grain_gap_and_rectangle_growth() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 100.0,
         min_cluster_grains: 5,
         ..fast_sheets()
@@ -2634,7 +2635,7 @@ fn orphan_joins_are_bounded_by_grain_gap_and_rectangle_growth() {
         let mut gs = host.clone();
         gs.push(grain(2000.0, 280.0, 60.0));
         let r = single_field(
-            &SheetParams {
+            &SheetParams { planner_version: 0,
                 paper: paper.into(),
                 ..p.clone()
             },
@@ -2650,7 +2651,7 @@ fn orphan_joins_are_bounded_by_grain_gap_and_rectangle_growth() {
 #[test]
 fn rectangle_merging_cannot_rescue_a_far_disconnected_stray() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 100.0,
         min_cluster_grains: 5,
         ..fast_sheets()
@@ -2680,7 +2681,7 @@ fn rectangle_merging_cannot_rescue_a_far_disconnected_stray() {
             .all(|g| g.id != far.id))
     );
     let disabled = single_field(
-        &SheetParams {
+        &SheetParams { planner_version: 0,
             min_cluster_grains: 0,
             ..p
         },
@@ -2798,7 +2799,7 @@ fn audit_uses_the_sheet_body_before_its_legacy_envelope() {
 #[test]
 fn registration_filename_is_the_exact_footer_and_export_name() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         registration_file: "mount_A_print_registration.json".into(),
         ..fast_sheets()
     };
@@ -2814,7 +2815,7 @@ fn registration_filename_is_the_exact_footer_and_export_name() {
 #[test]
 fn empty_epoxy_counts_empty_rows_without_counting_artifacts_as_targets() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 1000.0,
         ..fast_sheets()
     };
@@ -2840,7 +2841,7 @@ fn empty_epoxy_counts_empty_rows_without_counting_artifacts_as_targets() {
 #[test]
 fn compact_map_keeps_six_asymmetrically_spaced_labels_inside_its_box() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 600.0,
         ..fast_sheets()
     };
@@ -2919,7 +2920,7 @@ fn compact_map_keeps_six_asymmetrically_spaced_labels_inside_its_box() {
 #[test]
 fn a_mostly_repeated_height_tail_moves_the_width_piece_whole() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 650.0,
         overlap_um: 140.0,
         min_cluster_grains: 5,
@@ -2945,7 +2946,7 @@ fn a_mostly_repeated_height_tail_moves_the_width_piece_whole() {
     let grains = BTreeMap::from([(first.id.clone(), prefill), (second.id.clone(), gs)]);
     let recs = [first, second];
     let permissive = field_sheets(
-        &SheetParams {
+        &SheetParams { planner_version: 0,
             max_repeated_fraction: 1.0,
             ..p.clone()
         },
@@ -2994,7 +2995,7 @@ fn a_few_owner_tail_moves_the_cut_earlier_in_either_direction() {
     both_packings(|| {
     for d in 0..2 {
         let step = if d == 0 { 340.0 } else { 140.0 };
-        let p = SheetParams {
+        let p = SheetParams { planner_version: 0,
             context_um: step,
             overlap_um: 80.0,
             min_cut_grains: 5,
@@ -3030,7 +3031,7 @@ fn a_few_owner_tail_moves_the_cut_earlier_in_either_direction() {
 fn a_forced_cut_keeps_every_owner_once_and_marks_the_context() {
     both_packings(|| {
     for (min_cut_grains, max_repeated_fraction) in [(5, 1.0 / 3.0), (0, 0.01)] {
-        let p = SheetParams {
+        let p = SheetParams { planner_version: 0,
             min_cut_grains,
             max_repeated_fraction,
             context_um: 1000.0,
@@ -3115,7 +3116,7 @@ fn panel_worth_fields_default_for_older_json() {
 #[test]
 fn repeated_fill_counts_intersecting_strips_once_and_weights_band_area() {
     both_packings(|| {
-    let p = SheetParams {
+    let p = SheetParams { planner_version: 0,
         context_um: 150.0,
         overlap_um: 100.0,
         ..fast_sheets()
@@ -3210,7 +3211,7 @@ fn golden_mount() -> (SheetParams, Vec<AreaRecord>, BTreeMap<String, Vec<Grain>>
             id += 1;
         }
     }
-    let p = SheetParams { paper: "letter".into(), context_um: 140.0, min_cluster_grains: 3, printed: "2000-01-01".into(), ..fast_sheets() };
+    let p = SheetParams { planner_version: 0, paper: "letter".into(), context_um: 140.0, min_cluster_grains: 3, printed: "2000-01-01".into(), ..fast_sheets() };
     (p, recs, gs)
 }
 
@@ -3234,7 +3235,9 @@ fn sheets_golden_registration_and_svg() {
     assert_eq!(serde_json::to_string(&first.stats).unwrap(), r#"{"sheets":5,"bands":7,"grains":46,"duplicates":0,"filtered":0,"artifacts":0,"stripped":0,"strip_refused":0,"isolated":0,"cuts":3,"forced_cuts":0,"worst_repeated_fraction":0.12809845647733323,"clusters":4,"strays":1,"fill":{"band_area":0.059378137922701114,"line_width":0.31716654011642625,"repeated":0.05906137184115524,"empty_epoxy":0.13949458483754512},"header_mm":[50.0,50.0],"height_budget":[{"sheet":1,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":4635.84,"band_mm2":5021.25,"empty_epoxy_mm2":0.0,"blank_below_mm":100.30000000000001,"blank_right_mm2":1827.1499999999996,"other_line_mm2":0.0},{"sheet":2,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1755.0,"empty_epoxy_mm2":523.25,"blank_below_mm":0.10000000000002274,"blank_right_mm2":33804.0,"other_line_mm2":0.0},{"sheet":3,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1737.125,"empty_epoxy_mm2":523.25,"blank_below_mm":1.4750000000000227,"blank_right_mm2":33459.7,"other_line_mm2":0.0},{"sheet":4,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":1751.75,"empty_epoxy_mm2":523.25,"blank_below_mm":0.35000000000002274,"blank_right_mm2":33741.399999999994,"other_line_mm2":0.0},{"sheet":5,"header_mm2":13169.999999999998,"footer_margins_mm2":9249.200000000003,"labels_notes_mm2":2317.92,"band_mm2":988.0,"empty_epoxy_mm2":0.0,"blank_below_mm":122.10000000000001,"blank_right_mm2":2239.4059999999995,"other_line_mm2":196.7940000000001}],"bands_outside_body":0,"grains_cut":0,"grains_twice":0,"grains_unmarked":0}"#);
     // Re-recorded when each sample started a new sheet (three samples, five sheets); compare bytes, including field order.
     assert_eq!(registration, r#"{"project_uuid":null,"project_path":"","frame":"print_sheet","note":"paper sheet <-> grainatlas mosaic; not the laser stage registration","package":"","project":"","paper":"letter landscape 279.4 x 215.9 mm","paper_mm":[279.4,215.9],"um_per_mm":8.0,"scale":"fixed","sheet_origin":"sheet top-left corner, mm, y down","mapping":"mosaic_um = mosaic_rect_um[0:2] + (sheet_mm - sheet_rect_mm[0:2]) * um_per_mm","registration_file":"_print_registration.json","body_rect_mm":[8.0,59.0,271.4,202.9],"sheet_bodies":[{"sheet":1,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":2,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":3,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":4,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]},{"sheet":5,"header_mm":50.0,"body_rect_mm":[8.0,59.0,271.4,202.9]}],"strays":[{"area":"A1","id":"00000000-0000-0000-0000-000000000015","number":21,"eq_diameter_um":67.70275002573075,"centroid_um":[200.0,800.0],"bbox_um":[170.0,770.0,230.0,830.0]}],"bands":[{"sheet":1,"sample":"zr-1","area":"A1","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000000d","number":13},{"id":"00000000-0000-0000-0000-00000000000c","number":12},{"id":"00000000-0000-0000-0000-00000000000b","number":11},{"id":"00000000-0000-0000-0000-00000000000a","number":10},{"id":"00000000-0000-0000-0000-000000000009","number":9},{"id":"00000000-0000-0000-0000-000000000008","number":8},{"id":"00000000-0000-0000-0000-000000000007","number":7},{"id":"00000000-0000-0000-0000-000000000006","number":6},{"id":"00000000-0000-0000-0000-000000000005","number":5},{"id":"00000000-0000-0000-0000-000000000004","number":4},{"id":"00000000-0000-0000-0000-000000000003","number":3},{"id":"00000000-0000-0000-0000-000000000002","number":2},{"id":"00000000-0000-0000-0000-000000000001","number":1}],"context":[{"id":"00000000-0000-0000-0000-00000000000e","number":14}],"repeated_um":[[1982.2399999999998,48.0,2050.0,152.0]],"cut_sources":["width"],"sheet_rect_mm":[8.0,63.6,258.25,76.6],"mosaic_rect_um":[48.0,48.0,2050.0,152.0],"background":"kept"},{"sheet":1,"sample":"zr-1","area":"A1","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000014","number":20},{"id":"00000000-0000-0000-0000-000000000013","number":19},{"id":"00000000-0000-0000-0000-000000000012","number":18},{"id":"00000000-0000-0000-0000-000000000011","number":17},{"id":"00000000-0000-0000-0000-000000000010","number":16},{"id":"00000000-0000-0000-0000-00000000000f","number":15},{"id":"00000000-0000-0000-0000-00000000000e","number":14}],"context":[{"id":"00000000-0000-0000-0000-00000000000d","number":13}],"repeated_um":[[1914.0,48.0,1982.2399999999998,152.0]],"cut_sources":["width"],"sheet_rect_mm":[8.0,85.39999999999999,144.0,98.39999999999999],"mosaic_rect_um":[1914.0,48.0,3002.0,152.0],"background":"kept"},{"sheet":2,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000001c","number":7},{"id":"00000000-0000-0000-0000-00000000001b","number":6},{"id":"00000000-0000-0000-0000-00000000001a","number":5},{"id":"00000000-0000-0000-0000-000000000019","number":4},{"id":"00000000-0000-0000-0000-000000000018","number":3},{"id":"00000000-0000-0000-0000-000000000017","number":2},{"id":"00000000-0000-0000-0000-000000000016","number":1}],"context":[{"id":"00000000-0000-0000-0000-00000000001d","number":8}],"repeated_um":[[48.0,1060.2972499742693,152.0,1128.0]],"cut_sources":["height_line"],"sheet_rect_mm":[8.0,63.6,21.0,198.6],"mosaic_rect_um":[48.0,48.0,152.0,1128.0],"background":"kept"},{"sheet":3,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000022","number":13},{"id":"00000000-0000-0000-0000-000000000021","number":12},{"id":"00000000-0000-0000-0000-000000000020","number":11},{"id":"00000000-0000-0000-0000-00000000001f","number":10},{"id":"00000000-0000-0000-0000-00000000001e","number":9},{"id":"00000000-0000-0000-0000-00000000001d","number":8}],"context":[{"id":"00000000-0000-0000-0000-00000000001c","number":7},{"id":"00000000-0000-0000-0000-000000000023","number":14}],"repeated_um":[[48.0,992.0,152.0,1060.2972499742693],[48.0,1992.3600000000001,152.0,2061.0]],"cut_sources":["height_line","height_line"],"sheet_rect_mm":[8.0,63.6,21.0,197.225],"mosaic_rect_um":[48.0,992.0,152.0,2061.0],"background":"kept"},{"sheet":4,"sample":"zr-2","area":"A2","row":1,"grains":[{"id":"00000000-0000-0000-0000-000000000029","number":20},{"id":"00000000-0000-0000-0000-000000000028","number":19},{"id":"00000000-0000-0000-0000-000000000027","number":18},{"id":"00000000-0000-0000-0000-000000000026","number":17},{"id":"00000000-0000-0000-0000-000000000025","number":16},{"id":"00000000-0000-0000-0000-000000000024","number":15},{"id":"00000000-0000-0000-0000-000000000023","number":14}],"context":[{"id":"00000000-0000-0000-0000-000000000022","number":13}],"repeated_um":[[48.0,1924.0,152.0,1992.3600000000001]],"cut_sources":["height_line","height_line"],"sheet_rect_mm":[8.0,63.6,21.0,198.35],"mosaic_rect_um":[48.0,1924.0,152.0,3002.0],"background":"kept"},{"sheet":5,"sample":"zr-3","area":"A3","row":1,"grains":[{"id":"00000000-0000-0000-0000-00000000002c","number":3},{"id":"00000000-0000-0000-0000-00000000002a","number":1},{"id":"00000000-0000-0000-0000-00000000002b","number":2}],"context":[],"repeated_um":[],"cut_sources":[],"sheet_rect_mm":[8.0,63.6,46.0,76.6],"mosaic_rect_um":[48.0,148.0,352.0,252.0],"background":"kept"},{"sheet":5,"sample":"zr-3","area":"A3","row":2,"grains":[{"id":"00000000-0000-0000-0000-00000000002f","number":6},{"id":"00000000-0000-0000-0000-00000000002d","number":4},{"id":"00000000-0000-0000-0000-00000000002e","number":5}],"context":[],"repeated_um":[],"cut_sources":[],"sheet_rect_mm":[61.138000000000005,63.6,99.138,76.6],"mosaic_rect_um":[948.0,148.0,1252.0,252.0],"background":"kept"}]}"#);
-    assert_eq!(hashes, ["46ff8d45286659ea48dc4f21daf99f4eb723b85152f9c33824d5f52461c79bfc", "0c7dbf0c26d9b601beec99f1da502f3bd2e646c62d9ce9e961e80aeeb419a43d", "0f1bb39b22dd1327c867bda326915911acdb9c844b92f2d212bd61ce88705539", "754d34821d98e0a515d6537aed8c463ceafbeb8bf6e8cdf85d6011b02bcc1bd5", "c35e67c39c9da694fbbf9dddccfcf140bb1ab194bf567d38da7f7f52c7a9b1e3"]);
+    // Compact metadata footer and inward corner ticks are intentional print changes;
+    // legacy geometry, statistics and registration above remain byte-exact.
+    assert_eq!(hashes, ["1b8c6aadac6b68f67a75c587e4db07ebb61003c2efba6c3896b01e465370e00f", "24843c10810cfadfff8b1bad86379707fe53fa9559aba27071c672ae372eba56", "6fedc1b76257ccc7bb0c98daf406819f9dcbf0409b3c4cc723c9f1f1878a87ed", "8a821325951a92529542e5bca2edfcd0f4c4f32461c5991f597a7561da8c5ddd", "8ebae9355e84ffe1c7e024614c9f616c8b50d7d384a10048c26fa4a39db9810c"]);
 }
 
 #[test]
@@ -3351,7 +3354,7 @@ fn packed_preserves_the_cut_mapping_and_bytes_across_runs() {
     let (p, recs, gs) = golden_mount();
     let lines = field_sheets(&p, &recs, &gs);
     assert!(lines.stats.sheets >= 3);
-    let p = SheetParams { packing: Packing::Packed, ..p };
+    let p = SheetParams { planner_version: 0, packing: Packing::Packed, ..p };
     let packed = field_sheets(&p, &recs, &gs);
     same_cut(&lines, &packed);
     assert!(packed.stats.sheets <= lines.stats.sheets);
@@ -3371,7 +3374,7 @@ fn packed_preserves_the_cut_mapping_and_bytes_across_runs() {
 fn packed_fills_space_below_short_two_thirds_width_bands() {
     // Lines pair a short wide band with a tall narrow band. Packing can stack
     // short bands beside tall ones without changing a single mosaic crop.
-    let p = SheetParams { paper: "letter".into(), context_um: 2200.0, printed: "2000-01-01".into(), ..fast_sheets() };
+    let p = SheetParams { planner_version: 0, paper: "letter".into(), context_um: 2200.0, printed: "2000-01-01".into(), ..fast_sheets() };
     let mut recs = Vec::new();
     let mut gs = BTreeMap::new();
     for i in 0..16 {
@@ -3385,7 +3388,7 @@ fn packed_fills_space_below_short_two_thirds_width_bands() {
     }
     let lines = field_sheets(&p, &recs, &gs);
     assert!(lines.stats.sheets >= 3);
-    let packed = field_sheets(&SheetParams { packing: Packing::Packed, ..p }, &recs, &gs);
+    let packed = field_sheets(&SheetParams { planner_version: 0, packing: Packing::Packed, ..p }, &recs, &gs);
     same_cut(&lines, &packed);
     assert!(packed.stats.sheets < lines.stats.sheets, "{} packed, {} lines", packed.stats.sheets, lines.stats.sheets);
     assert_packed_blocks(&packed);
@@ -3433,7 +3436,7 @@ fn packing_json_defaults_and_unknown_modes_are_clear() {
 #[test]
 fn registration_audit_detects_image_and_label_block_overlaps() {
     let (p, recs, gs) = golden_mount();
-    let r = field_sheets(&SheetParams { packing: Packing::Packed, ..p }, &recs, &gs);
+    let r = field_sheets(&SheetParams { planner_version: 0, packing: Packing::Packed, ..p }, &recs, &gs);
     // Geometry auditing also works without source pixels, targets or area records.
     let mut reg: sheets::PrintRegistration = serde_json::from_str(&serde_json::to_string(&r.registration).unwrap()).unwrap();
     assert_eq!(sheets::audit(&reg, &[], &[]).bands_overlapping, 0);
@@ -3466,9 +3469,9 @@ fn packed_block_sizes_cover_labels_underlines_and_gap_marks() {
     let mut rec = area("A1", "zr-1", 0.0, 2400, 300);
     rec.sample = "zr-12345678901234567890".into();
     let gs = BTreeMap::from([(rec.id.clone(), vec![grain(100.0, 100.0, 60.0), grain(2000.0, 100.0, 60.0)])]);
-    let p = SheetParams { context_um: 100.0, ..fast_sheets() };
+    let p = SheetParams { planner_version: 0, context_um: 100.0, ..fast_sheets() };
     let lines = field_plan(&p, std::slice::from_ref(&rec), &gs);
-    let packed = field_plan(&SheetParams { packing: Packing::Packed, ..p.clone() }, std::slice::from_ref(&rec), &gs);
+    let packed = field_plan(&SheetParams { planner_version: 0, packing: Packing::Packed, ..p.clone() }, std::slice::from_ref(&rec), &gs);
     assert_eq!(lines.strips.len(), 2);
     assert!(lines.strips[0].bands.last().unwrap().gap_after_um.is_some());
     assert!(!lines.strips[1].labelled);
@@ -3491,7 +3494,7 @@ fn packed_block_sizes_cover_labels_underlines_and_gap_marks() {
     }
     let json = serde_json::to_string(&packed).unwrap();
     assert_eq!(packed, serde_json::from_str::<sheets::SheetPlan>(&json).unwrap());
-    assert_packed_blocks(&field_sheets(&SheetParams { packing: Packing::Packed, ..p }, &[rec], &gs));
+    assert_packed_blocks(&field_sheets(&SheetParams { planner_version: 0, packing: Packing::Packed, ..p }, &[rec], &gs));
 }
 
 #[test]
@@ -3500,11 +3503,11 @@ fn packed_every_bands_strip_draws_its_sample_and_area_labels() {
     rec.name = "A1".into();
     let recs = [rec];
     let gs = BTreeMap::from([(recs[0].id.clone(), vec![grain(100.0, 100.0, 60.0), grain(2000.0, 100.0, 60.0)])]);
-    let p = SheetParams { context_um: 100.0, ..fast_sheets() };
+    let p = SheetParams { planner_version: 0, context_um: 100.0, ..fast_sheets() };
     let lines = field_plan(&p, &recs, &gs);
     let line = lines.lines.as_ref().unwrap().iter().find(|l| l.strips.iter().any(|&i| !lines.strips[i].labelled)).unwrap();
     assert!(line.strips.iter().any(|&i| lines.strips[i].labelled));
-    let p = SheetParams { packing: Packing::Packed, ..p };
+    let p = SheetParams { planner_version: 0, packing: Packing::Packed, ..p };
     let plan = field_plan(&p, &recs, &gs);
     let result = field_sheets(&p, &recs, &gs);
     let mut checked = 0;
@@ -3537,7 +3540,7 @@ fn packed_oversized_images_and_labels_keep_their_scale_and_fail_bounds_audit() {
         let gs = BTreeMap::from([(rec.id.clone(), vec![g.clone()])]);
         let own = ownership::assign(std::slice::from_ref(&rec), &gs, &OwnershipParams::default());
         let areas = [SheetArea { rec: &rec, img: AreaImage { source_size_um: None, edits: None, id: &rec.id, name: &rec.name, sample: &rec.sample, w: 64, h: 64, px: &px, lut: [128; 256], um_per_px: 100.0 } }];
-        let p = SheetParams { packing: Packing::Packed, ..fast_sheets() };
+        let p = SheetParams { planner_version: 0, packing: Packing::Packed, ..fast_sheets() };
         let result = sheets::sheets(&p, &areas, &gs, &own, &SheetMeta::default());
         assert_eq!((result.stats.sheets, result.stats.bands, result.stats.grains), (1, 1, 1));
         assert!(result.stats.bands_outside_body > 0);
@@ -3610,7 +3613,7 @@ fn compact_headers_bound_many_long_labels_and_preserve_acquisition_values() {
         recs.push(rec);
     }
     for paper in ["letter", "tabloid"] {
-        let params = SheetParams { packing: Packing::Packed, paper: paper.into(), title: "Synthetic mount title with enough words to need abbreviation".into(), ..fast_sheets() };
+        let params = SheetParams { planner_version: 0, packing: Packing::Packed, paper: paper.into(), title: "Synthetic mount title with enough words to need abbreviation".into(), ..fast_sheets() };
         let areas: Vec<_> = recs.iter().map(|rec| SheetArea { rec, img: AreaImage { source_size_um: None, edits: None, id: &rec.id, name: &rec.name, sample: &rec.sample, w: 400, h: 300, px: &[], lut: [128; 256], um_per_px: 1.0 } }).collect();
         let meta = SheetMeta { instrument: "Synthetic instrument".into(), serial: "0000".into(), detector: "Synthetic detector".into(), kv: Some(15.0), emission_ua: Some(42.0), wd_mm: Some(10.0), scan: "Synthetic scan with detailed settings preserved across the compact grid column".into(), magnification: "100".into(), tile_px: Some([400, 300]), package: "Synthetic package".into(), comment: "Acquisition text stays complete even when it needs another line".into(), ..Default::default() };
         let own = ownership::assign(&recs, &gs, &OwnershipParams::default());
@@ -3684,7 +3687,7 @@ fn samples_without_geometry_keep_area_order_even_when_the_first_area_has_no_grai
         (recs[2].id.clone(), vec![grain(300.0, 300.0, 60.0)]),
     ]);
     for packing in [Packing::Lines, Packing::Packed] {
-        let plan = field_plan(&SheetParams { packing, ..fast_sheets() }, &recs, &gs);
+        let plan = field_plan(&SheetParams { planner_version: 0, packing, ..fast_sheets() }, &recs, &gs);
         assert_eq!(plan.strips.iter().map(|s| s.sample.as_str()).collect::<Vec<_>>(), ["X", "Y"]);
         assert_eq!(plan.cut_stats.grains, 2);
     }
@@ -3704,7 +3707,7 @@ fn unchanged_map_samples_without_stage_boxes_have_no_label() {
     assert!(sheets::stage_box(&recs[0]).is_none());
     let gs = recs.iter().map(|rec| (rec.id.clone(), vec![grain(300.0, 300.0, 60.0)])).collect();
     for packing in [Packing::Lines, Packing::Packed] {
-        let plan = field_plan(&SheetParams { packing, ..fast_sheets() }, &recs, &gs);
+        let plan = field_plan(&SheetParams { planner_version: 0, packing, ..fast_sheets() }, &recs, &gs);
         let result = render_sample_plan(&plan, &recs, &gs);
         // X and Y are on separate sheets now; check every sheet.
         assert_eq!(result.pages.len(), 2);
@@ -3730,7 +3733,7 @@ fn assert_sample_owners(plan: &sheets::SheetPlan, gs: &BTreeMap<String, Vec<Grai
 fn mixed_area_strips_follow_grain_samples_in_mount_order() {
     let (recs, gs) = mixed_sample_field();
     for packing in [Packing::Lines, Packing::Packed] {
-        let p = SheetParams { packing, min_cluster_grains: 5, ..fast_sheets() };
+        let p = SheetParams { planner_version: 0, packing, min_cluster_grains: 5, ..fast_sheets() };
         let plan = field_plan(&p, &recs, &gs);
         assert_eq!(plan.strips.iter().map(|s| s.sample.as_str()).collect::<Vec<_>>(), ["S2", "S1", "S3"]);
         assert_eq!(plan.strips.iter().map(|s| s.row).collect::<std::collections::BTreeSet<_>>().len(), 3);
@@ -3751,7 +3754,7 @@ fn mixed_area_strips_follow_grain_samples_in_mount_order() {
 fn mixed_sample_headers_count_grains_in_their_holding_area() {
     let (recs, gs) = mixed_sample_field();
     for packing in [Packing::Lines, Packing::Packed] {
-        let p = SheetParams { packing, ..fast_sheets() };
+        let p = SheetParams { planner_version: 0, packing, ..fast_sheets() };
         let r = render_sample_plan(&field_plan(&p, &recs, &gs), &recs, &gs);
         // One sample per sheet, top of the mount first; each header names only its own.
         assert_eq!(r.pages.len(), 3);
@@ -3776,7 +3779,7 @@ fn explicit_area_samples_and_empty_samples_preserve_svg_bytes_and_edits() {
     let (p, recs, gs) = golden_mount();
     let own = ownership::assign(&recs, &gs, &OwnershipParams::default());
     for packing in [Packing::Lines, Packing::Packed] {
-        let p = SheetParams { packing, ..p.clone() };
+        let p = SheetParams { planner_version: 0, packing, ..p.clone() };
         let original = field_plan(&p, &recs, &gs);
         let edits = [sheets::StripEdit::Move { strip: original.strips[0].key.clone(), sheet: 0, origin_mm: Some(original.strips[0].origin_mm) }];
         let baseline = render_sample_plan(&original, &recs, &gs).pages;
@@ -3790,7 +3793,7 @@ fn explicit_area_samples_and_empty_samples_preserve_svg_bytes_and_edits() {
             let plan = field_plan(&p, &recs, &explicit);
             assert_eq!(original, plan);
             assert_eq!(baseline, render_sample_plan(&plan, &recs, &explicit).pages);
-            let replay = sheets::replay(&plan, &sheets::PrintEdits {version:1, params: p.clone(), um_per_mm: plan.um_per_mm, edits: edits.to_vec() }, &sample_field_areas(&recs), &explicit);
+            let replay = sheets::replay(&plan, &sheets::PrintEdits {base_plan:None,anchors:vec![],version:1, params: p.clone(), um_per_mm: plan.um_per_mm, edits: edits.to_vec() }, &sample_field_areas(&recs), &explicit);
             assert_eq!(replay.applied, 1);
             assert_eq!(edited_svg, render_sample_plan(&replay.plan, &recs, &explicit).pages);
         }
@@ -3800,7 +3803,7 @@ fn explicit_area_samples_and_empty_samples_preserve_svg_bytes_and_edits() {
 #[test]
 fn mixed_samples_stay_separate_after_split_move_and_replay() {
     let (recs, gs) = mixed_sample_field();
-    let p = SheetParams { packing: Packing::Packed, ..fast_sheets() };
+    let p = SheetParams { planner_version: 0, packing: Packing::Packed, ..fast_sheets() };
     let plan = field_plan(&p, &recs, &gs);
     let strip = plan.strips.iter().find(|s| s.sample == "S2").unwrap();
     let edits = vec![
@@ -3808,7 +3811,7 @@ fn mixed_samples_stay_separate_after_split_move_and_replay() {
         sheets::StripEdit::Move { strip: strip.key.clone(), sheet: 0, origin_mm: Some(strip.origin_mm) },
         sheets::StripEdit::Repack {},
     ];
-    let replay = sheets::replay(&plan, &sheets::PrintEdits {version:1, params: p, um_per_mm: plan.um_per_mm, edits }, &sample_field_areas(&recs), &gs);
+    let replay = sheets::replay(&plan, &sheets::PrintEdits {base_plan:None,anchors:vec![],version:1, params: p, um_per_mm: plan.um_per_mm, edits }, &sample_field_areas(&recs), &gs);
     assert_eq!(replay.applied, 3, "{:?}", replay.dropped);
     assert_sample_owners(&replay.plan, &gs);
     assert!(replay.left_off.is_empty());
@@ -3841,7 +3844,7 @@ fn hiding_a_sample_cannot_adopt_its_grains_into_another_samples_crop() {
 fn mixed_sample_map_uses_grain_anchors_and_dot_states() {
     let (recs, gs) = mixed_sample_field();
     for packing in [Packing::Lines, Packing::Packed] {
-        let mut plan = field_plan(&SheetParams { packing, ..fast_sheets() }, &recs, &gs);
+        let mut plan = field_plan(&SheetParams { planner_version: 0, packing, ..fast_sheets() }, &recs, &gs);
         // Keep all targets visible in the mount, but put S1 and S3 on a later sheet.
         let mut later = plan.sheet_bodies[0].clone();
         later.sheet = 2;
@@ -3879,7 +3882,7 @@ fn compact_header_lists_only_areas_with_bands_of_that_sample_on_the_sheet() {
     g.sample = Some("S2".into());
     gs.insert(other.id.clone(), vec![g]);
     recs.push(other);
-    let p = SheetParams { packing: Packing::Packed, ..fast_sheets() };
+    let p = SheetParams { planner_version: 0, packing: Packing::Packed, ..fast_sheets() };
     let plan = field_plan(&p, &recs, &gs);
     let other_strip = plan.strips.iter().find(|s| s.area == "002_S1").unwrap();
     let edits = [sheets::StripEdit::AddSheet { at: 1 }, sheets::StripEdit::Move { strip: other_strip.key.clone(), sheet: 1, origin_mm: None }];
@@ -3906,7 +3909,7 @@ fn mixed_sample_strays_are_classified_within_each_sample_unit() {
     stray.sample = Some("S2".into());
     let stray_id = stray.id;
     grains.push(stray);
-    let p = SheetParams { context_um: 150.0, min_cluster_grains: 5, ..fast_sheets() };
+    let p = SheetParams { planner_version: 0, context_um: 150.0, min_cluster_grains: 5, ..fast_sheets() };
     let plan = field_plan(&p, &recs, &gs);
     assert_eq!(plan.strays.len(), 1);
     assert_eq!(plan.strays[0].id, stray_id);
@@ -3951,7 +3954,7 @@ fn organize_by_sample_uses_natural_name_order_and_mount_order_for_ties() {
     let gs = recs.iter().enumerate().map(|(i, rec)| (rec.id.clone(), vec![grain(100.0, 100.0 + 50.0 * i as f64, 60.0)])).collect();
     both_packings(|| {
         for (organize, expected) in [(Organize::Mount, ["S10", "s2", "S2"]), (Organize::Sample, ["s2", "S2", "S10"])] {
-            let plan = field_plan(&SheetParams { organize, ..fast_sheets() }, &recs, &gs);
+            let plan = field_plan(&SheetParams { planner_version: 0, organize, ..fast_sheets() }, &recs, &gs);
             let order: Vec<_> = plan.strips.iter().map(|s| (s.sheet, s.sample.as_str())).collect();
             assert_eq!(order, expected.into_iter().enumerate().collect::<Vec<_>>(), "{organize:?}");
         }
@@ -4003,7 +4006,7 @@ fn every_sheet_names_its_sample_once_counts_and_maps_only_its_own_bands() {
 fn sheet_number_follows_the_title_at_top_left_and_the_map_starts_at_the_top() {
     let (p, recs, gs) = golden_mount();
     for packing in [Packing::Lines, Packing::Packed] {
-        let p = SheetParams { packing, title: "ExampleSample_M_ABC1234_150x".into(), ..p.clone() };
+        let p = SheetParams { planner_version: 0, packing, title: "ExampleSample_M_ABC1234_150x".into(), ..p.clone() };
         let r = field_sheets(&p, &recs, &gs);
         let n = r.pages.len();
         for (i, page) in r.pages.iter().enumerate() {
@@ -4021,6 +4024,237 @@ fn sheet_number_follows_the_title_at_top_left_and_the_map_starts_at_the_top() {
             let on = doc.descendants().find(|n| n.has_tag_name("text") && n.text() == Some("ON THIS SHEET")).unwrap();
             let x = on.attribute("x").unwrap().parse::<f64>().unwrap();
             assert!(x > p.margin_mm + 40.0 && x < map.attribute("x").unwrap().parse::<f64>().unwrap(), "{packing:?} {x}");
+        }
+    }
+}
+
+/// Three physical sub-rows, with a legal middle gap dividing 19 owners each.
+/// All 38 neighbours remain in translated mosaic rectangles with repeated context.
+fn balanced_cl_field() -> (Vec<AreaRecord>, BTreeMap<String, Vec<Grain>>, SheetParams) {
+    let rec=area("A", "Sample A", 0.0, 6600, 1050);
+    let mut gs=Vec::new();
+    let columns=[3,3,3,3,3,2,2,2,2,3,3,3,3,3];
+    for (col,count) in columns.into_iter().enumerate() {
+        for row in 0..count { let mut g=grain(200.0+col as f64*440.0,200.0+row as f64*260.0,220.0);g.number=gs.len() as u32+1;gs.push(g); }
+    }
+    assert_eq!(gs.len(),38);
+    let p=SheetParams { planner_version: 0,spot_sizes_um:vec![10.0,12.5,15.0,20.0,25.0],..Default::default()};
+    (vec![rec],BTreeMap::from([("A".into(),gs)]),p)
+}
+#[test]
+fn automatic_38_grains_balance_bands_and_enlarge_to_fill_one_sheet() {
+    let (recs,gs,p)=balanced_cl_field();
+    let original=field_plan(&SheetParams { planner_version: 0,um_per_mm:12.5,..p.clone()},&recs,&gs);
+    let plan=field_plan(&p,&recs,&gs);
+    assert_eq!(plan.sheet_bodies.len(),1);
+    let counts:Vec<_>=plan.strips.iter().flat_map(|s|&s.bands).map(|b|b.grains.len()).collect();
+    assert_eq!(counts,[19,19],"balanced necessary cuts: {counts:?}");
+    assert!(plan.um_per_mm<12.5,"larger physical grains: {}",plan.um_per_mm);
+    assert!(original.strips.iter().flat_map(|s|&s.bands).any(|b|b.grains.len()!=19));
+    assert_eq!(plan.targets,original.targets);
+    let used=plan.strips.iter().map(|s|s.origin_mm[1]+s.size_mm[1]).fold(0.0,f64::max);
+    let body=plan.sheet_bodies[0].body_rect_mm;
+    assert!((used-body[1])/(body[3]-body[1])>0.9,"page should be filled, {used} {body:?}");
+    assert_eq!(plan,field_plan(&p,&recs,&gs),"deterministic");
+}
+#[test]
+fn automatic_single_and_elongated_grains_fit_whole() {
+    for (w,h) in [(220.0,220.0),(10500.0,100.0),(100.0,10500.0)] {
+        let rec=area("A","Sample A",0.0,12000,12000);
+        let mut g=grain(6000.0,6000.0,100.0);
+        g.bbox_um=[6000.0-w/2.0,6000.0-h/2.0,6000.0+w/2.0,6000.0+h/2.0];
+        g.polygon_um=vec![[g.bbox_um[0],g.bbox_um[1]],[g.bbox_um[2],g.bbox_um[1]],[g.bbox_um[2],g.bbox_um[3]],[g.bbox_um[0],g.bbox_um[3]]];
+        let gs=BTreeMap::from([("A".into(),vec![g.clone()])]);
+        let plan=field_plan(&SheetParams { planner_version: 0, ..SheetParams::default() },&[rec],&gs);
+        assert_eq!(plan.strips.len(),1);assert_eq!(plan.strips[0].bands[0].grains,[g.id]);
+        let s=&plan.strips[0];let b=plan.sheet_bodies[s.sheet].body_rect_mm;
+        assert!(s.origin_mm[0]+s.size_mm[0]<=b[2]+1e-7 && s.origin_mm[1]+s.size_mm[1]<=b[3]+1e-7,"{w} {h}: {s:?} {b:?}");
+    }
+}
+#[test]
+fn automatic_samples_have_independent_scales_and_reversible_registration() {
+    let (mut recs,mut gs,p)=balanced_cl_field();
+    for i in 0..12 {
+        let id=format!("B{i}");let mut rec=area(&id,&format!("Sample {i}"),20_000_000.0*(i+1) as f64,1000,1000);
+        rec.sample=format!("Sample {i}");gs.insert(id,vec![grain(500.0,500.0,100.0+i as f64*5.0)]);recs.push(rec);
+    }
+    let plan=field_plan(&p,&recs,&gs);assert_eq!(plan.sample_scales.len(),13);
+    let one=field_plan(&p,&recs[..1],&BTreeMap::from([("A".into(),gs["A"].clone())]));
+    assert_eq!(plan.sample_scales["Sample A"],one.sample_scales["Sample A"]);
+    let areas:Vec<_>=recs.iter().map(|rec|{let m=rec.placement.as_ref().unwrap();SheetArea{rec,img:AreaImage{source_size_um:None,edits:None,id:&rec.id,name:&rec.name,sample:&rec.sample,w:m.width,h:m.height,px:&[],lut:[128;256],um_per_px:1.0}}}).collect();
+    let own=ownership::assign(&recs,&gs,&OwnershipParams::default());
+    let result=sheets::render_plan_with_images(&plan,&areas,&gs,&own,&|_,_|(Vec::new(),"kept".into()));
+    assert_eq!(result.audit,sheets::Audit::default());assert!(result.problems.is_empty(),"{:?}",result.problems);
+    for b in &result.registration.bands {
+        let t=b.transform.as_ref().unwrap();assert_eq!(t.um_per_mm,plan.sample_scales[&b.sample].um_per_mm);
+        let p=[b.mosaic_rect_um[0]+1.0,b.mosaic_rect_um[1]+1.0];
+        let round=sheets::arrange::point(t.paper_to_mount,sheets::arrange::point(t.mount_to_paper,p));
+        assert!((round[0]-p[0]).abs()<1e-8 && (round[1]-p[1]).abs()<1e-8);
+    }
+    assert!(result.pages[0].contains("sheet area and neighbour context"));
+    assert!(!result.pages[0].contains("limited by spot key"));
+}
+#[test]
+fn adjusted_editor_pixels_equal_decoded_sheet_png_and_sources_stay_intact() {
+    use grainatlas_core::photometric::{tone,ToneParams};
+    let pixels:Vec<_>=(0..=255).collect();let original=pixels.clone();
+    let t=ToneParams {black:0.11,white:0.92,gamma:1.3,exposure:-1.75,contrast:180.0,extended_range:true,shadows:12.0,..ToneParams::neutral()};
+    let lut=tone::lut(&t);
+    let img=AreaImage{source_size_um:None,edits:None,id:"A",name:"Image A",sample:"Sample A",w:256,h:1,px:&pixels,lut,um_per_px:1.0};
+    let (png,bg)=sheets::band_png(&img,[0.0,0.0,256.0,1.0],&[],&SheetParams { planner_version: 0, ..SheetParams::default() }.enhance);
+    let decoded=image::load_from_memory(&png).unwrap().to_luma8();
+    assert_eq!(decoded.as_raw(),&pixels.iter().map(|v|lut[*v as usize]).collect::<Vec<_>>());
+    assert_eq!(pixels,original);assert_eq!(bg,"kept");
+    assert!(png.windows(4).any(|w|w==b"sRGB"),"explicit display encoding");
+}
+
+// Pixel-free rendering keeps these geometry regressions small and synthetic.
+fn print_fix_render(plan: &sheets::SheetPlan, recs: &[AreaRecord], gs: &BTreeMap<String, Vec<Grain>>) -> sheets::SheetResult {
+    let areas: Vec<_> = recs.iter().map(|rec| {
+        let m = rec.placement.as_ref().unwrap();
+        SheetArea { rec, img: AreaImage { source_size_um: None, edits: None, id: &rec.id, name: &rec.name, sample: &rec.sample, w: m.width, h: m.height, px: &[], lut: [128; 256], um_per_px: 1.0 } }
+    }).collect();
+    let own = ownership::assign(recs, gs, &OwnershipParams::default());
+    sheets::render_plan_with_images(plan, &areas, gs, &own, &|_, _| (Vec::new(), "kept".into()))
+}
+
+fn print_fix_check_scales(r: &sheets::SheetResult) {
+    for (page, body) in r.pages.iter().zip(&r.registration.sheet_bodies) {
+        let doc = roxmltree::Document::parse(page).unwrap();
+        let images: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("image")).collect();
+        let bars: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("g") && n.attribute("stroke-linecap") == Some("butt")).collect();
+        let bands: Vec<_> = r.registration.bands.iter().filter(|b| b.sheet == body.sheet).collect();
+        assert_eq!(images.len(), bands.len());
+        assert_eq!(bars.len(), bands.len(), "fixture bands must all carry a scale bar");
+        for ((image, bar), band) in images.into_iter().zip(bars).zip(bands) {
+            let k = r.registration.sample_scales.get(&band.sample).map_or(r.registration.um_per_mm, |a| a.um_per_mm);
+            let width: f64 = image.attribute("width").unwrap().parse().unwrap();
+            assert!((width * k - (band.mosaic_rect_um[2] - band.mosaic_rect_um[0])).abs() < k * 0.001);
+            let label = bar.children().find(|n| n.has_tag_name("text")).unwrap().text().unwrap();
+            let length_um: f64 = label.strip_suffix(" µm").unwrap().parse().unwrap();
+            let path = bar.children().find(|n| n.has_tag_name("path")).unwrap().attribute("d").unwrap();
+            let coords: Vec<f64> = path.split(|c: char| c.is_ascii_alphabetic() || c.is_whitespace()).filter(|s| !s.is_empty()).take(3).map(|s| s.parse().unwrap()).collect();
+            assert!(((coords[2] - coords[0]) * k - length_um).abs() < k * 0.0011, "{path}, {label}, {k}");
+        }
+    }
+}
+
+#[test]
+fn print_fix_packed_search_keeps_baseline_sheet_count_and_body_bounds() {
+    let (recs, gs, p) = balanced_cl_field();
+    let diameters: Vec<_> = gs.values().flatten().map(|g| g.eq_diameter_um).collect();
+    let initial = sheets::auto_scale(&diameters, &[], 15.0).um_per_mm;
+    for paper in ["letter", "a4", "tabloid"] {
+        for landscape in [false, true] {
+            let p = SheetParams { planner_version: 0, paper: paper.into(), landscape, packing: Packing::Packed, ..p.clone() };
+            let before = field_plan(&SheetParams { planner_version: 0, um_per_mm: initial, ..p.clone() }, &recs, &gs);
+            let after = field_plan(&p, &recs, &gs);
+            assert!(after.sheet_bodies.len() <= before.sheet_bodies.len(), "{paper}, {landscape}: {} > {}", after.sheet_bodies.len(), before.sheet_bodies.len());
+            assert_eq!(after.targets, before.targets);
+            assert_eq!(after.strays, before.strays);
+            for strip in &after.strips {
+                assert!(holds(after.sheet_bodies[strip.sheet].body_rect_mm, sheets::edit::strip_block(strip).rect_mm), "{paper}, {landscape}: {strip:?}");
+            }
+            let r = print_fix_render(&after, &recs, &gs);
+            assert_eq!(r.audit, sheets::Audit::default());
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            print_fix_check_scales(&r);
+        }
+    }
+}
+
+#[test]
+fn print_fix_tiny_cluster_uses_the_reported_scale_and_a_bounded_header() {
+    let recs = [area("A", "Tiny", 0.0, 20, 20)];
+    let gs = BTreeMap::from([("A".into(), vec![grain(10.0, 10.0, 1.0), grain(12.0, 10.0, 1.0)])]);
+    for packing in [Packing::Lines, Packing::Packed] {
+        let p = SheetParams { planner_version: 0, packing, pad_um: 0.0, min_grain_um: 0.0, spot_sizes_um: vec![], ..Default::default() };
+        let plan = field_plan(&p, &recs, &gs);
+        assert!(plan.um_per_mm < 0.5 && plan.um_per_mm >= 0.001);
+        assert_eq!(plan.um_per_mm, plan.sample_scales["Tiny"].um_per_mm);
+        assert_eq!(plan.um_per_mm, plan.auto_scale.as_ref().unwrap().um_per_mm);
+        assert!(plan.sheet_bodies.iter().all(|b| b.header_mm < 100.0));
+        let r = print_fix_render(&plan, &recs, &gs);
+        assert_eq!(r.audit, sheets::Audit::default());
+        let doc = roxmltree::Document::parse(&r.pages[0]).unwrap();
+        let header = doc.descendants().find(|n| n.attribute("data-header") == Some("compact")).unwrap();
+        let text: String = header.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect::<Vec<_>>().join(" ");
+        let stated: f64 = text.split("1 mm = ").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap();
+        assert!((stated - plan.um_per_mm).abs() <= 0.00000051, "{text}");
+        print_fix_check_scales(&r);
+        assert_compact_header_boxes(&r, p.margin_mm);
+    }
+}
+
+#[test]
+fn print_fix_mixed_sample_scales_measure_fill_and_omit_a_shared_spot_key() {
+    let recs = [area("A", "Large", 0.0, 1200, 1200), area("B", "Small", 10_000_000.0, 1200, 1200)];
+    let gs = BTreeMap::from([
+        ("A".into(), vec![grain(200.0, 200.0, 60.0), grain(1000.0, 1000.0, 60.0)]),
+        ("B".into(), vec![grain(200.0, 200.0, 60.0), grain(1000.0, 1000.0, 60.0)]),
+    ]);
+    let p = SheetParams { planner_version: 0, context_um: 2000.0, um_per_mm: 8.0, ..fast_sheets() };
+    let mut plan = field_plan(&p, &recs, &gs);
+    // Construct a valid line plan with independent scales; the small sample's
+    // empty epoxy used to be divided by the large sample's image area.
+    for (i, name) in ["Large", "Small"].into_iter().enumerate() {
+        let k = if i == 0 { 16.0 } else { 8.0 };
+        let mut info = sheets::auto_scale(&[60.0], &[], 15.0);
+        info.um_per_mm = k;
+        plan.sample_scales.insert(name.into(), info);
+        for s in plan.strips.iter_mut().filter(|s| s.sample == name) {
+            s.size_mm[0] *= 8.0 / k;
+            s.size_mm[1] = 4.6 + (s.bands[0].mosaic_rect_um[3] - s.bands[0].mosaic_rect_um[1]) / k + 4.2;
+        }
+        let ln = plan.lines.as_mut().unwrap().iter_mut().find(|ln| ln.sheet == i).unwrap();
+        ln.band_height_mm *= 8.0 / k;
+    }
+    plan.um_per_mm = 16.0;
+    let r = print_fix_render(&plan, &recs, &gs);
+    let band_area: f64 = r.registration.bands.iter().map(|b| (b.sheet_rect_mm[2] - b.sheet_rect_mm[0]) * (b.sheet_rect_mm[3] - b.sheet_rect_mm[1])).sum();
+    let body_area: f64 = r.registration.sheet_bodies.iter().map(|b| (b.body_rect_mm[2] - b.body_rect_mm[0]) * (b.body_rect_mm[3] - b.body_rect_mm[1])).sum();
+    let width: f64 = r.registration.bands.iter().map(|b| b.sheet_rect_mm[2] - b.sheet_rect_mm[0]).sum();
+    assert!((r.stats.fill.band_area - band_area / body_area).abs() < 1e-10);
+    assert!((r.stats.fill.line_width - width / (2.0 * (plan.paper_mm[0] - 2.0 * p.margin_mm))).abs() < 1e-10);
+    assert!((r.stats.fill.empty_epoxy - 696.0 / 904.0).abs() < 1e-10);
+    // Same geometry on one packed/edited sheet, without piece transforms.
+    plan.lines = None;
+    plan.params.packing = Packing::Packed;
+    plan.sheet_bodies.truncate(1);
+    for (i, s) in plan.strips.iter_mut().enumerate() {
+        s.sheet = 0;
+        s.origin_mm = [8.0 + 100.0 * i as f64, 100.0];
+    }
+    for shrink in [false, true] {
+        let mut mixed = plan.clone();
+        if shrink { for s in &mut mixed.strips { s.transform = Some(sheets::arrange::PieceTransform { scale: 0.5, ..Default::default() }); } }
+        let r = print_fix_render(&mixed, &recs, &gs);
+        let doc = roxmltree::Document::parse(&r.pages[0]).unwrap();
+        let header = doc.descendants().find(|n| n.attribute("data-header") == Some("compact")).unwrap();
+        let text: String = header.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect::<Vec<_>>().join(" ");
+        assert!(text.contains("Per-sample scale; see each scale bar"), "{text}");
+        assert!(!text.contains("1 mm ="), "{text}");
+        assert!(!header.descendants().any(|n| n.has_tag_name("circle")), "no misleading shared spot circles");
+        assert!((r.stats.fill.empty_epoxy - 696.0 / 904.0).abs() < 1e-10);
+        for value in [r.stats.fill.band_area, r.stats.fill.line_width, r.stats.fill.empty_epoxy, r.stats.fill.repeated] { assert!((0.0..=1.0).contains(&value), "{value}"); }
+        if !shrink { print_fix_check_scales(&r); }
+    }
+}
+
+#[test]
+fn print_fix_portrait_headers_fit_full_mount_counts_and_sheet_numbers() {
+    let recs: Vec<_> = (0..12).map(|i| area(&format!("A{i}"), &format!("S{i}"), i as f64 * 10_000_000.0, 400, 400)).collect();
+    let gs: BTreeMap<_, _> = recs.iter().map(|rec| (rec.id.clone(), (0..9).map(|i| grain(100.0 + (i % 3) as f64 * 50.0, 100.0 + (i / 3) as f64 * 50.0, 25.0)).collect())).collect();
+    for paper in ["letter", "a4"] {
+        for packing in [Packing::Lines, Packing::Packed] {
+            let p = SheetParams { planner_version: 0, paper: paper.into(), landscape: false, packing, title: "Synthetic multi-sample mount title with wrapped counts".into(), printed: "2026-01-01".into(), min_grain_um: 0.0, spot_sizes_um: vec![10.0, 15.0], ..Default::default() };
+            let plan = field_plan(&p, &recs, &gs);
+            assert!(plan.sheet_bodies.len() >= 12);
+            assert_eq!(plan.cut_stats.grains, plan.targets.values().map(Vec::len).sum::<usize>());
+            let r = print_fix_render(&plan, &recs, &gs);
+            assert_eq!(r.stats.grains, 108);
+            assert_eq!(r.audit, sheets::Audit::default());
+            assert_compact_header_boxes(&r, p.margin_mm);
         }
     }
 }

@@ -89,7 +89,7 @@ pub fn band_transform(s: &SheetStrip, b: &SheetBand, k: f64) -> BandTransform {
         m,
         [
             b.offset_mm - b.mosaic_rect_um[0] / k,
-            LABEL_MM - b.mosaic_rect_um[1] / k,
+            s.image_top_mm.unwrap_or(LABEL_MM) - b.mosaic_rect_um[1] / k,
         ],
     );
     let forward = [m[0] / k, m[1] / k, m[2] / k, m[3] / k, o[0], o[1]];

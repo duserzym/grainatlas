@@ -292,6 +292,18 @@ async fn recompute(app: AppHandle, state: State<'_, AppState>, tab: u32, area_id
 }
 
 #[tauri::command]
+async fn render_saved(app: AppHandle, state: State<'_, AppState>, tab: u32, area_id: String, params: String) -> Res<String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.with_session_ctl(&app, tab, |s, ctl| {
+            let start = Instant::now();
+            let clock = || start.elapsed().as_secs_f64() * 1000.0;
+            s.render_saved(&area_id, &params, ctl, &clock)
+        }).map_err(e)
+    }).await.map_err(e)?
+}
+
+#[tauri::command]
 async fn preview(app: AppHandle, state: State<'_, AppState>, tab: u32, area_id: String, params: String, level: usize) -> Res<Response> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -555,6 +567,13 @@ fn register(pairs: String) -> Res<String> {
 async fn pdf(pages: String) -> Res<Response> {
     tauri::async_runtime::spawn_blocking(move || {
         session::pdf_from_svgs(&pages).map(Response::new).map_err(e)
+    }).await.map_err(e)?
+}
+
+#[tauri::command]
+async fn paper_output(pages: String, settings: String) -> Res<Response> {
+    tauri::async_runtime::spawn_blocking(move || {
+        grainatlas_core::layout::paper_lift::output(&pages, &settings).map(|json| Response::new(json.into_bytes())).map_err(e)
     }).await.map_err(e)?
 }
 
@@ -902,10 +921,11 @@ async fn print_band_image(state: State<'_, AppState>, tab: u32, area_id: String,
 }
 
 #[tauri::command]
-async fn print_task(state: State<'_, AppState>, tab: u32, job: usize, action: String, page: usize) -> Res<Response> {
+async fn print_task(state: State<'_, AppState>, tab: u32, job: usize, action: String, page: usize, paper: Option<String>) -> Res<Response> {
     let state = state.inner().clone();
+    let paper = paper.as_deref().map(serde_json::from_str).transpose().map_err(e)?;
     tauri::async_runtime::spawn_blocking(move || {
-        state.with_session(tab, |s| s.print_task(job, &action, page)).map(Response::new).map_err(e)
+        state.with_session(tab, |s| s.print_task_with_paper(job, &action, page, paper)).map(Response::new).map_err(e)
     }).await.map_err(e)?
 }
 
@@ -1148,6 +1168,7 @@ pub fn run() {
             tile_thumb,
             stitch,
             recompute,
+            render_saved,
             preview,
             auto_params,
             set_grains,
@@ -1180,6 +1201,7 @@ pub fn run() {
             set_link,
             layout,
             pdf,
+            paper_output,
             register,
             save_bytes,
             save_print_pdf,

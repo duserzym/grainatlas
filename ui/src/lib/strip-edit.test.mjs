@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bandImageKey, bandRect, bodyOrigin, cropRect, firstFreePlace, grainChanges, keepPrintEdits, keyId, nudgeOrigin, readPrintEdits, snapGap, snapOrigin, splitPairs, storePrintEdits, stripBlock, StripHistory, targetGrains } from './strip-edit.ts';
+import { LABEL_MM, bandImageKey, bandRect, bodyOrigin, cropRect, firstFreePlace, grainChanges, keepPrintEdits, keyId, nudgeOrigin, readPrintEdits, snapGap, snapOrigin, splitPairs, storePrintEdits, stripBlock, StripHistory, targetGrains } from './strip-edit.ts';
 import { answerStoredCopy, newerStoredCopy, persistProject } from './stored-copy.ts';
+import { proxy } from 'svelte/internal/client';
 
 const key = (id, split = 0) => ({ area: 'a1', grains_hash: id, split });
 const band = (id = 'b1') => ({ key: key(id), offset_mm: 3, grains: ['g1'], mosaic_rect_um: [0, 0, 100, 80] });
@@ -166,7 +167,7 @@ test('strip edits dirty the project, snapshot the generating parameters and foll
   const h = new StripHistory(), move = { op: 'move', strip: key('s1'), sheet: 1, origin_mm: [20, 60] };
   h.push(move); storePrintEdits(app, p, h.edits);
   assert.equal(app.dirty, true);
-  assert.deepEqual(app.project.print_sheets, { params: p.params, um_per_mm: 8, edits: [move] });
+  assert.deepEqual(app.project.print_sheets, { params: p.params, um_per_mm: 8, edits: [move], anchors: [{ key: key('s1'), grains: ['g1'] }, { key: key('b1'), grains: ['g1'] }] });
   p.params.packing = 'lines'; move.origin_mm[0] = 99;
   assert.equal(app.project.print_sheets.params.packing, 'packed');
   assert.equal(app.project.print_sheets.edits[0].origin_mm[0], 20);
@@ -248,5 +249,324 @@ test('unreadable strip edits stay untouched until a new edit replaces them', () 
     const p = { ...plan(), params: { packing: 'packed' }, um_per_mm: 8 };
     storePrintEdits(app, p, [{ op: 'repack' }]);
     assert.deepEqual(readPrintEdits(app.project.print_sheets).edits, [{ op: 'repack' }]); assert.equal(app.dirty, true);
+  }
+});
+
+// Version 3 uses the existing operation list, with UUID anchors rather than a replacement schema.
+const editablePlan = () => ({
+  ...plan([
+    strip('s1', { sample: 'A', row: 0, origin_mm: [10, 50], bands: [{ ...band('s1'), grains: ['g1', 'g2'] }] }),
+    strip('s2', { sample: 'A', row: 0, origin_mm: [50, 50], bands: [{ ...band('s2'), grains: ['g3'] }] }),
+    strip('s3', { sample: 'B', row: 7, origin_mm: [10, 90], bands: [{ ...band('s3'), grains: ['g4'] }] }),
+    strip('s4', { sample: 'A', row: 0, sheet: 1, bands: [{ ...band('s4'), grains: ['g5'] }] }),
+  ]),
+  params: { packing: 'lines' }, um_per_mm: 8,
+  sheet_bodies: [{ body_rect_mm: [8, 40, 200, 250] }, { body_rect_mm: [8, 40, 200, 250] }],
+});
+const v3Edits = () => [
+  { op: 'move_grains', area: 'a1', grains: ['g1'], to: { strip: key('s2') } },
+  { op: 'move_grains', area: 'a1', grains: ['g2'], to: { sheet: 1, origin_mm: [20, 60] } },
+  { op: 'place', strip: key('s1'), sheet: 1, row: 1, index: 0 },
+  { op: 'order_samples', samples: ['B', 'A'] },
+  { op: 'scale_sample', sample: 'A', um_per_mm: 12 },
+  { op: 'scale_sample', sample: 'A', um_per_mm: null },
+  { op: 'lock', target: { strips: [key('s1'), key('s2')] }, locked: true },
+  { op: 'lock', target: { sheet: 1 }, locked: false },
+  { op: 'rerun' },
+];
+
+import { bandSlot, collectAnchors, editRefusal, makePrintEdits, proposeLayoutEdit, sampleList, sampleScale, sheetRows, stepSlot, stripRefusal, targetRefusal, V3_OPS } from './strip-edit.ts';
+
+test('v3 edits and anchors round-trip exactly; legacy lists keep their original version', () => {
+  const p = editablePlan(), edits = v3Edits();
+  const saved = makePrintEdits(p, edits);
+  assert.equal(saved.version, 3);
+  assert.deepEqual(readPrintEdits(JSON.parse(JSON.stringify(saved))), saved);
+  assert.equal(makePrintEdits(p, [{ op: 'move', strip: key('s1'), sheet: 0 }]).version, undefined);
+  assert.equal(makePrintEdits(p, [{ op: 'arrange' }]).version, 2);
+  edits[0].grains.push('g99');
+  assert.deepEqual(saved.edits[0].grains, ['g1'], 'saved data is a snapshot');
+});
+
+test('malformed new operations, anchors and future versions are rejected without mutation', () => {
+  const invalid = [
+    { op: 'move_grains', area: 'a1', grains: [], to: { sheet: 0 } },
+    { op: 'move_grains', area: 'a1', grains: ['g1'], to: { sheet: -1 } },
+    { op: 'move_grains', area: 'a1', grains: ['g1'], to: { sheet: 0, origin_mm: [0] } },
+    { op: 'place', strip: key('s1'), sheet: 0, row: 0.5, index: 0 },
+    { op: 'order_samples', samples: ['A', 1] },
+    ...[0, -1, NaN, Infinity].map(um_per_mm => ({ op: 'scale_sample', sample: 'A', um_per_mm })),
+    { op: 'lock', target: { strips: [] }, locked: true },
+    { op: 'lock', target: { sheet: 0 }, locked: 'yes' },
+  ];
+  for (const edit of invalid) assert.equal(readPrintEdits({ version: 3, params: {}, edits: [edit] }), null);
+  const raw = { version: 3, params: {}, edits: [], anchors: [{ key: key('s1'), grains: [42] }] };
+  const before = structuredClone(raw);
+  assert.equal(readPrintEdits(raw), null); assert.deepEqual(raw, before);
+  assert.equal(readPrintEdits({ version: 4, params: {}, edits: [] }), null);
+});
+
+test('anchors preserve original, split and moved identities across repeated saves', () => {
+  const p = editablePlan(), next = structuredClone(p);
+  next.strips[0].bands[0].grains = ['g2'];
+  next.strips.push(strip('s1', { key: key('s1', 1), bands: [{ ...band('new'), grains: ['g1'] }] }));
+  const anchors = collectAnchors([p, next]);
+  assert.deepEqual(anchors.find(a => keyId(a.key) === keyId(key('s1'))).grains, ['g1', 'g2']);
+  assert.deepEqual(anchors.find(a => keyId(a.key) === keyId(key('s1', 1))).grains, ['g1']);
+  const saved = makePrintEdits(p, v3Edits(), next, anchors);
+  assert.deepEqual(collectAnchors([next], saved.anchors), saved.anchors);
+  assert.equal(new Set(saved.anchors.map(a => keyId(a.key))).size, saved.anchors.length);
+});
+
+test('row locks cover every sibling and refuse both sources and targets; sheet locks inherit', () => {
+  const p = editablePlan(); p.strips[0].locked = true;
+  assert.equal(stripRefusal(p, p.strips[1]), 'Row is locked');
+  assert.equal(targetRefusal(p, 0, 0), 'Row is locked');
+  assert.equal(targetRefusal(p, 0, 1), null);
+  assert.equal(editRefusal(p, { op: 'place', strip: key('s4'), sheet: 0, row: 0, index: 0 }), 'Row is locked');
+  assert.equal(editRefusal(p, { op: 'move_grains', area: 'a1', grains: ['g1'], to: { sheet: 1 } }), 'Row is locked');
+  assert.equal(editRefusal(p, { op: 'move_grains', area: 'a1', grains: ['g5'], to: { strip: key('s2') } }), 'Row is locked');
+  for (const op of [
+    { op: 'crop', band: key('s2'), mosaic_rect_um: [0, 0, 50, 50] },
+    { op: 'label', strip: key('s2'), text: 'New' },
+    { op: 'scale_sample', sample: 'A', um_per_mm: 10 },
+    { op: 'move_sheet', from: 1, to: 0 },
+    { op: 'order_samples', samples: ['B', 'A'] },
+  ]) {
+    assert.equal(editRefusal(p, op), 'Row is locked');
+  }
+  assert.equal(editRefusal(p, { op: 'rerun' }), null);
+  assert.equal(editRefusal(p, { op: 'lock', target: { strips: [key('s1')] }, locked: false }), null);
+  p.locked_sheets = [1];
+  assert.equal(stripRefusal(p, p.strips[3]), 'Sheet is locked');
+  assert.equal(targetRefusal(p, 1, 1), 'Sheet is locked');
+  assert.equal(editRefusal(p, { op: 'remove_sheet', sheet: 1 }), 'Sheet is locked');
+  assert.equal(editRefusal(p, { op: 'move_sheet', from: 0, to: 1 }), 'Sheet is locked');
+  assert.equal(editRefusal(p, { op: 'lock', target: { sheet: 1 }, locked: false }), null);
+});
+
+test('grain moves reject a different sample; sheet moves keep the original scale', () => {
+  const p = editablePlan(), before = structuredClone(p);
+  assert.match(editRefusal(p, { op: 'move_grains', area: 'a1', grains: ['g1'], to: { strip: key('s3') } }), /stay with their sample/);
+  assert.equal(editRefusal(p, { op: 'move_grains', area: 'a1', grains: ['g1'], to: { sheet: 1 } }), null);
+  assert.equal(sampleScale(p, p.strips[0]), 8);
+  p.sample_scales = { A: { um_per_mm: 12 } };
+  assert.equal(sampleScale(p, p.strips[0]), 12); assert.equal(sampleScale(p, p.strips[2]), 8);
+  delete p.sample_scales; assert.deepEqual(p, before);
+});
+
+test('keyboard placement navigates noncontiguous rows, append slots and sheets without mutating the plan', () => {
+  const p = editablePlan(), before = structuredClone(p);
+  assert.deepEqual(sheetRows(p, 0).map(row => row.map(s => s.key.grains_hash)), [['s1', 's2'], ['s3']]);
+  let slot = bandSlot(p, p.strips[0]);
+  assert.deepEqual(slot, { sheet: 0, row: 0, index: 0 });
+  slot = stepSlot(p, slot, 'ArrowRight'); assert.equal(slot.index, 1);
+  slot = stepSlot(p, slot, 'ArrowDown'); assert.deepEqual(slot, { sheet: 0, row: 1, index: 0 });
+  slot = stepSlot(p, slot, 'ArrowDown'); assert.equal(slot.row, 2);
+  slot = stepSlot(p, slot, 'ArrowRight'); assert.equal(slot.index, 0);
+  slot = stepSlot(p, slot, 'PageDown'); assert.deepEqual(slot, { sheet: 1, row: 1, index: 0 });
+  assert.deepEqual(stepSlot(p, slot, 'PageDown'), { sheet: 2, row: 0, index: 0 });
+  assert.equal(targetRefusal(p, -1), 'Choose an existing sheet');
+  assert.equal(targetRefusal(p, 0, 3), 'Choose an existing row or a new row');
+  assert.deepEqual(p, before);
+  assert.deepEqual(sampleList(p), [{ name: 'A', grains: 4, sheets: 2 }, { name: 'B', grains: 1, sheets: 1 }]);
+});
+
+test('each v3 action and reset has one reversible list step; a new branch clears redo', () => {
+  const h = new StripHistory();
+  for (const edit of v3Edits()) {
+    const before = structuredClone(h.edits); h.push(edit);
+    assert.equal(h.past.length, before.length + 1);
+    h.undo(); assert.deepEqual(h.edits, before);
+    h.redo(); assert.deepEqual(h.edits, [...before, edit]);
+  }
+  const before = structuredClone(h.edits);
+  h.automatic(); assert.deepEqual(h.edits, []);
+  h.undo(); assert.deepEqual(h.edits, before);
+  h.redo(); assert.deepEqual(h.edits, []);
+  h.undo(); h.push({ op: 'rerun' }); assert.equal(h.future.length, 0);
+});
+
+test('refused UI and engine actions never reach shared history or saved project state', async () => {
+  const p = editablePlan(), current = [{ op: 'label', strip: key('s3'), text: 'B' }];
+  const before = structuredClone({ p, current }); let calls = 0;
+  p.locked_sheets = [1];
+  const refused = await proposeLayoutEdit(p, current, { op: 'place', strip: key('s1'), sheet: 1, row: 0, index: 0 }, async () => { calls++; return {}; });
+  assert.deepEqual(refused, { refused: 'Sheet is locked' }); assert.equal(calls, 0);
+  delete p.locked_sheets;
+  const op = { op: 'place', strip: key('s1'), sheet: 1, row: 0, index: 0 };
+  assert.deepEqual(await proposeLayoutEdit(p, current, op, async list => ({ dropped: list.length>current.length ? [{ index: 1, reason: 'No room' }] : [] })), { refused: 'No room', result: { dropped: [] } });
+  assert.deepEqual(await proposeLayoutEdit(p, current, op, async () => ({ dropped: [{ index: 0, reason: 'Earlier band is no longer available' }] })), { refused: 'Earlier band is no longer available', result: { dropped: [{ index: 0, reason: 'Earlier band is no longer available' }] } });
+  assert.equal(await proposeLayoutEdit(p, current, op, async () => null), null);
+  const accepted = await proposeLayoutEdit(p, current, op, async edits => ({ dropped: [], count: edits.length }));
+  assert.deepEqual(accepted.edits, [...current, op]); assert.equal(accepted.result.count, 2);
+  assert.deepEqual({ p, current }, before);
+});
+
+test('all new edits save and reopen through print_sheets with spots, names, links and geometry unchanged', () => {
+  const p = editablePlan(), project = {
+    uuid: 'p1', areas: [{ id: 'a1', name: 'A', mosaic: { origin_um: [20, 30] } }],
+    grainatlas_ui: { grains: { a1: [{ id: 'g1', number: 1, name: 'A-1', outline: [[0, 0], [2, 3]], bbox_um: [0, 0, 2, 3] }] }, spots: [{ id: 'spot1', name: 'A-1-1', grain_id: 'g1', x_um: 1, y_um: 2, acquisition_id: 'acq1' }], labels: [{ id: 'label1', text: 'A' }] },
+    upbdb: { mount_id: 'mount1', project_uuid: 'p1' },
+  };
+  const app = { project: structuredClone(project), readOnly: false, dirty: false };
+  storePrintEdits(app, p, v3Edits());
+  const reopened = JSON.parse(JSON.stringify(app.project));
+  assert.equal(reopened.print_sheets.version, 3);
+  assert.deepEqual(readPrintEdits(reopened.print_sheets).edits, v3Edits());
+  assert.deepEqual(reopened.print_sheets.anchors, collectAnchors([p]));
+  delete reopened.print_sheets;
+  assert.deepEqual(reopened, project);
+});
+
+import { boxSelection, cornerScale, emptyPages, fullWidthBands, grainGroups, moveBandSelection, moveSelectedGrains, pageItems, paperGrains, placeSelection, proposeLayoutEdits, sectionScale, snapBands, toggleGrainSelection, unplacedMessage, unplaceSelection } from './strip-edit.ts';
+
+test('contract 2 section scale and remove-with-content operations validate and persist as v3', () => {
+  const p = editablePlan();
+  const edits = [{ op: 'scale_section', strips: [key('s1'), key('s2')], um_per_mm: 5 }, { op: 'scale_section', strips: [key('s2')], um_per_mm: null }, { op: 'remove_sheet', sheet: 1, move_content: true }];
+  const stored = makePrintEdits(p, edits);
+  assert.equal(stored.version, 3); assert.deepEqual(readPrintEdits(JSON.parse(JSON.stringify(stored))), stored);
+  assert.equal(makePrintEdits(p, [{ op: 'remove_sheet', sheet: 1, move_content: true }]).version, 3);
+  assert.equal(sectionScale(p, p.strips[0], edits), 5); assert.equal(sectionScale(p, p.strips[1], edits), 8);
+  assert.deepEqual(readPrintEdits({ params: {}, edits: [{ op: 'remove_sheet', sheet: 1 }] }).edits, [{ op: 'remove_sheet', sheet: 1 }]);
+  for (const e of [{ op: 'scale_section', strips: [], um_per_mm: 1 }, { op: 'scale_section', strips: [key('s1')], um_per_mm: 0 }, { op: 'scale_section', strips: [key('s1')], um_per_mm: Infinity }, { op: 'remove_sheet', sheet: 0, move_content: 'yes' }]) assert.equal(readPrintEdits({ params: {}, edits: [e] }), null);
+});
+
+test('section resizing has a positive aspect-locked scale and leaves sample scale and registered geometry unchanged', () => {
+  const p = editablePlan(), before = structuredClone(p), s = p.strips[0];
+  const k = cornerScale(8, [100, 40], [100, 40], 3);
+  assert.equal(k, 4); assert.equal(cornerScale(8, [100, 40], [-100, -40], 0), 4);
+  assert.ok(cornerScale(8, [100, 40], [-10000, -10000], 3) > 0);
+  const ops = [{ op: 'scale_section', strips: [s.key], um_per_mm: k }];
+  assert.equal(sectionScale(p, s, ops), 4); assert.equal(sampleScale(p, s), 8);
+  const a = bandRect(s, s.bands[0], 8), b = bandRect(s, s.bands[0], sectionScale(p, s, ops));
+  assert.equal(b[2] - b[0], 2 * (a[2] - a[0]));
+  // A 100 µm label must represent 25 paper mm at 4 µm/mm; translating its band keeps that length.
+  const bar = 100 / sectionScale(p, s, ops); assert.equal(bar, 25);
+  const moved = { ...s, origin_mm: [60, 100] }; const r = bandRect(moved, moved.bands[0], k);
+  assert.equal(r[2] - r[0], b[2] - b[0]); assert.deepEqual(p, before);
+});
+
+test('new-page destinations, blank page descriptors and keyboard append are explicit', () => {
+  const p = editablePlan(); p.sheet_bodies.push({ body_rect_mm: [8, 40, 200, 250] }); p.locked_sheets = [2];
+  assert.deepEqual(emptyPages(p), [2]);
+  assert.deepEqual(pageItems(p)[2], { index: 2, label: 'Page 3', empty: true, locked: true });
+  assert.equal(targetRefusal(p, 3, 0), null); assert.equal(targetRefusal(p, 4), 'Choose an existing sheet');
+  assert.equal(targetRefusal(p, 3, 1), 'A new page starts at row 1');
+  assert.equal(editRefusal(p, { op: 'place', strip: key('s1'), sheet: 3, row: 0, index: 0 }), null);
+  assert.equal(editRefusal(p, { op: 'remove_sheet', sheet: 2, move_content: true }), 'Sheet is locked');
+  assert.deepEqual(stepSlot(p, { sheet: 2, row: 0, index: 0 }, 'PageDown'), { sheet: 3, row: 0, index: 0 });
+  const app = { project: { uuid: 'p' }, readOnly: false, dirty: false };
+  storePrintEdits(app, p, [{ op: 'add_sheet', at: 2 }, { op: 'lock', target: { sheet: 2 }, locked: true }]);
+  assert.deepEqual(readPrintEdits(JSON.parse(JSON.stringify(app.project.print_sheets))).edits, app.project.print_sheets.edits);
+});
+
+test('a multi-area gesture replays once, rejects any refused member and never mutates current state', async () => {
+  const p = editablePlan(), current = [{ op: 'label', strip: key('s1'), text: 'A' }], before = structuredClone({ p, current });
+  const actions = [{ op: 'scale_section', strips: [key('s1')], um_per_mm: 4 }, { op: 'move', strip: key('s1'), sheet: 1, origin_mm: [10, 80] }];
+  let calls = 0;
+  const proposed = await proposeLayoutEdits(p, current, actions, async list => { calls++; assert.equal(list.length, 3); return { dropped: [] }; });
+  assert.equal(calls, 1); assert.deepEqual(proposed.edits, [...current, ...actions]);
+  const refused = await proposeLayoutEdits(p, current, actions, async list => ({ dropped: list.length>current.length ? [{ index: 1, reason: 'Row is locked' }] : [] }));
+  assert.deepEqual(refused, { refused: 'Row is locked', result: { dropped: [] } }); assert.deepEqual({ p, current }, before);
+  p.strips[0].locked = true; calls = 0;
+  assert.deepEqual(await proposeLayoutEdits(p, current, actions, async () => { calls++; return {}; }), { refused: 'Row is locked' }); assert.equal(calls, 0);
+});
+
+test('unplace is per area, not grain deletion, and new grains remain unknown to saved anchors', () => {
+  const selection = [{ area: 'a1', grain: 'g1' }, { area: 'b1', grain: 'g1' }, { area: 'a1', grain: 'g2' }, { area: 'a1', grain: 'g1' }];
+  assert.deepEqual(unplaceSelection(selection), [{ op: 'unplace_grains', area: 'a1', grains: ['g1', 'g2'] }, { op: 'unplace_grains', area: 'b1', grains: ['g1'] }]);
+  assert.deepEqual(placeSelection(selection, 2)[0], { op: 'move_grains', area: 'a1', grains: ['g1', 'g2'], to: { sheet: 2 } });
+  const p = editablePlan(), before = structuredClone(p); p.unplaced = [{ area: 'a1', grain: 'g1', reason: 'new' }, { area: 'a1', grain: 'g3', reason: 'removed' }];
+  assert.equal(unplacedMessage(p), '1 new grain not placed yet; 1 grain unplaced');
+  const saved = makePrintEdits(before, unplaceSelection(selection), p);
+  assert.equal(saved.version, 3); assert.deepEqual(readPrintEdits(saved), saved);
+  assert.ok(saved.anchors.every(a => a.key.area !== 'a1' || !a.grains.includes('g1')));
+  assert.ok(saved.anchors.some(a => a.grains.includes('g3')), 'manually unplaced grains retain their previous anchors');
+  delete p.unplaced; assert.deepEqual(p, before);
+  assert.equal(readPrintEdits({ params: {}, edits: [{ op: 'unplace_grains', area: 'a1', grains: [] }] }), null);
+});
+
+test('box and modifier selection preserve area identity and never select repeated context as an owner', () => {
+  const p = editablePlan(), gs = { a1: [grain('g1', [0, 0, 10, 10]), grain('g2', [20, 0, 30, 10]), grain('context', [0, 0, 5, 5])] }, before = structuredClone(p);
+  const hits = boxSelection(p, 0, [0, 40, 200, 80], gs);
+  assert.deepEqual(hits.bands, [key('s1'), key('s2')]);
+  assert.deepEqual(hits.grains, [{ area: 'a1', grain: 'g1' }, { area: 'a1', grain: 'g2' }]);
+  assert.equal(boxSelection(p, 0, [0, 0, 1, 1], gs).grains.length, 0);
+  let selected = toggleGrainSelection([], hits.grains[0], false);
+  selected = toggleGrainSelection(selected, { area: 'b1', grain: 'g1' }, true);
+  assert.equal(selected.length, 2); selected = toggleGrainSelection(selected, hits.grains[0], true);
+  assert.deepEqual(selected, [{ area: 'b1', grain: 'g1' }]); assert.deepEqual(p, before);
+});
+
+test('multi-band translations and arrow nudges preserve rigid offsets and emit one op per area', () => {
+  const p = editablePlan(), before = structuredClone(p), keys = [key('s1'), key('s2')];
+  const ops = moveBandSelection(p, keys, [0.5, 5]); assert.equal(ops.length, 1); assert.equal(ops[0].op, 'transform');
+  assert.deepEqual(ops[0].pieces.map(piece => piece.origin_mm), [[10.5, 55], [50.5, 55]]);
+  assert.deepEqual(ops[0].pieces.map(piece => [piece.scale, piece.rotation_deg]), [[1, 0], [1, 0]]);
+  p.strips[1].area = 'b1'; assert.equal(moveBandSelection(p, keys, [5, 0], 2).length, 2);
+  p.strips[1].area = 'a1'; assert.deepEqual(p, before);
+});
+
+test('grain arrows and multi-drag use paper coordinates, keep the selection together and group by area', () => {
+  const p = editablePlan(), gs = { a1: [grain('g1', [0, 0, 10, 10]), grain('g2', [20, 0, 30, 10])] };
+  const selection = [{ area: 'a1', grain: 'g1' }, { area: 'a1', grain: 'g2' }];
+  const rows = paperGrains(p, gs); assert.equal(rows.length, 2);
+  const moved = moveSelectedGrains(p, selection, gs, [5, 0.5], 0);
+  assert.equal(moved.length, 1); assert.deepEqual(moved[0].grains, ['g1', 'g2']);
+  assert.deepEqual(moved[0].to.origin_mm, [rows[0].rect[0] + 5, rows[0].rect[1] - LABEL_MM + 0.5]);
+  assert.deepEqual(grainGroups(selection), [{ area: 'a1', grains: ['g1', 'g2'] }]);
+});
+
+test('snap guides align edges, centres and margins with one rigid delta; Alt bypasses them', () => {
+  const p = editablePlan(), before = structuredClone(p);
+  const snapped = snapBands(p, [key('s1')], [-1, 0]);
+  assert.equal(snapped.delta[0], -2); assert.ok(snapped.guides.some(g => g.axis === 0 && g.at === 8));
+  const centred = snapBands(p, [key('s1')], [39, 0]);
+  assert.equal(centred.delta[0], 40); assert.ok(centred.guides.some(g => g.axis === 0 && g.at === 50));
+  assert.deepEqual(snapBands(p, [key('s1'), key('s2')], [1.234, 3.456], 0), { delta: [1.234, 3.456], guides: [] });
+  assert.deepEqual(p, before);
+});
+
+test('38 grains can become two equal full-width bands of 19 with an exact 9 mm white gap', () => {
+  const ids = Array.from({ length: 38 }, (_, i) => `g${i + 1}`);
+  const strips = [0, 1].map(i => strip(`wide${i}`, { sample: 'A', row: i, origin_mm: [10, 50 + i * 30], size_mm: [60, LABEL_MM + 10], bands: [{ ...band(`wide${i}`), offset_mm: 0, grains: ids.slice(i * 19, (i + 1) * 19), mosaic_rect_um: [0, 0, 120, 20] }] }));
+  const p = { ...editablePlan(), strips, um_per_mm: 2, sheet_bodies: [{ body_rect_mm: [8, 40, 208, 250] }] }, before = structuredClone(p);
+  const ops = fullWidthBands(p, strips.map(s => s.key), 9);
+  assert.equal(ops.length, 4); const scales = ops.filter(e => e.op === 'scale_section'), moves = ops.filter(e => e.op === 'move');
+  assert.deepEqual(scales.map(e => e.um_per_mm), [0.6, 0.6]);
+  for (const e of scales) assert.equal(120 / e.um_per_mm, 200);
+  const height = LABEL_MM + 20 / scales[0].um_per_mm;
+  assert.ok(Math.abs(moves[1].origin_mm[1] - moves[0].origin_mm[1] - height - 9) < 1e-10);
+  assert.deepEqual(strips.map(s => s.bands.flatMap(b => b.grains).length), [19, 19]);
+  assert.equal(new Set(strips.flatMap(s => s.bands.flatMap(b => b.grains))).size, 38);
+  assert.deepEqual(p, before); assert.deepEqual(fullWidthBands(p, strips.map(s => s.key), -1), []);
+});
+
+test('successive saves accept reactive anchors and retain every v1/v2/v3 action', () => {
+  const p = editablePlan();
+  const sequences = [
+    [{ op: 'split', band: key('s1'), axis: 'x', at_um: 40 }, { op: 'join', band_a: key('s1', 1), band_b: key('s1', 2) }],
+    [{ op: 'arrange' }, { op: 'transform', pieces: [{ strip: key('s1'), sheet: 0, origin_mm: [20, 80], scale: 0.5, rotation_deg: 17.5 }] }],
+    [{ op: 'place', strip: key('s1'), sheet: 0, row: 1, index: 0 }, { op: 'place', strip: key('s1'), sheet: 1, row: 0, index: 1 }],
+    [{ op: 'crop', band: key('s1'), mosaic_rect_um: [0, 0, 100, 80] }, { op: 'scale_sample', sample: 'A', um_per_mm: 5 }],
+    [{ op: 'lock', target: { strips: [key('s1')] }, locked: true }, { op: 'rerun' }],
+    [{ op: 'order_samples', samples: ['B', 'A'] }, { op: 'order_samples', samples: ['A', 'B'] }],
+    [{ op: 'move_grains', area: 'a1', grains: ['g1'], to: { strip: key('s2') } }, { op: 'move_grains', area: 'a1', grains: ['g1'], to: { sheet: 1 } }],
+  ];
+  for (const edits of sequences) {
+    const app = proxy({ project: { uuid: 'synthetic' }, readOnly: false, dirty: false });
+    storePrintEdits(app, p, edits.slice(0, 1));
+    const before = JSON.parse(JSON.stringify(app.project.print_sheets));
+    assert.throws(() => structuredClone(app.project.print_sheets.anchors[0]), { name: 'DataCloneError' });
+    storePrintEdits(app, p, edits);
+    const saved = JSON.parse(JSON.stringify(app.project.print_sheets));
+    assert.deepEqual(readPrintEdits(saved).edits, edits);
+    assert.deepEqual(saved.anchors, before.anchors);
+    assert.equal(saved.version, edits.some(e => V3_OPS.has(e.op)) ? 3 : edits[0].op === 'arrange' ? 2 : undefined);
+    storePrintEdits(app, p, edits.slice(0, 1)); // Undo and redo use the same persistent envelope.
+    assert.deepEqual(JSON.parse(JSON.stringify(app.project.print_sheets)), before);
+    storePrintEdits(app, p, edits);
+    assert.deepEqual(JSON.parse(JSON.stringify(app.project.print_sheets)), saved);
   }
 });

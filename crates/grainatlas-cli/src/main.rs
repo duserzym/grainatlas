@@ -364,6 +364,7 @@ fn main() -> Result<()> {
             if let Some(scale) = scale {
                 p.um_per_mm = scale;
             }
+            if let Some(orientation) = orientation { p.orientation = orientation; }
             if let Some(packing) = packing {
                 p.packing = packing;
             }
@@ -494,11 +495,13 @@ fn main() -> Result<()> {
                 variants
             } {
                 let (name, file) = v.split_once('=').unwrap_or((v.as_str(), ""));
-                let p = if file.is_empty() {
+                let mut p: AreaParams = if file.is_empty() {
                     AreaParams::default()
                 } else {
                     serde_json::from_str(&std::fs::read_to_string(file)?)?
                 };
+                p.photometric.grain_guard=true;
+                p.blend.grain_ownership=true;
                 sets.push((name.to_string(), p));
             }
             let mut project = Project::new(pkg.info(), "photometry", EPOCH);
@@ -524,29 +527,53 @@ fn main() -> Result<()> {
                 )?;
                 let (raw_px, raw_blk) =
                     grainatlas_core::photometric::overlap_metrics(&placement, &inputs.imgs, 32);
+                let median_tiles = |tiles: &[grainatlas_core::image::Gray]| {
+                    let mut values: Vec<_> = tiles.iter().flat_map(|t|t.px.iter().step_by(97).copied()).collect();
+                    values.sort_by(f32::total_cmp);
+                    values.get(values.len()/2).copied().unwrap_or(0.0)
+                };
+                let plain_fill = median_tiles(&inputs.imgs);
                 let mut row = serde_json::json!({ "area": a.id, "tiles": inputs.imgs.len(), "raw_px": raw_px * 255.0, "raw_block": raw_blk * 255.0 });
                 for (name, p) in &sets {
                     let t = Instant::now();
-                    let (corrected, photo) = grainatlas_core::photometric::correct(
+                    let (corrected, mut photo) = grainatlas_core::photometric::correct(
                         &placement,
                         &inputs.imgs,
                         &p.photometric,
                     );
-                    let (px, blk) =
+                    let (mut px, mut blk) =
                         grainatlas_core::photometric::overlap_metrics(&placement, &corrected, 32);
                     let ms = t.elapsed().as_secs_f64() * 1000.0;
-                    let fill = if p.photometric.background {
+                    let fill = if p.photometric.background && !photo.plain_stitching {
                         photo.background_median
                     } else {
-                        0.0
+                        median_tiles(&corrected)
                     };
-                    let (linear, cov) = grainatlas_core::blend::blend(
+                    let mut seam_windows = grainatlas_core::blend::seam_windows(&placement, &corrected, &p.blend, &Ctl::NONE)?;
+                    seam_windows.extend(grainatlas_core::blend::seam_windows(&placement, &inputs.imgs, &p.blend, &Ctl::NONE)?);
+                    let (mut linear, cov) = grainatlas_core::blend::blend(
                         &placement,
                         corrected,
                         &p.blend,
                         fill,
                         &Ctl::NONE,
                     )?;
+                    let (plain, _) = grainatlas_core::blend::blend(
+                        &placement, inputs.imgs.clone(), &p.blend, plain_fill, &Ctl::NONE,
+                    )?;
+                    let candidate_steps = grainatlas_core::photometric::mosaic_grain_seam_steps_at(&placement, &plain, &linear, &seam_windows);
+                    if candidate_steps.iter().any(|e|e.corrected>e.plain+0.0001) {
+                        linear=plain.clone();
+                        photo.plain_stitching=true;
+                        photo.fallback=Some("Plain stitching: a grain edge was stronger after blending.".into());
+                        photo.gain.fill(1.0);photo.offset.fill(0.0);photo.background_range.clear();
+                        photo.overlap_rms_after=photo.overlap_rms_before;
+                        px=raw_px;blk=raw_blk;
+                    }
+                    let grain_steps = grainatlas_core::photometric::mosaic_grain_seam_steps_at(&placement, &plain, &linear, &seam_windows);
+                    let grain_step_plain = grain_steps.iter().map(|e|e.plain).fold(0.0f32,f32::max);
+                    let grain_step_corrected = grain_steps.iter().map(|e|e.corrected).fold(0.0f32,f32::max);
+                    let grain_step_increase = grain_steps.iter().map(|e|e.corrected-e.plain).fold(0.0f32,f32::max);
                     let tone =
                         grainatlas_core::photometric::tone::auto(&linear, Some(&cov), 1.0, &p.tone);
                     let flatness =
@@ -574,7 +601,7 @@ fn main() -> Result<()> {
                         &out.join(format!("{}_{name}_stretch.png", a.id)),
                         &grainatlas_core::image::encode_png_gray(small.w, small.h, &base),
                     )?;
-                    row[name] = serde_json::json!({ "px": px * 255.0, "block": blk * 255.0, "app_before": photo.overlap_rms_before * 255.0, "app_after": photo.overlap_rms_after * 255.0, "flat": flatness * 255.0, "ms": ms });
+                    row[name] = serde_json::json!({ "px": px * 255.0, "block": blk * 255.0, "app_before": photo.overlap_rms_before * 255.0, "app_after": photo.overlap_rms_after * 255.0, "flat": flatness * 255.0, "grain_step_plain_pct": grain_step_plain*100.0, "grain_step_corrected_pct": grain_step_corrected*100.0, "grain_step_increase_pct": grain_step_increase*100.0, "candidate_grain_step_increase_pct": candidate_steps.iter().map(|e|e.corrected-e.plain).fold(0.0f32,f32::max)*100.0, "grain_steps": grain_steps, "fallback": photo.fallback, "ms": ms });
                 }
                 eprintln!("{row}");
                 rows.push(row);
@@ -1083,7 +1110,7 @@ fn render_sheets(folder: &Path, out: &Path, mut p: SheetParams, svg: bool, edits
         bail!("no saved area with mosaics and grains to print");
     }
     let own = grainatlas_core::ownership::assign(&project.areas, &grains, &Default::default());
-    let meta = match open(Path::new(&project.package.path)) {
+    let mut meta = match open(Path::new(&project.package.path)) {
         Ok((pkg, _, _)) => sheets::sheet_meta(pkg.info()),
         Err(_) => SheetMeta {
             package: project.package.name.clone(),
@@ -1093,6 +1120,7 @@ fn render_sheets(folder: &Path, out: &Path, mut p: SheetParams, svg: bool, edits
             ..Default::default()
         },
     };
+    if let Some(value) = project.extra.get("sample_metadata") { meta.sample_metadata = serde_json::from_value(value.clone())?; }
     // A project may preserve the intended filename case while the native ZAG
     // uses lowercase (Sandbox_S.grainatlas versus sandbox_s.zag). Do not
     // otherwise rename the package or its exported files.

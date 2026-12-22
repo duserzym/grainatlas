@@ -21,6 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(path, bytes)?;
     }
+    // Exact procedural source for port-free browser-fixture regressions.
+    std::fs::write(root.join("source.png"), session.export_png("a", "{}")?)?;
     println!("{}", root.display());
     Ok(())
 }

@@ -5,6 +5,7 @@
 //! (DejaVu Sans) so the output is identical natively and in the browser.
 
 pub mod pdf;
+pub mod paper_lift;
 pub mod sheets;
 pub mod labels;
 pub mod whole;
@@ -413,7 +414,7 @@ fn crop_png(a: &AreaImage, rect: [f64; 4], um_per_mm: f64, dpi: f64) -> (Vec<u8>
             out[y * ow + x] = (sum / n.max(1)) as u8;
         }
     }
-    (crate::image::encode_png_gray(ow, oh, &out), ow, oh)
+    (crate::image::encode_png_display_gray(ow, oh, &out), ow, oh)
 }
 
 pub fn base64(b: &[u8]) -> String {

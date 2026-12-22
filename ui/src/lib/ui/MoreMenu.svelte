@@ -3,7 +3,7 @@
   import { tick, type Snippet } from 'svelte';
   import IconButton from './IconButton.svelte';
   import { menuIndex } from '../ui-controls';
-  let { label, title, triggerText, children }: { label: string; title?: string; triggerText?: string; children: Snippet } = $props();
+  let { label, title, triggerText, disabled = false, children }: { label: string; title?: string; triggerText?: string; disabled?: boolean; children: Snippet } = $props();
   let open = $state(false);
   let root: HTMLDivElement;
   let menu = $state<HTMLDivElement>();
@@ -25,11 +25,11 @@
 <svelte:window onpointerdown={outside} />
 <div class="more" bind:this={root}>
   {#if triggerText}
-  <button type="button" aria-label={label} title={title ?? label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? uid : undefined}
+  <button type="button" aria-label={label} title={title ?? label} {disabled} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? uid : undefined}
     onclick={() => open ? close() : show()}
     onkeydown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); void show(e.key === 'ArrowUp'); } }}>{triggerText}<span aria-hidden="true"> ▾</span></button>
   {:else}
-  <IconButton icon="more" {label} {title} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? uid : undefined}
+  <IconButton icon="more" {label} {title} {disabled} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? uid : undefined}
     onclick={() => open ? close() : show()}
     onkeydown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); void show(e.key === 'ArrowUp'); } }} />
   {/if}

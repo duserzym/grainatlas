@@ -155,3 +155,65 @@ test('worker runtime failure settles every pending job through the portable fall
   expect(await Promise.all([pixels.bitmap(raw(),lut),pixels.bitmap(raw(),lut)])).toEqual([b,b]);
   expect(terminate).toHaveBeenCalledTimes(1);
 });
+
+test('fallback retains sharp tiles and atomically swaps the entire visible set at the latest tone', async () => {
+  vi.useFakeTimers();
+  const old = [bitmap(), bitmap()], replacements: ImageBitmap[] = [], releases: (() => void)[] = [];
+  let maps = 0;
+  const core = { pyramidTile: vi.fn(async () => raw()) };
+  const cache = new TileCache(core, 32, 8, async () => {
+    if (maps < 2) return old[maps++];
+    maps++;
+    const b = bitmap(); replacements.push(b);
+    await new Promise<void>(resolve => releases.push(resolve)); return b;
+  });
+  cache.atomic = true;
+  const visible = [0, 1].map(col => ({ area: 'a', level: 0, col, row: 0 }));
+  cache.viewport(visible);
+  const first = visible.map(t => cache.ready(t.area, t.level, t.col, t.row));
+  await tick(); await tick(); await Promise.all(first);
+  cache.setLut(Uint8Array.from({ length: 256 }, (_, i) => 255-i));
+  const current = visible.map(t => cache.ready(t.area, t.level, t.col, t.row));
+  await tick(); await tick();
+  releases.shift()!(); await tick();
+  cache.commitDisplay(visible.every(t => !!cache.peek(t.area, t.level, t.col, t.row)));
+  expect(cache.hasPrevious).toBe(true);
+  expect(visible.map(t => cache.peekPrevious(t.area, t.level, t.col, t.row))).toEqual(old);
+  old.forEach(b => expect(b.close).not.toHaveBeenCalled());
+  // An intermediate partially completed tone must never become the retained frame.
+  const latest = Uint8Array.from({ length: 256 }, (_, i) => Math.min(255,i+20));
+  cache.setLut(latest);
+  cache.get('a',0,0,0); await tick();
+  expect(cache.peekPrevious('a',0,0,0)).toBe(old[0]);
+  for (const release of releases.splice(0)) release();
+  await tick();
+  for (const release of releases.splice(0)) release();
+  await tick(); await Promise.all(current);
+  expect(cache.peek('a',0,0,0)).not.toBeNull(); expect(cache.peek('a',0,1,0)).not.toBeNull();
+  cache.commitDisplay(true);
+  expect(cache.hasPrevious).toBe(false);
+  old.forEach(b => expect(b.close).toHaveBeenCalledOnce());
+  expect(core.pyramidTile).toHaveBeenCalledTimes(2);
+  expect(cache.memoryReport().retainedBitmapBytes).toBe(0);
+  cache.clear();
+});
+
+for (const rawOnly of [false,true]) test(`pixel revisions keep the last displayed generation until every replacement arrives (${rawOnly?'GL':'2D'})`, async () => {
+  vi.useFakeTimers();
+  let generation = 0;
+  const cache = new TileCache({ pyramidTile: async () => ({...raw(), data:new Uint8Array([generation,0,0,0])}) }, 32, 8, async () => bitmap());
+  cache.atomic = true; cache.rawOnly = rawOnly;
+  const load = async () => { cache.get('a',0,0,0); await tick(); };
+  await load();
+  const displayed = rawOnly ? cache.peekRaw('a',0,0,0) : cache.peek('a',0,0,0);
+  for (generation = 1; generation <= 3; generation++) {
+    cache.invalidatePixels(); await load(); cache.commitDisplay(false);
+    expect(cache.peekPrevious('a',0,0,0)).toBe(displayed);
+    const memory = cache.memoryReport();
+    expect(memory.rawBytes + memory.retainedRawBytes).toBeLessThanOrEqual(16);
+    expect(memory.bitmapBytes + memory.retainedBitmapBytes).toBeLessThanOrEqual(64);
+  }
+  cache.commitDisplay(true); expect(cache.hasPrevious).toBe(false);
+  if (rawOnly) expect(cache.peekRaw('a',0,0,0)!.data[0]).toBe(3);
+  cache.clear();
+});

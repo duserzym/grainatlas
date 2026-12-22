@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { processingTone } from './lib/tone-table';
+  import { installToneEvents, toneWork } from './lib/tone-work';
   import { bundlePixels } from './lib/bundle-tone';
   import { loadPublishedPixels } from './lib/remote';
   import { screenEnabled } from './lib/screens';
@@ -194,9 +196,9 @@
       // the stitch ran must not be lost).
       if (liveKeys[id] === undefined) {
         const used = app.project?.areas.find((a) => a.id === id)?.params;
-        liveKeys[id] = app.bundle?.[id] ? liveKey(app.params[id], app.tone[id], app.grains[id]) : used ? liveKey(used, used.tone, app.grains[id]) : '';
+        liveKeys[id] = app.bundle?.[id] ? liveKey(app.params[id], processingTone(app.tone[id]), app.grains[id]) : used ? liveKey(used, processingTone(used.tone), app.grains[id]) : '';
       }
-      const key = liveKey(app.params[id], app.tone[id], app.grains[id]);
+      const key = liveKey(app.params[id], processingTone(app.tone[id]), app.grains[id]);
       if (key !== liveKeys[id]) {
         liveKeys[id] = key;
         liveChanged(id);
@@ -204,14 +206,14 @@
     }
   });
 
-  const bundleToneKeys = new WeakMap<AppState, string>();
+  onMount(() => installToneEvents(document, window, flushWrites));
   $effect(() => {
     if (!bundlePixels(app)) return;
-    const state = current();
-    const key = JSON.stringify(app.tone);
-    const before = bundleToneKeys.get(state);
-    bundleToneKeys.set(state, key);
-    if (before !== undefined && key !== before) untrack(() => state.persist());
+    const state = current(), id = app.areaId;
+    const tone = id ? state.tone[id] : null;
+    if (!id || !tone) return;
+    $state.snapshot(tone); // Track one small record, never serialize the mount on input.
+    untrack(() => state.watchTone(id));
   });
 
   // Tell UPb Lab which spot is selected (a no-op when not hosted).
@@ -342,7 +344,7 @@
   }
 
   function requestQuit() {
-    flushWrites();
+    toneWork.end(); flushWrites();
     if (quitState !== 'idle') return;
     if (unsavedTabs.length) quitState = 'prompt';
     else void finishQuit();
@@ -556,7 +558,7 @@
     window.addEventListener('focus', focused);
     window.addEventListener('storage', pollPreferenceChanged);
     const closing = (event: BeforeUnloadEvent) => {
-      flushWrites();
+      toneWork.end(); flushWrites();
       if (quitState === 'exiting') return; // The desktop quit dialog already obtained the close choice.
       if (isHosted() ? tabs.list.some(tab => !tab.readOnly && (tab.dirty || tab.sync.unsynced)) : tabs.list.some(needsCloseReminder)) { event.preventDefault(); event.returnValue = ''; }
     };

@@ -50,11 +50,11 @@ test('GPU selection falls back on missing/failed contexts; forced fallback does 
   const ctx=vi.fn(()=>null),canvas={getContext:ctx} as unknown as HTMLCanvasElement;
   expect(selectToneRenderer(canvas)).toBeNull();expect(selectToneRenderer(canvas,true)).toBeNull();expect(ctx).toHaveBeenCalledTimes(1);
 });
-test('GPU init executes tone and image programs with both filtering/clipping variants before the first tile',()=>{
+test('GPU init executes the single image program with both filtering/clipping variants before the first tile',()=>{
   const {gl,methods}=fakeGL(),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
   const renderer=new ToneGL(canvas);
-  expect(methods.compileShader).toHaveBeenCalledTimes(4);expect(methods.linkProgram).toHaveBeenCalledTimes(2);
-  expect(methods.drawArrays).toHaveBeenCalledTimes(5);expect(methods.viewport).toHaveBeenCalledWith(0,0,1,1);
+  expect(methods.compileShader).toHaveBeenCalledTimes(2);expect(methods.linkProgram).toHaveBeenCalledTimes(1);
+  expect(methods.drawArrays).toHaveBeenCalledTimes(4);expect(methods.viewport).toHaveBeenCalledWith(0,0,1,1);
   expect(methods.uniform1i).toHaveBeenCalledWith('clipping',0);expect(methods.uniform1i).toHaveBeenCalledWith('clipping',1);
   expect(methods.flush).toHaveBeenCalledOnce();expect(methods.readPixels?.mock.calls.length??0).toBe(0);
   Object.values(methods).forEach(method=>method.mockClear());
@@ -77,7 +77,7 @@ for(const adjusted of [false,true])test(`GPU paints bound ${adjusted?'adjusted':
       if(renderer.prepare(raw)){renderer.drawImage(raw,0,0,256,256);drawn++;}
       else {expect(renderer.prepare(coarse)).toBe(true);renderer.drawImage(coarse,0,0,128,128,0,0,256,256);}
     }
-    expect(drawn).toBe(frame+1);expect(renderer.uploads-uploads).toBe(1);expect(renderer.toneDraws-bakes).toBe(adjusted?1:0);
+    expect(drawn).toBe(frame+1);expect(renderer.uploads-uploads).toBe(1);expect(renderer.toneDraws-bakes).toBe(0);
     expect(renderer.pending).toBe(frame<11);
   }
   Object.values(methods).forEach(method=>method.mockClear());
@@ -91,22 +91,24 @@ for(const adjusted of [false,true])test(`GPU paints bound ${adjusted?'adjusted':
   if(adjusted){
     lut[128]=200;renderer.setLut(lut);renderer.fillRect(0,0,1280,800);
     const uploads=renderer.uploads,bakes=renderer.toneDraws;
-    expect(detail.filter(raw=>renderer.prepare(raw))).toHaveLength(1);
-    expect(renderer.uploads).toBe(uploads);expect(renderer.toneDraws-bakes).toBe(1);expect(renderer.pending).toBe(true);
+    for(const raw of detail){expect(renderer.prepare(raw)).toBe(true);renderer.drawImage(raw,0,0,256,256);}
+    expect(renderer.uploads).toBe(uploads);expect(renderer.toneDraws-bakes).toBe(0);expect(renderer.pending).toBe(false);
+    expect(methods.drawArrays).toHaveBeenCalledTimes(24);
+    expect(methods.texSubImage2D).toHaveBeenCalledOnce();
+    expect(methods.texImage2D).not.toHaveBeenCalled();
   }
   renderer.dispose();
 });
-test('GPU caches filtering separately for raw and tone-mapped textures across identity changes',()=>{
+test('GPU switches nearest/bilinear in the shader without changing raw texture sampling',()=>{
   const {gl,methods}=fakeGL(),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
   const renderer=new ToneGL(canvas),raw={w:1,h:1,width:1,height:1,data:new Uint8Array([128])};
-  const adjusted=identityLut();adjusted[128]=192;
-  for(const lut of [adjusted,identityLut()]){
-    renderer.setLut(lut);renderer.fillRect(0,0,1280,800);expect(renderer.prepare(raw)).toBe(true);
-    Object.values(methods).forEach(method=>method.mockClear());
-    renderer.imageSmoothingEnabled=true;renderer.drawImage(raw,0,0,1,1);
-    expect(methods.texParameteri).toHaveBeenCalledTimes(2);
-    renderer.drawImage(raw,0,0,1,1);expect(methods.texParameteri).toHaveBeenCalledTimes(2);
-  }
+  renderer.setLut(identityLut());renderer.fillRect(0,0,1280,800);renderer.prepare(raw);
+  Object.values(methods).forEach(method=>method.mockClear());
+  renderer.imageSmoothingEnabled=true;renderer.drawImage(raw,0,0,1,1);
+  renderer.drawImage(raw,0,0,1,1);
+  renderer.imageSmoothingEnabled=false;renderer.drawImage(raw,0,0,1,1);
+  expect(methods.texParameteri).not.toHaveBeenCalled();
+  expect(methods.uniform1i.mock.calls.filter(([name])=>name==='smoothing')).toEqual([['smoothing',1],['smoothing',0]]);
   renderer.dispose();
 });
 test('deferred GPU tiles finish painting without further input and leave no idle repaint loop',()=>{
@@ -143,13 +145,13 @@ test('1000 GPU tone changes upload 256 bytes each, upload raw once, and map zero
   console.info(JSON.stringify({gpuSliderUpdates:1000,rawTextureUploads:renderer.uploads,lutBytes:renderer.lutBytes,perPixelJsCalls:mapper.mock.calls.length,mockGlMs:+ms.toFixed(2),avoidedRgbaBytesPerUpdate:data.length*4}));
   cache.clear();renderer.dispose();
 });
-for (const adjusted of [false,true]) test(`120 GPU camera frames reuse ${adjusted?'tone-mapped':'identity'} tiles with one submission per tile and zero uploads/readbacks/allocations`,()=>{
+for (const adjusted of [false,true]) test(`120 GPU camera frames reuse ${adjusted?'adjusted':'identity'} tiles with one submission per tile and zero uploads/readbacks/allocations`,()=>{
   const {gl,methods}=fakeGL(),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
   const renderer=new ToneGL(canvas),lut=identityLut(),raw={w:1024,h:1024,width:1024,height:1024,data:new Uint8Array(1024*1024)};
   if(adjusted)lut[128]=192;
   renderer.setLut(lut);renderer.imageSmoothingEnabled=true;renderer.fillRect(0,0,1280,800);renderer.drawImage(raw,0,0,1024,1024);
   const uploads=renderer.uploads,lutBytes=renderer.lutBytes,toneDraws=renderer.toneDraws;
-  expect(toneDraws).toBe(adjusted?1:0);
+  expect(toneDraws).toBe(0);
   Object.values(methods).forEach(method=>method.mockClear());
   for(let i=0;i<120;i++){
     renderer.setLut(lut);renderer.setTransform(1,0,0,1,i,-i);
@@ -174,34 +176,34 @@ for (const adjusted of [false,true]) test(`120 GPU camera frames reuse ${adjuste
   expect(renderer.toneDraws).toBe(toneDraws);
   renderer.dispose();
 });
-test('GPU rebakes only changed LUTs or newly arrived tiles and retains raw textures across tone/clipping changes',()=>{
+test('GPU updates only the LUT and retains raw textures across tone/clipping changes',()=>{
   const {gl,calls}=fakeGL(),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
   const renderer=new ToneGL(canvas),raw={w:2,h:2,width:2,height:2,data:new Uint8Array([0,64,128,255])};
   const lut=identityLut();lut[64]=100;
   renderer.setLut(lut);renderer.drawImage(raw,0,0,2,2);
   renderer.setLut(lut.slice());renderer.drawImage(raw,0,0,2,2);
-  expect(renderer.toneDraws).toBe(1);expect(renderer.lutBytes).toBe(256);
+  expect(renderer.toneDraws).toBe(0);expect(renderer.lutBytes).toBe(256);
   lut[128]=200;renderer.setLut(lut);renderer.fillRect(0,0,1280,800);renderer.drawImage(raw,0,0,2,2);
-  expect(renderer.toneDraws).toBe(2);expect(renderer.uploads).toBe(1);expect(renderer.lutBytes).toBe(512);
+  expect(renderer.toneDraws).toBe(0);expect(renderer.uploads).toBe(1);expect(renderer.lutBytes).toBe(512);
   expect(calls.filter(c=>c.data===raw.data)).toHaveLength(1);
-  expect(calls.filter(c=>c.data===null)).toHaveLength(1);
+  expect(calls.filter(c=>c.data===null)).toHaveLength(0);
   renderer.fillRect(0,0,1280,800);renderer.drawImage({...raw,data:raw.data.slice()},0,0,2,2);
-  expect(renderer.toneDraws).toBe(3);expect(renderer.uploads).toBe(2);
+  expect(renderer.toneDraws).toBe(0);expect(renderer.uploads).toBe(2);
   renderer.setLut(identityLut());renderer.drawImage(raw,0,0,2,2);
-  expect(renderer.toneDraws).toBe(3);
+  expect(renderer.toneDraws).toBe(0);
   renderer.dispose();
 });
-test('GPU budget includes both raw and mapped tiles and evicts the least recently painted pair',()=>{
+test('GPU budget holds twice as many raw-only tiles and evicts the least recently painted tile',()=>{
   const {gl,methods}=fakeGL(),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
   const renderer=new ToneGL(canvas),lut=identityLut();lut[128]=192;renderer.setLut(lut);
   methods.deleteTexture.mockClear(); // Initialization disposes its 1 px warm-up target.
   // Synthetic command-only mock: one byte stands in for each 1 MiB R8 image.
-  const tiles=Array.from({length:49},()=>({w:1024,h:1024,width:1024,height:1024,data:new Uint8Array([128])}));
-  for(const tile of tiles.slice(0,48)){renderer.fillRect(0,0,1280,800);renderer.drawImage(tile,0,0,1024,1024);}
+  const tiles=Array.from({length:97},()=>({w:1024,h:1024,width:1024,height:1024,data:new Uint8Array([128])}));
+  for(const tile of tiles.slice(0,96)){renderer.fillRect(0,0,1280,800);renderer.drawImage(tile,0,0,1024,1024);}
   expect(methods.deleteTexture?.mock.calls.length??0).toBe(0);
   renderer.drawImage(tiles[0],0,0,1024,1024); // Keep this tile, evict tile 1.
-  renderer.fillRect(0,0,1280,800);renderer.drawImage(tiles[48],0,0,1024,1024);
-  expect(methods.deleteTexture).toHaveBeenCalledTimes(2);
+  renderer.fillRect(0,0,1280,800);renderer.drawImage(tiles[96],0,0,1024,1024);
+  expect(methods.deleteTexture).toHaveBeenCalledTimes(1);
   const uploads=renderer.uploads;
   renderer.drawImage(tiles[0],0,0,1024,1024);expect(renderer.uploads).toBe(uploads);
   renderer.fillRect(0,0,1280,800);renderer.drawImage(tiles[1],0,0,1024,1024);expect(renderer.uploads).toBe(uploads+1);

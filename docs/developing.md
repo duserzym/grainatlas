@@ -368,11 +368,12 @@ cargo run --release -p grainatlas-cli -- stitch <package-or-area-folder> --out <
 ```
 
 `--print tabloid` writes print sheets for hand spot registration: every grain of
-the package once (cross-area duplicates go to their owner area), at a scale chosen
-from the grain sizes (median grain about 15 mm on paper; `--scale 8` fixes it),
-with the `print_sheet` registration sidecar. Sheets follow the layout rule
-"context first": grains are printed in continuous pieces of the mosaic with their
-neighbours, and where a piece must be cut a hatched strip repeats the other side.
+the package once (cross-area duplicates go to their owner area), with each
+sample fitted as large as the sheet allows in balanced rows (`--scale 8` fixes
+one scale across the mount), and the `print_sheet` registration sidecar. Sheets
+follow the layout rule "context first": grains are printed in continuous pieces
+of the mosaic with their neighbours, and where a piece must be cut a hatched
+strip repeats the other side.
 `--print-style grains` gives the older per-area layout of single grains cropped
 alone, only when asked for by name. `grainatlas sheets <name>.grainatlas --out <dir>`
 prints the sheets of a saved project again without stitching. See
@@ -579,24 +580,36 @@ Cache lifetime, implementation and measured results are in
 
 ## Saved display tone
 
-Schema version 1 retains the per-area `areas[].params.tone` record and the
-current `grainatlas_ui.tone[areaId]` display record. The point fields are
-`black` (0), `white` (1), `gamma` (1), `exposure` (0 stops, -2 to +2),
-`contrast`, `highlights`, `shadows`, `whites`, `blacks` (all 0, -100 to +100),
-and `invert` (false). Missing new fields are neutral, preserving old LUT bytes.
-Rust omits neutral extension fields when serializing to preserve legacy bundle bytes.
-Project save and auto-recovery retain these fields. Published-source edits use
-`grainatlas_ui.bundle_tone[areaId].{curve,display,on_sha256}` and retain the
-original source record. Display point fields are excluded from the base curve,
-and publication signatures ignore missing versus neutral extension fields.
-Print image caches include the complete resolved LUT bytes.
+The project retains the per-area `areas[].params.tone` record and the
+`grainatlas_ui.tone[areaId]` display record. The point fields are `black` (0),
+`white` (1), `gamma` (1, 0.1 to 5), `exposure` (0 EV, −6 to +6 EV), `contrast`
+(0, −100 to +300), `highlights`, `shadows`, `whites`, `blacks` (all 0, −100 to
++100), and `invert` (false). Values beyond the earlier ±2 EV exposure or +100
+contrast limits set `extended_range: true`; older saves without that flag keep
+their original clamps and LUT bytes unchanged. Missing fields are neutral, and
+Rust omits neutral extension fields when serializing to preserve legacy bundle
+bytes. Project save and auto-recovery retain these fields. Published-source
+edits use `grainatlas_ui.bundle_tone[areaId].{curve,display,on_sha256}` and
+retain the original source record. Display point fields are excluded from the
+base curve, and publication signatures ignore missing versus neutral extension
+fields. Print image caches include the complete resolved LUT bytes.
+
+Project tone defaults (`grainatlas_ui.tone_defaults`) record which areas have
+their own saved tone and the last display tone set in the project. Areas
+without their own tone start from that project default (display curve only;
+stretch, CLAHE and per-grain equalization stay per area). **Reset tone**
+returns the current area to defaults and marks it as its own tone; **Clear
+project default** clears the shared default.
 
 The operator order is Levels black/white, Exposure, Whites then Blacks,
 Highlights then Shadows, Contrast, Gamma, Invert. Legacy image-edit byte Levels
 are composed after this LUT. Gamma keeps the existing power curve exactly;
 a new shadow toe would change old projects. All point operations compose into
-one 256-byte LUT used by display, print, displayed mosaic/grain exports,
-TIMS crops and atlas publication. Highlights and Shadows are global, not local.
+one 256-byte LUT used by display, print preview, PDF, paper print, displayed
+mosaic/grain exports, TIMS crops and atlas publication. Print PNGs carry an
+sRGB greyscale tag and PDF embeds an sRGB greyscale ICC profile so print output
+uses the same tone as the editor (paper still prints darker than a backlit
+screen). Highlights and Shadows are global, not local.
 The spatial percentile stretch, CLAHE and per-grain equalisation still produce
 the base image; segmentation and snapping read the same inputs as before.
 
@@ -607,8 +620,9 @@ Exposure decodes with power 2.2, multiplies by `2^ev`, then encodes with power
 `.2*t*x^4`, Blacks adds `.2*t*(1-x)^4`, with clamping after each. Highlights
 adds `.8*t*x^2*(1-x)` and Shadows adds `.8*t*x*(1-x)^2`. Contrast uses symmetric
 Hermite segments, with end slope `1-c` and midpoint slope `1+c`, `c=amount/128`:
-`(1-c)*x+2*c*x^2` below .5, reflected above .5. These curves are monotone across
-the supported ranges; Invert intentionally reverses their direction.
+`(1-c)*x+2*c*x^2` below .5, reflected above .5; above +100 (`extended_range`) it
+steepens monotonically around the pinned midpoint. These curves are monotone
+across the supported ranges; Invert intentionally reverses their direction.
 
 The viewer uploads raw R8 tile textures within the former 96 MiB bitmap budget,
 keeps the existing 32 MiB raw cache and two-request queue, and uploads a 256×1 R8

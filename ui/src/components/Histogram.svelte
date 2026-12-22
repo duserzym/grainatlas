@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import { toneWork } from '../lib/tone-work';
   import { midpoint, midpointGamma, remapBins, clipping, identityLut } from '../lib/tone-controls';
   let { bins, black = $bindable(0), white = $bindable(1), gamma = $bindable(1), lut = identityLut(), onchange, onstart, onend, onclipping }: {
     bins: Uint32Array | null;
@@ -18,7 +20,14 @@
   let focused = $state<Handle | null>(null);
   let origin = 0, start = 0;
   const mid = $derived(midpoint(black, white, gamma));
-  const clips = $derived(clipping(bins, lut));
+  let settled = $state.raw(untrack(() => ({ bins, lut })));
+  const histogramWork = {};
+  $effect(() => {
+    const next = { bins, lut };
+    toneWork.defer(histogramWork, () => { settled = next; });
+    return () => toneWork.cancel(histogramWork);
+  });
+  const clips = $derived(clipping(settled.bins, settled.lut));
   function path(b: ArrayLike<number> | null) {
     if (!b)
       return '';
@@ -31,18 +40,18 @@
     const right = Math.min(W + 4, cx + 11);
     return { x: left, width: right - left };
   }
-  const origPath = $derived(path(bins));
-  const adjusted = $derived(remapBins(bins, lut));
-  const adjPath = $derived(bins ? path(adjusted) : '');
+  const origPath = $derived(path(settled.bins));
+  const adjusted = $derived(remapBins(settled.bins, settled.lut));
+  const adjPath = $derived(settled.bins ? path(adjusted) : '');
   function position(e: PointerEvent) {
     const r = el.getBoundingClientRect();
     return (e.clientX - r.left) / r.width;
   }
   function set(h: Handle, x: number) {
     if (h === 'black')
-      black = Math.max(0, Math.min(white - .01, x));
+      black = Math.max(0, Math.min(white - .0001, x));
     else if (h === 'white')
-      white = Math.min(1, Math.max(black + .01, x));
+      white = Math.min(1, Math.max(black + .0001, x));
     else
       gamma = midpointGamma(x, black, white);
     onchange?.();

@@ -1,6 +1,15 @@
 import { expect, it } from 'vitest';
 import { PrintQuality, printPdfName } from './print-quality';
 import type { Core } from './core/core';
+it('passes paper brightness only to final PDF assembly, leaving quality and preview pixels unchanged', async () => {
+  const calls: unknown[][] = [];
+  const core = { printTask: async (...args: unknown[]) => { calls.push(args); return new TextEncoder().encode('{}'); } } as unknown as Core;
+  const quality = new PrintQuality(core, 7, 1);
+  const paper = { enabled: true, gamma: 1.25 };
+  await quality.pdf(() => {}, () => false, paper);
+  expect(calls.find(c => c[1] === 'pdf_begin')).toEqual([7, 'pdf_begin', 0, paper]);
+  expect(calls.filter(c => c[1] !== 'pdf_begin').every(c => c.length <= 3)).toBe(true);
+});
 it('pauses at a page boundary, resumes without repeated enhancement, and writes one PDF', async () => {
   const calls: string[] = [];
   let quality: PrintQuality;

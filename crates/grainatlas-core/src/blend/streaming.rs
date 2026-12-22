@@ -74,6 +74,16 @@ impl Prepared {
                 }
             }
         }
+        if p.mode == BlendMode::Multiband && p.grain_ownership {
+            let mut regions = Vec::new();
+            for i in 0..pl.tiles.len() {
+                ctl.check()?;
+                let grid=coarse(pl,i,&load(i)?,k,sw,sh);
+                regions.extend(seams::whole_grain_regions(&grid,i));
+            }
+            seams::order_grain_regions(&mut regions);
+            for r in regions {for j in r.pixels {labels.replace(j/sw,j%sw,&[r.owner]);}}
+        }
         let levels = if p.levels == 0 {
             blend_levels(pl.width, pl.height)
         } else {
@@ -320,6 +330,7 @@ mod tests {
                     mode,
                     levels,
                     seam_factor: 4,
+                    ..Default::default()
                 };
                 let expected = blend(&pl, imgs.clone(), &p, 0.15, &Ctl::NONE).unwrap();
                 let loader = |i: usize| Ok(imgs[i].clone());
@@ -360,7 +371,7 @@ mod tests {
             };
             let load = |i: usize| Ok(imgs[i].clone());
             let prep = Prepared::new(&pl, &load, &p, &Ctl::NONE).unwrap();
-            let (expected, sw, sh) = seam_grid(&pl, &imgs, 4, &Ctl::NONE).unwrap();
+            let (expected, sw, sh) = seam_grid(&pl, &imgs, 4, p.grain_ownership, &Ctl::NONE).unwrap();
             for y in 0..sh {
                 for x in 0..sw {
                     assert_eq!(
@@ -379,6 +390,7 @@ mod tests {
             mode: BlendMode::Multiband,
             levels: 3,
             seam_factor: 8,
+            ..Default::default()
         };
         let loader = |i: usize| Ok(imgs[i].clone());
         let mut peaks = vec![];

@@ -3,6 +3,12 @@
 //! area/hash family, in edit order, and are never reused during one replay.
 use super::*;
 use std::collections::{BTreeSet, BTreeMap};
+#[path = "editor.rs"]
+mod editor;
+pub use editor::{GrainDestination, LockTarget, StripAnchor, UnplacedGrain, UnplacedReason};
+#[path = "editor_sections.rs"]
+mod sections;
+pub(super) use sections::{draw_section_references, page_notice};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -10,7 +16,7 @@ pub enum StripEdit {
     /// An absent origin chooses the first free place on the zero-based sheet.
     Move { strip: StripKey, sheet: usize, #[serde(default)] origin_mm: Option<[f64; 2]> },
     AddSheet { at: usize },
-    RemoveSheet { sheet: usize },
+    RemoveSheet { sheet: usize, #[serde(default, skip_serializing_if = "std::ops::Not::not")] move_content: bool },
     MoveSheet { from: usize, to: usize },
     Crop { band: StripKey, mosaic_rect_um: [f64; 4] },
     Split { band: StripKey, axis: Axis, at_um: f64 },
@@ -23,18 +29,40 @@ pub enum StripEdit {
     Arrange {},
     Transform { pieces: Vec<arrange::PiecePlacement> },
     AutoArrange { strips: Vec<StripKey> },
+    MoveGrains { area: String, grains: Vec<uuid::Uuid>, to: GrainDestination },
+    Place { strip: StripKey, sheet: usize, row: usize, index: usize },
+    OrderSamples { samples: Vec<String> },
+    ScaleSample { sample: String, um_per_mm: Option<f64> },
+    ScaleSection { strips: Vec<StripKey>, um_per_mm: Option<f64> },
+    UnplaceGrains { area: String, grains: Vec<uuid::Uuid> },
+    Lock { target: LockTarget, locked: bool },
+    Rerun {},
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Axis { X, Y }
 /// Resolved scale when the edits were made; zero means unknown in older edit lists.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct PrintEdits { #[serde(default = "legacy_version", deserialize_with = "print_version", skip_serializing_if = "is_legacy_version")] pub version: u32, pub params: SheetParams, #[serde(default)] pub um_per_mm: f64, pub edits: Vec<StripEdit> }
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PrintEdits { #[serde(default = "legacy_version", deserialize_with = "print_version")] pub version: u32, pub params: SheetParams, #[serde(default)] pub um_per_mm: f64, pub edits: Vec<StripEdit>, #[serde(default)] pub anchors: Vec<StripAnchor>, #[serde(default)] pub base_plan: Option<Box<SheetPlan>> }
 fn legacy_version() -> u32 { 1 }
-fn is_legacy_version(v: &u32) -> bool { *v == 1 }
+
 fn print_version<'de,D:serde::Deserializer<'de>>(d:D)->Result<u32,D::Error> {
     let v=u32::deserialize(d)?;
-    if v==1 || v==2 {Ok(v)} else {Err(serde::de::Error::custom("unsupported print arrangement version"))}
+    if (1..=3).contains(&v) {Ok(v)} else {Err(serde::de::Error::custom("unsupported print arrangement version"))}
+}
+impl Serialize for PrintEdits {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let version = if self.edits.iter().any(editor::is_new) { 3 } else { self.version };
+        let mut map = serializer.serialize_map(None)?;
+        if version != 1 { map.serialize_entry("version", &version)?; }
+        map.serialize_entry("params", &self.params)?;
+        map.serialize_entry("um_per_mm", &self.um_per_mm)?;
+        map.serialize_entry("edits", &self.edits)?;
+        if !self.anchors.is_empty() { map.serialize_entry("anchors", &self.anchors)?; }
+        if let Some(base) = &self.base_plan { map.serialize_entry("base_plan", base)?; }
+        map.end()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DroppedEdit { pub index: usize, pub reason: String }
@@ -52,6 +80,9 @@ pub struct EditSummary {
     pub moves: usize, pub crops: usize, pub splits: usize, pub joins: usize,
     pub separations: usize, pub label_changes: usize, pub hidden_strips: usize,
     pub sheets_added: usize, pub sheets_removed: usize, pub sheets_reordered: usize, pub repacks: usize,
+    #[serde(default, skip_serializing_if = "is_zero")] pub grain_moves: usize,
+    #[serde(default, skip_serializing_if = "is_zero")] pub placements: usize,
+    #[serde(default, skip_serializing_if = "is_zero")] pub locks: usize,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct EditedPlan {
@@ -79,6 +110,12 @@ pub(super) fn measure(s: &mut SheetStrip, k: f64) {
         width = width.max(end);
         height = height.max((b.mosaic_rect_um[3] - b.mosaic_rect_um[1]) / k);
     }
+    if let Some(top) = s.image_top_mm {
+        // Automatic frames and image offsets are independent paper geometry.
+        // Editing must not insert the legacy label/reference rows.
+        s.size_mm = [s.size_mm[0].max(width), top + height + note_height(s)];
+        return;
+    }
     s.size_mm = [width, LABEL_MM + height + note_height(s)];
     block_extent(s, k);
 }
@@ -94,7 +131,7 @@ pub(super) fn block_extent(s: &mut SheetStrip, k: f64) {
 fn clear_shared_gaps(plan: &mut SheetPlan, keys: &BTreeSet<StripKey>) {
     for s in &mut plan.strips {
         if s.shares_gap_with.as_ref().is_some_and(|next| keys.contains(&s.key) || keys.contains(next)) {
-            s.shares_gap_with = None; measure(s, plan.um_per_mm);
+            s.shares_gap_with = None; measure(s, plan.sample_scales.get(&s.sample).map_or(plan.um_per_mm, |a|a.um_per_mm));
         }
     }
 }
@@ -124,8 +161,11 @@ fn clipped(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 }
 fn crosses(rect: [f64; 4], box_um: [f64; 4]) -> bool { intersects(rect, box_um) && !contains(rect, box_um) }
 
+#[derive(Clone)]
 struct SplitRecord { strip_key: StripKey, children: [StripKey; 2], parent: SheetBand, size: [f64; 2], offsets: Vec<(StripKey, f64)> }
+#[derive(Clone)]
 struct State {
+    baseline: SheetPlan, replaying: bool, scales: BTreeMap<String, f64>, order: Vec<String>, modern: bool,
     touched: BTreeSet<StripKey>, edited: BTreeSet<StripKey>,
     original: BTreeMap<StripKey, Vec<[f64; 4]>>, splits: Vec<SplitRecord>,
     // Preserve the automatic plan's resolved samples, including area aliases.
@@ -146,10 +186,13 @@ impl State {
 
 /// Apply only to a freshly made automatic plan. Every refused edit leaves it unchanged.
 pub fn apply_edits(plan: &SheetPlan, edits: &[StripEdit], areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>) -> EditedPlan {
+    apply_with_anchors(plan, edits, &[], areas, grains, false, false)
+}
+fn apply_with_anchors(plan: &SheetPlan, edits: &[StripEdit], anchors: &[StripAnchor], areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, modern: bool, replaying: bool) -> EditedPlan {
     let mut plan = plan.clone();
-    let mut state = State { touched: BTreeSet::new(), edited: BTreeSet::new(), original: BTreeMap::new(), splits: Vec::new(), samples: BTreeMap::new(), counters: BTreeMap::new(), reasons: BTreeMap::new() };
+    let mut state = State { baseline: plan.clone(), replaying, scales: BTreeMap::new(), order: Vec::new(), modern: modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new), touched: BTreeSet::new(), edited: BTreeSet::new(), original: BTreeMap::new(), splits: Vec::new(), samples: BTreeMap::new(), counters: BTreeMap::new(), reasons: BTreeMap::new() };
     for s in &plan.strips {
-        let gs: Vec<_> = grains[&s.area].iter().filter(|g| plan.targets[&s.area].contains(&g.id)).collect();
+        let gs: Vec<_> = grains[&s.area].iter().filter(|g| plan.targets[&s.area].contains(&g.id) && !plan.unplaced.iter().any(|u|u.area==s.area && u.grain==g.id)).collect();
         for b in &s.bands {
             for id in &b.grains { state.samples.insert((s.area.clone(), *id), s.sample.clone()); }
             state.original.insert(b.key.clone(), b.repeated_um.clone().unwrap_or_else(|| piece(b, &grains[&s.area]).repeated(&gs, plan.params.pad_um)));
@@ -157,20 +200,34 @@ pub fn apply_edits(plan: &SheetPlan, edits: &[StripEdit], areas: &[SheetArea], g
             *count = (*count).max(b.key.split);
         }
     }
+    editor::seed_samples(&plan, areas, grains, &mut state);
     let mut summary = EditSummary::default();
     let mut applied = 0;
     let mut dropped = Vec::new();
-    for (index, edit) in edits.iter().enumerate() {
+    for (index, saved) in edits.iter().enumerate() {
+        let matched;
+        let edit = if anchors.is_empty() { saved } else {
+            let mut value = serde_json::to_value(saved).expect("edit serializes");
+            if let Err(reason) = editor::match_keys(&mut value, &plan, anchors, grains) { dropped.push(DroppedEdit {index, reason}); continue; }
+            matched = serde_json::from_value(value).expect("matched edit");
+            &matched
+        };
         // The first edit uses compact geometry even for first-free placement and
         // Repack. A refused edit restores the byte-identical automatic Lines plan.
-        let automatic = plan.lines.is_some().then(|| plan.clone());
-        if automatic.is_some() {
+        let automatic = (plan.lines.is_some() || (state.modern && applied == 0)).then(|| plan.clone());
+        if automatic.is_some() && plan.params.planner_version < 2 && !matches!(edit, StripEdit::Lock {..}) {
             plan.cut_stats.header_mm = compact::heights(&plan);
             let count = plan.sheet_bodies.len(); bodies(&mut plan, count);
-            for s in &mut plan.strips { measure(s, plan.um_per_mm); }
+            for s in &mut plan.strips { if !state.modern || (!s.locked && !plan.locked_sheets.contains(&s.sheet) && !plan.edited_sheets.contains(&s.sheet) && s.transform.is_none()) { measure(s, plan.sample_scales.get(&s.sample).map_or(plan.um_per_mm, |a|a.um_per_mm)); } }
+            if state.modern { editor::ensure_headers(&mut plan, automatic.as_ref().unwrap()); }
         }
-        match apply_one(&mut plan, edit, areas, grains, &mut state, &mut summary) {
+        let before = (plan.clone(), state.clone(), summary.clone());
+        match editor::prepare_page(&mut plan, edit, &mut summary)
+            .and_then(|()| editor::guard(&plan, edit))
+            .and_then(|()| apply_one(&mut plan, edit, areas, grains, &mut state, &mut summary))
+            .and_then(|()| editor::guard_reserved(&before.0, &plan, edit)) {
             Err(reason) => {
+                (plan, state, summary) = before;
                 if let Some(original) = automatic { plan = original; }
                 dropped.push(DroppedEdit { index, reason });
             },
@@ -179,10 +236,23 @@ pub fn apply_edits(plan: &SheetPlan, edits: &[StripEdit], areas: &[SheetArea], g
                 clear_shared_gaps(&mut plan, &state.touched);
                 plan.lines = None;
                 plan.edit_summary = Some(summary.clone());
+                let changed_pages = editor::affected(&plan, &before.0);
                 reconcile(&mut plan, grains, &mut state);
+                if state.modern {sections::sync(&mut plan);}
                 refresh_notes(&mut plan);
-                plan.cut_stats.header_mm = compact::heights(&plan);
+                editor::restore_unaffected(&mut plan, &before.0, edit, &changed_pages);
+                plan.cut_stats.header_mm = if before.0.strips.iter().any(|s| s.locked) || !before.0.locked_sheets.is_empty() { before.0.cut_stats.header_mm } else { compact::heights(&plan) };
                 let count = plan.sheet_bodies.len(); bodies(&mut plan, count);
+                if state.modern {
+                    if !matches!(edit, StripEdit::Move {..} | StripEdit::MoveGrains {to: GrainDestination::Sheet {origin_mm:Some(_),..},..}) { editor::ensure_headers(&mut plan, &before.0); }
+                    editor::finish_geometry(&mut plan, edit, &changed_pages);
+                    if !matches!(edit,StripEdit::Rerun{}|StripEdit::AddSheet{..}|StripEdit::RemoveSheet{..}|StripEdit::MoveSheet{..}) {editor::cascade(&mut plan, &before.0);}
+                    editor::mark_pages(&mut plan, &before.0, edit);
+                    if plan.edit_base.is_none() { let mut base = state.baseline.clone(); base.edit_base = None;
+                        let pending:BTreeSet<_>=base.unplaced.iter().filter(|g|g.reason==UnplacedReason::New).map(|g|(g.area.clone(),g.grain)).collect();
+                        for (area,ids) in &mut base.targets {ids.retain(|id|!pending.contains(&(area.clone(),*id)));} base.unplaced.retain(|g|g.reason!=UnplacedReason::New); plan.edit_base = Some(Box::new(base)); }
+                }
+                editor::restore_locked(&mut plan, &before.0, edit);
             }
         }
     }
@@ -192,9 +262,20 @@ pub fn apply_edits(plan: &SheetPlan, edits: &[StripEdit], areas: &[SheetArea], g
 }
 
 fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, state: &mut State, summary: &mut EditSummary) -> Result<(), String> {
-    let k = plan.um_per_mm;
+    let key = match edit {
+        StripEdit::Move {strip,..} | StripEdit::Separate {strip} | StripEdit::Label {strip,..}
+        | StripEdit::Hide {strip} | StripEdit::Show {strip} => Some(strip),
+        StripEdit::Crop {band,..} | StripEdit::Split {band,..} => Some(band),
+        StripEdit::Join {band_a,..} => Some(band_a), _ => None,
+    };
+    let k = key.and_then(|key|plan.strips.iter().find(|s|s.key==*key || s.bands.iter().any(|b|b.key==*key)))
+        .map_or(plan.um_per_mm, |s|sample_k(plan,s));
     let n = plan.sheet_bodies.len();
     match edit {
+        StripEdit::MoveGrains {..} | StripEdit::Place {..} | StripEdit::OrderSamples {..}
+        | StripEdit::ScaleSample {..} | StripEdit::ScaleSection {..} | StripEdit::UnplaceGrains {..} | StripEdit::Lock {..} | StripEdit::Rerun {} => {
+            editor::apply(plan, edit, areas, grains, state, summary)?;
+        }
         StripEdit::Arrange {} => {
             // A packed run may contain several image bands separated by a gap.
             // Each becomes its own paper object, retaining continuation context.
@@ -214,13 +295,19 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
                 let i = strip(&candidate,&p.strip)?;
                 let s = &mut candidate.strips[i];
                 s.sheet=p.sheet; s.origin_mm=p.origin_mm;
-                s.transform=Some(arrange::PieceTransform {scale:p.scale,rotation_deg:p.rotation_deg.rem_euclid(360.0)});
-                s.shares_gap_with=None; s.labelled=true;
+                // A v3 rigid move retains ordinary section geometry. Converting
+                // it into an arranged piece would add a reference row and make
+                // neighbouring Lines bands overlap before either has moved.
+                // Saved v1/v2 transforms keep their original piece semantics.
+                if !state.modern || s.transform.is_some() || p.scale != 1.0 || p.rotation_deg.rem_euclid(360.0) != 0.0 {
+                    s.transform=Some(arrange::PieceTransform {scale:p.scale,rotation_deg:p.rotation_deg.rem_euclid(360.0)});
+                    s.shares_gap_with=None; s.labelled=true;
+                }
             }
             refresh_notes(&mut candidate);
             candidate.cut_stats.header_mm=compact::heights(&candidate); bodies(&mut candidate,n);
             if candidate.strips.iter().filter(|s|!s.hidden && !seen.contains(&s.key)).any(|s|s.origin_mm[1]<candidate.sheet_bodies[s.sheet].body_rect_mm[1]-1e-7) {return Err("Shared scale key needs more header space; move the other pieces down first".into());}
-            if candidate.strips.iter().filter(|s|seen.contains(&s.key)).any(|s|s.bands.iter().any(|b|arrange::band_transform(s,b,k).paper_to_mount.iter().any(|v|!v.is_finite()))) { return Err("invalid piece transform".into()); }
+            if candidate.strips.iter().filter(|s|seen.contains(&s.key)).any(|s|s.bands.iter().any(|b|arrange::band_transform(s,b,sample_k(&candidate,s)).paper_to_mount.iter().any(|v|!v.is_finite()))) { return Err("invalid piece transform".into()); }
             // Clamp a selection as one rigid group, preserving its relative positions.
             for sheet in pieces.iter().map(|p|p.sheet).collect::<BTreeSet<_>>() {
                 let body=candidate.sheet_bodies[sheet].body_rect_mm;
@@ -250,7 +337,7 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
             clear_shared_gaps(&mut moved, &BTreeSet::from([key.clone()]));
             relabel(&mut moved.strips[i], k);
             moved.strips[i].sheet = *sheet;
-            if moved.lines.is_some() { for s in &mut moved.strips { measure(s, k); } }
+            if moved.lines.is_some() { for s in &mut moved.strips { measure(s, moved.sample_scales.get(&s.sample).map_or(k, |a|a.um_per_mm)); } }
             refresh_notes(&mut moved);
             let origin = if let Some(xy) = origin_mm { *xy } else {
                 let b = moved.sheet_bodies[*sheet].body_rect_mm;
@@ -265,17 +352,23 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
         StripEdit::AddSheet { at } => {
             if *at > n { return Err("invalid sheet".into()); }
             for s in &mut plan.strips { if s.sheet >= *at { s.sheet += 1; } }
+            for sheet in &mut plan.locked_sheets { if *sheet >= *at { *sheet += 1; } }
+            editor::shift_page_metadata(plan, *at, true);
             bodies(plan, n + 1); summary.sheets_added += 1;
         }
-        StripEdit::RemoveSheet { sheet } => {
+        StripEdit::RemoveSheet { sheet, move_content } => {
+            if *move_content { return editor::remove_page(plan,*sheet,summary); }
             if *sheet >= n { return Err("invalid sheet".into()); }
             if plan.strips.iter().any(|s| s.sheet == *sheet && !s.hidden) { return Err("sheet is not empty".into()); }
             if n == 1 { return Err("cannot remove the last sheet".into()); }
             for s in &mut plan.strips { if s.sheet > *sheet { s.sheet -= 1; } else if s.sheet == *sheet { s.sheet = (*sheet).min(n - 2); } }
+            for locked in &mut plan.locked_sheets { if *locked > *sheet { *locked -= 1; } }
+            editor::shift_page_metadata(plan, *sheet, false);
             bodies(plan, n - 1); summary.sheets_removed += 1;
         }
         StripEdit::MoveSheet { from, to } => {
             if *from >= n || *to >= n { return Err("invalid sheet".into()); }
+            editor::move_page_metadata(plan,*from,*to);
             for s in &mut plan.strips {
                 s.sheet = if s.sheet == *from { *to } else if from < to && s.sheet > *from && s.sheet <= *to { s.sheet - 1 } else if from > to && s.sheet >= *to && s.sheet < *from { s.sheet + 1 } else { s.sheet };
             }
@@ -286,9 +379,9 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
             let a = areas.iter().find(|a| a.rec.id == band.area).ok_or_else(missing)?;
             let mut rect = *mosaic_rect_um;
             if rect.iter().any(|v| !v.is_finite()) { return Err("invalid crop rectangle".into()); }
-            for d in 0..2 { let limit = [a.img.w, a.img.h][d] as f64 * a.img.um_per_px; rect[d] = rect[d].clamp(0.0, limit); rect[d + 2] = rect[d + 2].clamp(0.0, limit); }
+            for d in 0..2 { let limit = a.img.display_size()[d] as f64 * a.img.um_per_px; rect[d] = rect[d].clamp(0.0, limit); rect[d + 2] = rect[d + 2].clamp(0.0, limit); }
             if rect[0] >= rect[2] || rect[1] >= rect[3] { return Err("empty crop rectangle".into()); }
-            for g in &grains[&band.area] { if plan.targets[&band.area].contains(&g.id) && crosses(rect, g.bbox_um) { return Err(format!("would cut grain {}", g.number)); } }
+            for g in &grains[&band.area] { if !state.replaying && plan.targets[&band.area].contains(&g.id) && crosses(rect, g.bbox_um) { return Err(format!("would cut grain {}", g.number)); } }
             let s = &mut plan.strips[i]; state.touch(s);
             s.bands[j].mosaic_rect_um = rect;
             state.edited.insert(band.clone());
@@ -396,7 +489,7 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
             let indices: Vec<_> = plan.strips.iter().enumerate().filter(|(_, s)| !s.hidden && !pinned(s)).map(|(i, _)| i).collect();
             clear_shared_gaps(plan, &indices.iter().map(|&i| plan.strips[i].key.clone()).collect());
             let taken: Vec<_> = plan.strips.iter().filter(|s| !s.hidden && pinned(s)).map(strip_block).collect();
-            for &i in &indices { relabel(&mut plan.strips[i], k); }
+            for &i in &indices { let k=sample_k(plan,&plan.strips[i]); relabel(&mut plan.strips[i], k); }
             let sizes: Vec<_> = indices.iter().map(|&i| plan.strips[i].size_mm).collect();
             let placed = packed::pack_rectangles(&sizes, [body(plan, 0).body_rect_mm, body(plan, 1).body_rect_mm], &taken);
             let count = placed.iter().chain(&taken).map(|b| b.sheet).max().unwrap_or(1).max(1);
@@ -409,19 +502,20 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
 }
 
 fn reconcile(plan: &mut SheetPlan, grains: &BTreeMap<String, Vec<Grain>>, state: &mut State) {
+    let unplaced: BTreeSet<_> = plan.unplaced.iter().map(|g|(g.area.clone(),g.grain)).collect();
     let mut owned = BTreeSet::new();
     for s in &mut plan.strips {
         if s.hidden { continue; }
         for b in &mut s.bands {
-            b.grains.retain(|id| state.same_sample(&s.area, *id, &s.sample) && grains[&s.area].iter().find(|g| g.id == *id).is_some_and(|g| contains(b.mosaic_rect_um, g.bbox_um)) && owned.insert((s.area.clone(), *id)));
+            b.grains.retain(|id| !unplaced.contains(&(s.area.clone(),*id)) && state.same_sample(&s.area, *id, &s.sample) && grains[&s.area].iter().find(|g| g.id == *id).is_some_and(|g| state.replaying || contains(b.mosaic_rect_um, g.bbox_um)) && owned.insert((s.area.clone(), *id)));
         }
     }
     plan.left_off.clear();
     for (area, ids) in &plan.targets {
         for id in ids {
-            if owned.contains(&(area.clone(), *id)) { continue; }
+            if owned.contains(&(area.clone(), *id)) || unplaced.contains(&(area.clone(),*id)) { continue; }
             let Some(g) = grains.get(area).and_then(|gs| gs.iter().find(|g| g.id == *id)) else { continue; };
-            if let Some(b) = plan.strips.iter_mut().filter(|s| !s.hidden && &s.area == area && state.same_sample(area, *id, &s.sample)).flat_map(|s| &mut s.bands).find(|b| contains(b.mosaic_rect_um, g.bbox_um)) {
+            if let Some(b) = plan.strips.iter_mut().filter(|s| !s.hidden && !s.locked && !plan.locked_sheets.contains(&s.sheet) && !plan.edited_sheets.contains(&s.sheet) && &s.area == area && state.same_sample(area, *id, &s.sample)).flat_map(|s| &mut s.bands).find(|b| contains(b.mosaic_rect_um, g.bbox_um)) {
                 b.grains.push(*id); owned.insert((area.clone(), *id));
             } else {
                 plan.left_off.push(LeftOff { grain: StrayGrain { area: area.clone(), id: *id, number: g.number, label: g.label.clone(), eq_diameter_um: g.eq_diameter_um, centroid_um: g.centroid_um, bbox_um: g.bbox_um }, reason: state.reasons.get(&(area.clone(), *id)).cloned().unwrap_or_else(|| "cropped".into()) });
@@ -431,6 +525,7 @@ fn reconcile(plan: &mut SheetPlan, grains: &BTreeMap<String, Vec<Grain>>, state:
     let cores: Vec<_> = plan.strips.iter().filter(|s| !s.hidden).flat_map(|s| s.bands.iter().map(|b| (s.area.clone(), b.key.clone(), b.core_um))).collect();
     for s in &mut plan.strips {
         for b in &mut s.bands {
+            if plan.params.planner_version >= 2 && !state.edited.contains(&b.key) { continue; }
             let base = state.original.get(&b.key).cloned().unwrap_or_default();
             let repeated = if state.edited.contains(&b.key) {
                 let mut strips: Vec<_> = base.into_iter().filter_map(|r| clipped(r, b.mosaic_rect_um)).collect();
@@ -440,7 +535,7 @@ fn reconcile(plan: &mut SheetPlan, grains: &BTreeMap<String, Vec<Grain>>, state:
                 }
                 strips
             } else { base };
-            let gs: Vec<_> = grains[&s.area].iter().filter(|g| plan.targets[&s.area].contains(&g.id)).collect();
+            let gs: Vec<_> = grains[&s.area].iter().filter(|g| plan.targets[&s.area].contains(&g.id) && !plan.unplaced.iter().any(|u|u.area==s.area && u.grain==g.id)).collect();
             b.repeated_um = (piece(b, &grains[&s.area]).repeated(&gs, plan.params.pad_um) != repeated).then_some(repeated);
         }
     }
@@ -448,10 +543,13 @@ fn reconcile(plan: &mut SheetPlan, grains: &BTreeMap<String, Vec<Grain>>, state:
 
 /// Ignore display/header parameters. Report every cutting or placement difference by name.
 pub fn replay(plan: &SheetPlan, stored: &PrintEdits, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>) -> EditedPlan {
-    if stored.version != 1 && stored.version != 2 {
+    if !(1..=3).contains(&stored.version) {
         let mut result = apply_edits(plan,&[],areas,grains);
         result.dropped = stored.edits.iter().enumerate().map(|(index,_)|DroppedEdit {index,reason:"unsupported print arrangement version".into()}).collect();
         return result;
+    }
+    if stored.version == 3 || stored.edits.iter().any(editor::is_new) {
+        return editor::replay(plan, stored, areas, grains);
     }
     let old = serde_json::to_value(&stored.params).expect("parameters serialize");
     let new = serde_json::to_value(&plan.params).expect("parameters serialize");
@@ -504,7 +602,7 @@ pub(super) fn problems(plan: &SheetPlan, reg: &PrintRegistration, printed: &[Vec
         for g in gs {
             let owners: Vec<_> = reg.bands.iter().filter(|b| b.area == areas[ai].rec.id && b.grains.iter().any(|own| own.id == g.id)).collect();
             let keys: Vec<_> = owners.iter().filter_map(|b| owner(b)).collect();
-            if (owners.is_empty() && !reg.left_off.iter().any(|off| off.grain.id == g.id && off.grain.area == areas[ai].rec.id)) || owners.iter().any(|b| !contains(b.mosaic_rect_um, g.bbox_um)) { push(ProblemKind::GrainCut, keys.clone(), "target grain has no whole owner band"); }
+            if (owners.is_empty() && !reg.unplaced.iter().any(|off| off.grain == g.id && off.area == areas[ai].rec.id) && !reg.left_off.iter().any(|off| off.grain.id == g.id && off.grain.area == areas[ai].rec.id)) || owners.iter().any(|b| !contains(b.mosaic_rect_um, g.bbox_um)) { push(ProblemKind::GrainCut, keys.clone(), "target grain has no whole owner band"); }
             if owners.len() > 1 { push(ProblemKind::PrintedTwice, keys, "target grain owned more than once"); }
         }
     }
@@ -541,10 +639,10 @@ pub(super) fn continuation_note(plan: &SheetPlan, strip: &SheetStrip) -> String 
 fn refresh_notes(plan: &mut SheetPlan) {
     let widths: Vec<_> = plan.strips.iter().map(|s| text_w(&continuation_note(plan,s),1.9,false)).collect();
     for (s, width) in plan.strips.iter_mut().zip(widths) {
-        if !s.neighbours.is_empty() || s.transform.is_some() {
+        if !s.neighbours.is_empty() || s.transform.is_some() || s.section_references {
             let reserved=if s.transform.is_some() {s.size_mm[0]} else {0.0};
-            measure(s, plan.um_per_mm); s.size_mm[0] = s.size_mm[0].max(width).max(reserved);
-            if s.transform.is_some() {arrange::references(s,plan.um_per_mm,&plan.params.spot_sizes_um);}
+            measure(s, plan.sample_scales.get(&s.sample).map_or(plan.um_per_mm, |a|a.um_per_mm)); s.size_mm[0] = s.size_mm[0].max(width).max(reserved);
+            if s.image_top_mm.is_none() && (s.transform.is_some() || s.section_references) {arrange::references(s,plan.sample_scales.get(&s.sample).map_or(plan.um_per_mm, |a|a.um_per_mm),&plan.params.spot_sizes_um);}
         }
     }
 }
@@ -578,4 +676,11 @@ fn auto_arrange(plan: &mut SheetPlan, keys: &[StripKey]) -> Result<(),String> {
     bodies(&mut next,count);
     for s in &mut next.strips { s.sheet=s.sheet.min(count-1); }
     *plan=next; Ok(())
+}
+
+fn is_zero(n: &usize) -> bool { *n == 0 }
+
+/// Sole automatic-planner boundary used by edit replay and rerun.
+fn automatic_plan(p: &SheetParams, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, meta: &SheetMeta) -> SheetPlan {
+    plan_sheets(p, areas, grains, ownership, meta)
 }

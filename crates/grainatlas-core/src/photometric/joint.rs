@@ -349,7 +349,7 @@ pub fn correct_ctl(
     // Step rectangles: the overlaps, with their inner edges moved onto the step lines found in
     // the tile's background, and the step lines that no overlap edge explains.
     let lines: Vec<Cuts> = crate::util::try_par_map(n, ctl, |i| {
-        Ok(if fixed.skip[i] { (Vec::new(), Vec::new()) } else { step_lines(tiles[i], &stats[i]) })
+        Ok(if fixed.skip[i] || !bp.edge_steps { (Vec::new(), Vec::new()) } else { step_lines(tiles[i], &stats[i]) })
     })?;
     if std::env::var_os("GRAINATLAS_DEBUG_STEPS").is_some() {
         for (i, l) in lines.iter().enumerate() {
@@ -369,7 +369,7 @@ pub fn correct_ctl(
                 }
                 ls.iter().filter(|l| (l.0 - e).abs() <= SNAP).min_by_key(|l| (l.0 - e).abs()).map_or(e, |l| l.0)
             };
-            let rects: Vec<[i64; 4]> = nb[i].iter().map(|(_, r)| {
+            let rects: Vec<[i64; 4]> = nb[i].iter().filter(|_| bp.edge_steps).map(|(_, r)| {
                     [snap(r[0], w, &xs), snap(r[1], h, &ys), snap(r[2], w, &xs), snap(r[3], h, &ys),
                     ]
                 }).collect();
@@ -495,7 +495,7 @@ pub(crate) fn prepare_loaded(
     let lines: Vec<Cuts> = (0..n)
         .map(|i| {
             ctl.check()?;
-            Ok(if fixed.skip[i] {
+            Ok(if fixed.skip[i] || !bp.edge_steps {
                 (Vec::new(), Vec::new())
             } else {
                 step_lines(&load(i)?, &stats[i])
@@ -527,7 +527,7 @@ pub(crate) fn prepare_loaded(
                     .map_or(e, |l| l.0)
             };
             let rects: Vec<[i64; 4]> = nb[i]
-                .iter()
+                .iter().filter(|_| bp.edge_steps)
                 .map(|(_, r)| {
                     [
                         snap(r[0], w, &xs),

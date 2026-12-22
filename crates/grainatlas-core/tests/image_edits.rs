@@ -363,6 +363,8 @@ fn arranged_cropped_piece_rescales_rotates_and_maps_paper_back_to_mount() {
         for paper_angle in [90.0, 23.125] {
             for scale in [0.73, 1.25] {
                 let edits = PrintEdits {
+                    base_plan: None,
+                    anchors: vec![],
                     version: 2,
                     params: base.params.clone(),
                     um_per_mm: base.um_per_mm,

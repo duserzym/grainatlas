@@ -307,12 +307,15 @@ pub fn whole_sheet_with_image(p: &WholeParams, area: &SheetArea, meta: &SheetMet
         }),
     };
     let mut reg = PrintRegistration {
+        resolution: Vec::new(), sample_metadata: meta.sample_metadata.clone(),
+        unplaced: Vec::new(),
         spot_labels: None,
         project_uuid: None,
         project_path: String::new(),
         frame: "print_sheet".into(),
         note: "paper sheet <-> grainatlas mosaic; not the laser stage registration".into(),
         package: meta.package.clone(),
+        source: meta.source.clone(),
         project: p.project.clone(),
         paper: format!(
             "{} {} {} x {} mm",
@@ -325,6 +328,7 @@ pub fn whole_sheet_with_image(p: &WholeParams, area: &SheetArea, meta: &SheetMet
         grid_step_um: step,
         grid_origin_um: step.map(|_| [0.0, 0.0]),
         auto_scale: None,
+        sample_scales: std::collections::BTreeMap::new(),
         spot_sizes_left_off_um: Vec::new(),
         sheet_origin: "sheet top-left corner, mm, y down".into(),
         mapping: "mosaic_um = mosaic_rect_um[0:2] + (sheet_mm - sheet_rect_mm[0:2]) * um_per_mm"
@@ -355,6 +359,7 @@ pub fn whole_sheet_with_image(p: &WholeParams, area: &SheetArea, meta: &SheetMet
             repeated_um: Vec::new(),
             cut_sources: Vec::new(),
             sheet_rect_mm: rect,
+            image_rect_mm: None, frame_rect_mm: None, masked_um: Vec::new(),
             mosaic_rect_um: [0.0, 0.0, size[0], size[1]],
             background: "kept".into(),
             paper_to_mount: a.edits.map(|_| super::sheets::paper_to_mount(a, [0.0,0.0,size[0],size[1]], [rect[0],rect[1]], k)),
@@ -445,7 +450,7 @@ fn area_png(a: &AreaImage, ow: usize, oh: usize) -> Vec<u8> {
             px[y * ow + x] = (sum / ((x1 - x0) * (y1 - y0))).round() as u8;
         }
     }
-    crate::image::encode_png_gray(ow, oh, &px)
+    crate::image::encode_png_display_gray(ow, oh, &px)
 }
 
 // uuid uses the native clock or JavaScript Date on wasm, as it does for project ids.

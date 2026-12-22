@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sampleScale } from '../lib/strip-edit';
   import type { SheetResult, StripEdit, StripKey } from '../lib/core/types';
   import { chosen, formatPieceScale, groupMove, groupRect, groupScale, pieceLabels, pieceRect, placement, type Point } from '../lib/arrange';
   import { sameKey, firstFreePlace, keyId } from '../lib/strip-edit';
@@ -9,14 +10,14 @@
   const selected=$derived(chosen(plan,selections).filter(s=>s.sheet===page));
   const one=$derived(selected.length===1?selected[0]:undefined);
   const group=$derived(groupRect(selected));
-  const mixed=$derived(plan.strips.filter(s=>!s.hidden).some(s=>Math.abs((s.transform?.scale??1)-(plan.strips.find(s=>!s.hidden)?.transform?.scale??1))>1e-7));
+  const mixed=$derived(plan.strips.filter(s=>!s.hidden).some(s=>Math.abs(sampleScale(plan,s)/(s.transform?.scale??1)-sampleScale(plan,plan.strips.find(s=>!s.hidden)!)/(plan.strips.find(s=>!s.hidden)?.transform?.scale??1))>1e-7));
   function size(value:number,axis:0|1){const old=group[axis+2]-group[axis];if(value>0&&old>0)edit({op:'transform',pieces:groupScale(selected,value/old)});}
   function move(value:number,axis:0|1){if(Number.isFinite(value)){const d:Point=[0,0];d[axis]=value-group[axis];edit({op:'transform',pieces:groupMove(selected,d)});}}
   function rotate(deg:number){if(one&&Number.isFinite(deg))edit({op:'transform',pieces:[{...placement(one),rotation_deg:deg}]});}
   function scale(input:HTMLInputElement){
     const value=Number(input.value);
     if(one&&value>0&&Number.isFinite(value)){
-      edit({op:'transform',pieces:groupScale([one],plan.um_per_mm/value/(one.transform?.scale??1))});
+      edit({op:'transform',pieces:groupScale([one],sampleScale(plan,one)/value/(one.transform?.scale??1))});
       input.value=formatPieceScale(value);
     }
   }
@@ -35,7 +36,7 @@
 </div>
 {#if selected.length}
   <h3>{one?labels.get(keyId(one.key)):`${selected.length} pieces selected`}</h3>
-  {#if one}<label class="field">Scale (µm per mm)<input aria-label="Piece scale" type="number" min="0.001" step="any" value={formatPieceScale(plan.um_per_mm/(one.transform?.scale??1))} onchange={e=>scale(e.currentTarget)}/></label>{/if}
+  {#if one}<label class="field">Scale (µm per mm)<input aria-label="Piece scale" type="number" min="0.001" step="any" value={formatPieceScale(sampleScale(plan,one)/(one.transform?.scale??1))} onchange={e=>scale(e.currentTarget)}/></label>{/if}
   <p class="faint small">Aspect ratio locked when resizing.</p>
   <div class="two">
     {#each ['Position x (mm)','Position y (mm)','Width (mm)','Height (mm)'] as label,i}<label class="field">{label}<input aria-label={label} type="number" step="0.1" value={Number((i<2?group[i]:group[i]-group[i-2]).toFixed(2))} onchange={e=>i<2?move(Number(e.currentTarget.value),i as 0|1):size(Number(e.currentTarget.value),(i-2) as 0|1)}/></label>{/each}

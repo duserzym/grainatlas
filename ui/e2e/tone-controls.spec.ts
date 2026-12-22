@@ -77,7 +77,8 @@ for(const fallback of [false,true])test(`shared tone, Levels, persistence and pi
   if(fallback)await expect(page.getByTestId('tone-show-clipping')).toHaveCount(0);
   await shots(page,`area-expanded-${fallback?'2d':'gpu'}`);
   const initial=await settledPixels(page,neutralPixels);
-  const handle=page.getByTestId('levels-gamma'),box=await handle.boundingBox();expect(box).not.toBeNull();
+  const handle=page.getByTestId('levels-gamma');await handle.hover();await expect(handle).toBeInViewport();
+  const box=await handle.boundingBox();expect(box).not.toBeNull();
   await page.mouse.move(box!.x+box!.width/2,box!.y+box!.height/2);await page.mouse.down();await page.mouse.move(box!.x+box!.width/2-25,box!.y+box!.height/2,{steps:8});await page.mouse.up();
   await expect(page.getByTestId('tone-gamma-input')).not.toHaveValue('1');
   await handle.focus();await page.keyboard.press('ArrowLeft');

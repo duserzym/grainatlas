@@ -286,7 +286,10 @@ export async function editCopy(app: AppState = current()) {
   const pending = draft ? draftElements(draft) : null;
   // The view already contains canonical database rows. Re-adopting the published
   // JSON must not replace them with old geometry or churn unchanged collections.
-  const shown = !existing && !pending ? { spots: app.spots, grains: app.grains, labels: app.labels } : null;
+  // An image draft restores pixels/processing, not an older acknowledged list
+  // of registered rows. A clean element outbox keeps the current database view
+  // even when its local image project must be re-adopted below.
+  const shown = !pending ? { spots: app.spots, grains: app.grains, labels: app.labels } : null;
   if (packageCopy && !sameId(packageCopy.uuid, p.uuid) && !confirm(`This computer already has a project for ${p.package.name} (${packageCopy.uuid}). Replace it with this project from the server?`)) return;
   if (app.bundle) {
     app.remote = { ...remote, readOnly: false };
@@ -304,9 +307,9 @@ export async function editCopy(app: AppState = current()) {
   // Keep the published JSON numbers verbatim; the core's f32 serialization can spell them differently.
   app.project = p;
   app.adopt(p);
-  if (shown) { app.spots = shown.spots; app.grains = shown.grains; app.labels = shown.labels; }
   app.remote = { ...remote, readOnly: false };
   if (existing && sameId(existing.uuid, p.uuid)) { app.project = existing; app.adopt(existing); }
+  if (shown) { app.spots = shown.spots; app.grains = shown.grains; app.labels = shown.labels; }
   // A clean element outbox still has local print preferences. Restore them
   // independently of the registered rows, which come from the current database.
   if (local && sameId(local.uuid, p.uuid)) app.printLabels = readLabelOptions(local.grainatlas_ui);

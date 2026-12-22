@@ -14,7 +14,7 @@ async function open(page:Page,fixture:{saved?:string;syncOnSave?:boolean}={}){
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   await page.getByTestId('edit-copy').click();
   await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();
-  await page.getByTestId('sheet-scale').fill('4');await page.getByTestId('sheet-packing').selectOption('packed');
+  await page.getByTestId('sheet-scale').fill('3');await page.getByTestId('sheet-packing').selectOption('packed');
   await page.getByLabel('denoise (NLM)').uncheck();await page.getByLabel('sharpen',{exact:true}).uncheck();
   await page.getByTestId('sheets').click();await ready(page);await page.getByTestId('arrange-mode').click();await ready(page);
   await expect(page.locator('[data-piece]').first()).toHaveCount(1);
@@ -94,7 +94,7 @@ test('corner resize updates scale bar, rotation glyph and PDF filename at 1280x8
   await page.mouse.move(h!.x+h!.width/2,h!.y+h!.height/2);await page.mouse.down();await page.mouse.move(h!.x-20*p.px,h!.y-5*p.px,{steps:8});await page.mouse.up();await ready(page);
   const resized=await registration(page);expect(resized.bands[0].transform.um_per_mm).toBeGreaterThan(oldScale);
   // Cross a 1-2-5 threshold deliberately, then check the rendered label too.
-  await page.getByLabel('Piece scale',{exact:true}).fill(String(oldScale*2.5));await page.getByLabel('Piece scale',{exact:true}).press('Enter');await ready(page);
+  await page.getByLabel('Piece scale',{exact:true}).fill(String(oldScale*5));await page.getByLabel('Piece scale',{exact:true}).press('Enter');await ready(page);
   expect(await page.locator('svg[data-testid="page"] text').allTextContents()).not.toEqual(oldBars);
   await page.getByLabel('Rotate right 90 degrees').click();await ready(page);
   await expect(page.locator('[data-orientation]').first()).toBeVisible();await expect(page.locator('svg[data-testid="page"]')).toContainText('mount +y');
@@ -171,7 +171,7 @@ for(const {width,height} of [{width:1440,height:900},{width:1280,height:800}]){
     await page.getByTestId('strip-block').nth(1).click({position:{x:8,y:4}});
     await page.getByLabel('Position y (mm)').fill('120');await page.getByLabel('Position y (mm)').press('Enter');await ready(page);
     await boxSelectPage(page);
-    const bars=()=>page.locator('[data-piece] g[stroke-linecap="butt"] text').allTextContents(),before=await bars();
+    const bars=()=>page.locator('[data-scale-um] text').allTextContents(),before=await bars();
     const a=await page.getByTestId('resize-corner-0').boundingBox(),z=await page.getByTestId('resize-corner-2').boundingBox();
     const ax=a!.x+a!.width/2,ay=a!.y+a!.height/2,zx=z!.x+z!.width/2,zy=z!.y+z!.height/2;
     await page.mouse.move(zx,zy);await page.mouse.down();await page.mouse.move(ax+(zx-ax)*0.35,ay+(zy-ay)*0.35,{steps:8});await page.mouse.up();await ready(page);

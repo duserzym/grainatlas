@@ -58,7 +58,11 @@ pub(super) fn package() -> MemSource {
 pub(super) fn cases() -> Vec<(&'static str, AreaParams)> {
     use crate::blend::BlendMode;
     use crate::photometric::{GainModel, background::LevelMethod};
-    let default = AreaParams::default();
+    // This fixture pins the historical saved recipe, including its historical seam plan.
+    // New recipes opt in to grain validation; the frozen hashes below remain unchanged.
+    let mut default = AreaParams::default();
+    default.photometric.grain_guard = false;
+    default.blend.grain_ownership = false;
     let mut joint = default.clone();
     joint.photometric.background_params.cell = 32;
     joint.blend.seam_factor = 3;

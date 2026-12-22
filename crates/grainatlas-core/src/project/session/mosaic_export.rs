@@ -160,6 +160,7 @@ impl Session {
         let (placement, ids) = full.active();
         let load = |i: usize| self.mosaic_export_tile(area, &groups[ids[i]], ctl);
         let mut params = rec.params.photometric.clone();
+        params.epoxy_level &= !rec.params.tone.clahe;
         params.overrides = params
             .overrides
             .into_iter()
@@ -218,9 +219,13 @@ impl Session {
                     let raw = self.mosaic_export_tile(s.area, &s.groups[s.ids[i]], ctl)?;
                     Ok(s.photo.apply(i, &raw))
                 };
-                let (g, _, peak) = s
+                let (mut g, cov, peak) = s
                     .blend
                     .strip(&s.placement, &load, y, 512, s.photo.fill, ctl)?;
+                if let Some(level)=&s.photo.epoxy {
+                    let raw=|i:usize|self.mosaic_export_tile(s.area,&s.groups[s.ids[i]],ctl);
+                    level.apply(&mut g,&cov,y,&s.placement,&raw,self.grains_of(id),self.rec(id)?.um_per_px(),ctl)?;
+                }
                 s.peak = s.peak.max(peak);
                 s.strip = Some((y, g));
             }

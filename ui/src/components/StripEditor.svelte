@@ -3,9 +3,13 @@
   import { onDestroy, onMount, type Snippet } from 'svelte';
   import { current } from '../lib/store.svelte';
   import type { PrintEditorState } from '../lib/print-cache';
-  import type { Grain, SheetPlan, SheetRect, SheetResult, StripEdit, StripKey, ToneParams } from '../lib/core/types';
-  import { chosen, nudge, placed } from '../lib/arrange';
-  import { bandImageKey, nudgeOrigin, sameKey, splitPairs, StripHistory } from '../lib/strip-edit';
+  import type { Grain, SheetPlan, SheetRect, SheetResult, StripKey, ToneParams } from '../lib/core/types';
+  import type { StripEdit } from '../lib/core/types';
+  import type { LayoutAction, GrainSelection } from '../lib/strip-edit';
+  import { chosen, nudge } from '../lib/arrange';
+  import { bandImageKey, measuredFullWidthBands, ownsLayoutKeys, proposeLayoutEdits, sheetRows, historyPage, emptyPages, moveSelectedGrains, makePrintEdits, readPrintEdits, sameKey, splitPairs, StripHistory } from '../lib/strip-edit';
+  import LayoutToolbar from './layout-edit/LayoutToolbar.svelte';
+  import SegmentedControl from '../lib/ui/SegmentedControl.svelte';
   import StripControls from './StripControls.svelte';
   import StripPage from './StripPage.svelte';
 
@@ -14,26 +18,32 @@
     const a=app.project?.areas.find(a=>a.id===id),m=app.stitched[id]?.mosaic??a?.mosaic;
     return [id,m?printViewGrains(gs,areaImageEdits(app.project,id),[m.w*m.um_per_px,m.h*m.um_per_px]):gs];
   })));
-  let { base, result, urls, controls, droppedNotice, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onautomatic = () => {} }: {
-    onautomatic?:()=>void; editorState: PrintEditorState;
+  let { placement = true, base, result, urls, controls, droppedNotice, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
+    placement?: boolean; onautomatic?:()=>void; editorState: PrintEditorState;
     base: SheetPlan; result: SheetResult; urls: string[]; controls: HTMLElement; history: StripHistory; page?: number; enabled: boolean;
     droppedNotice: Snippet<[boolean]>;
     storedDropped?: number; onresult: (r: SheetResult) => void; onpending: (v: boolean) => void; onchange: () => void;
+    onrestored: () => void; onrefused: (reason: string) => void;
   } = $props();
   let revision = $state(0);
+  let message = $state('');
+  let selectionMode = $state<'grains' | 'bands'>('bands');
+  const announce = (text: string) => { message = text; };
+  let busy = $state(false);
+  let grainSelection = $state<GrainSelection[]>([]);
+  const activeEdits = $derived.by(() => { void revision; return history.edits; });
+  const lockedRows = $derived(result.plan.sheet_bodies.flatMap((_, i) => sheetRows(result.plan, i)).filter(row => row.some(s => s.locked)).length);
+  const lockedSheets = $derived(result.plan.locked_sheets?.length ?? 0);
   let images = $state<Record<string, string>>({});
   let view = $state<ReturnType<typeof StripPage>>();
   let stripControls = $state<ReturnType<typeof StripControls>>();
   export function confirmAutomatic() { stripControls?.confirmAutomatic(); }
   let disposed = false;
-  let running = false;
-  let requested = 0;
-  let nextPage: number | null = null;
   const cache = new Map<string, Promise<string>>();
   const selected = $derived(result.plan.strips.find(s => editorState.selection && sameKey(s.key, editorState.selection)));
   const count = $derived.by(() => { void revision; return history.count + storedDropped; });
-  const canUndo = $derived.by(() => { void revision; return history.past.length > 0; });
-  const canRedo = $derived.by(() => { void revision; return history.future.length > 0; });
+  const canUndo = $derived.by(() => { void revision; return app.canUndo; });
+  const canRedo = $derived.by(() => { void revision; return app.canRedo; });
   const pairs = $derived.by(() => { void revision; return splitPairs(base, history.edits); });
   const bounds = $derived.by(() => {
     const rects: Record<string, SheetRect> = {};
@@ -50,10 +60,10 @@
     if (!enabled) { editorState.splitting = false; view?.cancel(); }
   });
   $effect(() => {
-    if (selected && selected.sheet !== page) { editorState.selection = null; editorState.splitting = false; }
+    if (selected && selected.sheet !== page) { editorState.selection = null; editorState.selections = []; grainSelection = []; editorState.splitting = false; }
   });
   $effect(() => {
-    if (!running) page = Math.min(page, result.pages.length - 1);
+    page = Math.max(0, Math.min(page, result.pages.length - 1));
   });
   $effect(() => {
     if (!enabled || editorState.arrange) return;
@@ -76,81 +86,146 @@
 
   function selectMany(keys:StripKey[]) { editorState.selections=keys;editorState.selection=keys[0]??null; }
   $effect(() => {
-    if (enabled && editorState.arrange && !result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) { edit({op:'arrange'}); history.past=[]; }
+    if (enabled && editorState.arrange && !result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) { edit({op:'arrange'}); }
   });
   function select(key: StripKey | null) {
-    editorState.selection = key;
+    editorState.selection = key; editorState.selections = key ? [key] : [];
     const s = result.plan.strips.find(s => key && sameKey(s.key, key));
     if (s) page = s.sheet;
   }
-  function edit(e: StripEdit, destination?: number) { if (app.readOnly) return; history.push($state.snapshot(e) as StripEdit); nextPage = destination ?? null; changed(); }
-  function undo() { if (app.readOnly) return; nextPage = null; history.undo(); changed(); }
-  function redo() { if (app.readOnly) return; nextPage = null; history.redo(); changed(); }
-  function automatic() { if (app.readOnly) return; history.automatic(); onautomatic(); editorState.selections=[]; editorState.selection = null; editorState.splitting = false; changed(); }
-  function changed() { onchange(); revision++; requested++; onpending(true); void render(); }
-  /** Serialise worker calls, coalesce new input and never replace the page with a stale result. */
-  async function render() {
-    if (running) return;
-    running = true;
-    try {
-      const core = await app.core;
-      while (!disposed) {
-        const version = requested;
-        const rendered = history.edits;
-        const edits = $state.snapshot(rendered) as StripEdit[];
-        const r = await app.run('Rendering strips', () => core.printPlanRender($state.snapshot(base) as SheetPlan, edits, $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>));
-        if (disposed) return;
-        if (r?.dropped?.length) {
-          history.reject(rendered, r.dropped.map(d => d.index));
-          // Remove known refusals from Save and recovery, even when this result is stale.
-          onchange();
-          revision++;
-        }
-        if (version !== requested) continue;
-        if (r) {
-          if (r.dropped?.some(d => d.index === rendered.length - 1)) nextPage = null;
-          onresult(r);
-          if (nextPage !== null) { page = Math.max(0, Math.min(nextPage, r.pages.length - 1)); nextPage = null; }
-          onpending(false);
-        }
-        break;
-      }
-    } finally { running = false; }
+  let queue: Promise<void> = Promise.resolve();
+  let historySeen = app.historyRevision;
+  let lastGroup = '';
+  let lastEditTime = 0;
+  let queued = 0;
+  function enqueue(task: () => Promise<void>) {
+    queued++;
+    busy = true; onpending(true);
+    queue = queue.then(() => disposed ? undefined : task()).catch(e => { announce(String(e)); app.error = String(e); }).finally(() => { queued--; busy = queued > 0; onpending(busy); });
   }
+  function edit(e: LayoutAction | (() => Promise<LayoutAction | null>), destination?: number, group = '', nudgeDelta?: [number, number]) {
+    if (app.readOnly) return;
+    const pending = typeof e === 'function' ? e : $state.snapshot(Array.isArray(e) ? e : [e]) as StripEdit[];
+    const actionTime = Date.now();
+    enqueue(async () => {
+      const prepared = typeof pending === 'function' ? await pending() : pending;
+      if (!prepared) return;
+      const actions = Array.isArray(prepared) ? prepared : [prepared];
+      if (nudgeDelta) for (const op of actions) {
+        if (op.op === 'move') {
+          const source = result.plan.strips.find(s => sameKey(s.key, op.strip));
+          if (source) op.origin_mm = [source.origin_mm[0] + nudgeDelta[0], source.origin_mm[1] + nudgeDelta[1]];
+        } else if (op.op === 'move_grains' && 'sheet' in op.to) {
+          const next = moveSelectedGrains(result.plan, op.grains.map(grain => ({ area: op.area, grain })), displayGrains, nudgeDelta, op.to.sheet, history.edits)[0];
+          if (next?.op === 'move_grains') op.to = next.to;
+        } else if (op.op === 'transform') for (const piece of op.pieces) {
+          const source = result.plan.strips.find(s => sameKey(s.key, piece.strip));
+          if (source) {
+            piece.origin_mm = [source.origin_mm[0] + nudgeDelta[0], source.origin_mm[1] + nudgeDelta[1]];
+            piece.scale = source.transform?.scale ?? 1;
+            piece.rotation_deg = source.transform?.rotation_deg ?? 0;
+          }
+        }
+      }
+      const beforeEmpty = new Set(emptyPages(result.plan));
+      const proposed = await proposeLayoutEdits(result.plan, history.edits, actions, replay);
+      if (!proposed || disposed) return;
+      if ('refused' in proposed) { if (proposed.result) onresult(proposed.result); lastGroup = ''; onrefused(proposed.refused); announce(proposed.refused); return; }
+      const { edits, result: r } = proposed;
+      if (!group || group !== lastGroup || actionTime - lastEditTime > 400) app.checkpoint();
+      lastGroup = group; lastEditTime = actionTime;
+      history.load(edits);
+      for (const action of actions) if (action.op === 'unplace_grains') grainSelection = grainSelection.filter(g => g.area !== action.area || !action.grains.includes(g.grain));
+      onresult(r); onchange(); historySeen = app.historyRevision; revision++;
+      if (destination !== undefined) page = Math.max(0, Math.min(destination, r.pages.length - 1));
+      const op = actions[actions.length - 1];
+      const emptied = emptyPages(r.plan).filter(i => !beforeEmpty.has(i));
+      if (emptied.length) { announce(`Page ${emptied[0] + 1} is empty. Remove empty page is available in Pages.`); return; }
+      announce(op.op === 'lock' ? (op.locked ? 'Layout locked' : 'Layout unlocked') : op.op === 'rerun' ? 'Unlocked layout updated; locked rows and sheets kept' : 'Layout updated');
+    });
+  }
+  function fitBands(keys: StripKey[], gap: number, destination: number) {
+    edit(() => measuredFullWidthBands(result.plan, keys, gap, async actions => {
+      const r = await replay([...history.edits, ...actions]);
+      if (r?.dropped?.length) { onrefused(r.dropped[0].reason); announce(r.dropped[0].reason); return null; }
+      return r;
+    }), destination);
+  }
+  function undo() { if (app.readOnly) return; enqueue(async () => { app.undo(); await restore('Layout edit undone'); }); }
+  function redo() { if (app.readOnly) return; enqueue(async () => { app.redo(); await restore('Layout edit redone'); }); }
+  function automatic() {
+    if (app.readOnly) return;
+    enqueue(async () => {
+      const r = await replay([]); if (!r || disposed) return;
+      app.checkpoint(); history.load([]); onchange(); historySeen = app.historyRevision; lastGroup = ''; revision++;
+      editorState.selections = []; editorState.selection = null; grainSelection = []; editorState.splitting = false;
+      onresult(r); if (editorState.arrange) onautomatic(); announce('Automatic layout restored; this can be undone');
+    });
+  }
+  async function replay(edits: StripEdit[]): Promise<SheetResult | null> {
+    const core = await app.core;
+    const stored = readPrintEdits($state.snapshot(app.project?.print_sheets));
+    // Send anchors as well as edits so the engine can rematch saved band identities.
+    const input = edits.length ? makePrintEdits($state.snapshot(base), edits, $state.snapshot(result.plan), stored?.anchors, placement && !editorState.arrange) : [];
+    return (await app.run('Rendering strips', () => core.printPlanRender($state.snapshot(base) as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>))) ?? null;
+  }
+  async function restore(text: string) {
+    historySeen = app.historyRevision; lastGroup = '';
+    history.load(readPrintEdits($state.snapshot(app.project?.print_sheets))?.edits ?? []);
+    const r = await replay(history.edits);
+    if (r && !disposed) { onresult(r); page = historyPage(r.plan, history.edits, page); onrestored(); revision++; announce(text); }
+  }
+  // App-wide undo also works when invoked from the shell or another screen.
+  $effect(() => {
+    const generation = app.historyRevision;
+    if (generation !== historySeen) { historySeen = generation; enqueue(() => restore('Layout history restored')); }
+  });
   onMount(() => {
     function key(e: KeyboardEvent) {
       if (!enabled || document.querySelector('dialog[open]')) return;
       const el = e.target as HTMLElement;
-      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); editorState.selections=[]; editorState.selection = null; editorState.splitting = false; view?.cancel(); return; }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'r') { e.preventDefault(); e.stopImmediatePropagation(); edit({ op: 'rerun' }); return; }
+      if (e.key === 'Escape' && !el.closest('[data-layout-keyboard], [aria-roledescription]')) { e.preventDefault(); e.stopImmediatePropagation(); editorState.selections=[]; editorState.selection = null; editorState.splitting = false; view?.cancel(); return; }
       if (el.matches('input, textarea, select') || el.isContentEditable) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault(); e.stopImmediatePropagation(); if (e.shiftKey) redo(); else undo(); return;
       }
+      if (e.defaultPrevented || ownsLayoutKeys(el) || e.altKey) return;
+      if (e.key === '1' || e.key === '2') { selectionMode = e.key === '1' ? 'grains' : 'bands'; announce(`${selectionMode === 'grains' ? 'Grains' : 'Bands'} selection`); return; }
       const direction: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
       if (editorState.arrange && direction[e.key] && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();e.stopImmediatePropagation();
-        let strips=chosen(result.plan,editorState.selections??[]);
-        for(const op of history.edits.slice(renderedCount)) if(op.op==='transform') strips=strips.map(s=>{const p=op.pieces.find(p=>sameKey(p.strip,s.key));return p?placed(s,p):s;});
-        if(strips.length) edit({op:'transform',pieces:nudge(strips,direction[e.key],e.shiftKey)});
+        const strips=chosen(result.plan,editorState.selections??[]);
+        const delta = direction[e.key].map(v => v * (e.shiftKey ? 10 : 1)) as [number, number];
+        if(strips.length) edit({op:'transform',pieces:nudge(strips,direction[e.key],e.shiftKey)}, undefined, JSON.stringify([editorState.selections, delta]), delta);
         return;
       }
-      if (selected && direction[e.key] && !e.metaKey && !e.ctrlKey) {
-        e.preventDefault(); e.stopImmediatePropagation();
-        // Include nudges queued before the renderer returns, so key repeat is exact.
-        let origin: [number, number] = [...selected.origin_mm];
-        for (const edit of history.edits.slice(renderedCount)) if (edit.op === 'move' && sameKey(edit.strip, selected.key) && edit.origin_mm) origin = [...edit.origin_mm];
-        edit({ op: 'move', strip: selected.key, sheet: selected.sheet, origin_mm: nudgeOrigin(origin, direction[e.key], e.shiftKey) });
-      }
+      if (e.key === 'Delete' || e.key === 'Backspace') { if (view?.unplace()) { e.preventDefault(); e.stopImmediatePropagation(); } return; }
+      if (selected && direction[e.key] && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation(); view?.nudgeSelection(direction[e.key], e.shiftKey); }
+
     }
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
   });
-  let renderedCount = 0;
-  onMount(() => { renderedCount = history.count; });
-  $effect(() => { void result; renderedCount = history.count; });
 </script>
 
 {#if enabled}
-  <StripControls bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {droppedNotice} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
-  <StripPage bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
+  {#if !editorState.arrange}
+    <div class="edit-toolbar glass" data-ui>
+      <LayoutToolbar {canUndo} {canRedo} edits={count} {lockedRows} {lockedSheets} {busy} onundo={undo} onredo={redo} onrerun={() => edit({ op: 'rerun' })} onreset={confirmAutomatic} />
+      <SegmentedControl label="Select layout items" size="small" value={selectionMode} onchange={v => { selectionMode = v as 'grains' | 'bands'; view?.cancel(); }} options={[{ value: 'grains', label: 'Grains', testid: 'select-grains' }, { value: 'bands', label: 'Bands', testid: 'select-bands' }]} />
+      <button class="small" aria-pressed={editorState.snap ?? true} onclick={() => editorState.snap = !(editorState.snap ?? true)} data-testid="layout-snap">Snap</button>
+      <button class="icon" aria-label="Zoom out" onclick={() => view?.zoomBy(1 / 1.5)}>−</button><button class="icon" aria-label="Zoom in" onclick={() => view?.zoomBy(1.5)}>+</button><button class="small" aria-label="Fit" onclick={() => view?.fitAll()}>Fit</button>
+    </div>
+  {/if}
+  <div class="layout-status glass" role="status" aria-live="polite" aria-atomic="true" data-testid="layout-edit-status" data-layout-edits={JSON.stringify(activeEdits)}>{message || 'Choose a grain or band. Space picks up; arrows choose a target; Enter drops; Escape cancels.'}</div>
+  <StripControls {fitBands} edits={activeEdits} {grainSelection} {selectionMode} setSelectionMode={v => selectionMode = v} {announce} {busy} bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {droppedNotice} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
+  <StripPage onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
 {/if}
+
+<style>
+  .edit-toolbar {position:absolute;top:0;left:0;right:0;height:2.8rem;z-index:6;display:flex;align-items:center;gap:var(--space-1);padding:var(--space-1);white-space:nowrap;overflow-x:auto;}
+  .edit-toolbar :global(.layout-toolbar) {flex:1;min-width:0;flex-wrap:nowrap;border:0;padding:0;background:none;}
+  .edit-toolbar :global(.chips) {display:none;}
+  .layout-status {position:absolute;bottom:var(--space-2);left:8rem;right:var(--space-2);z-index:4;padding:var(--space-1) var(--space-2);font-size:var(--font-small,12px);pointer-events:none;max-height:3rem;overflow:hidden;}
+</style>

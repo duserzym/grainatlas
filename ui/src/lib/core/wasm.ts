@@ -1,6 +1,6 @@
 // Core implementation over the wasm worker. Cancelling terminates the worker
 // (wasm cannot be interrupted from outside without shared memory), starts a
-// fresh one, hands the package files over again and re-runs the areas that were
+// fresh one, hands the package files over again and re-renders the saved placements that were
 // already stitched, so only the cancelled step is lost.
 
 import type { Core, PackageFile, RawImage } from './core';
@@ -25,6 +25,9 @@ export class WasmCore implements Core {
   private worker!: Worker;
   private workerReady!: Promise<void>;
   private disposed = false;
+  private lutWorker: Worker | null = null;
+  private lutReady: Promise<void> | null = null;
+  private lutPending = new Map<number, Pending>();
   private seq = 0;
   private pending = new Map<number, Pending>();
   private opened: { name: string; files: PackageFile[] } | null = null;
@@ -88,6 +91,9 @@ export class WasmCore implements Core {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.worker.terminate();
+    this.lutWorker?.terminate();
+    for (const p of this.lutPending.values()) p.reject(new Error('cancelled'));
+    this.lutPending.clear();
     for (const p of this.pending.values()) p.reject(new Error('cancelled'));
     this.pending.clear();
     this.opened = null;
@@ -110,7 +116,7 @@ export class WasmCore implements Core {
       if (this.loose) await this.call('openLoose', { spec: this.loose });
       if (project) await this.call('loadProject', { json: project });
       for (const [areaId, grains] of this.grains) await this.call('setGrains', { areaId, grains });
-      for (const [areaId, params] of redo) await this.call('stitch', { areaId, params });
+      for (const [areaId, params] of redo) await this.call('renderSaved', { areaId, params });
     })().finally(() => {
       this.restoring = null;
     });
@@ -154,8 +160,14 @@ export class WasmCore implements Core {
 
   async loadProject(json: string) {
     await this.ready();
-    this.project = json;
     await this.call('loadProject', { json });
+    this.project = json;
+    const project = JSON.parse(json) as Project;
+    for (const id of this.stitched.keys()) {
+      const area = project.areas.find(a => a.id === id);
+      if (area?.placement) this.stitched.set(id, area.params);
+      else this.stitched.delete(id);
+    }
   }
 
   async loadBundleArea(areaId: string, w: number, h: number, pixels: Uint8Array): Promise<MosaicJson> {
@@ -203,6 +215,15 @@ export class WasmCore implements Core {
     return r;
   }
 
+  async renderSaved(areaId: string, params: AreaParams, onProgress?: (p: Progress) => void): Promise<StitchSummary> {
+    await this.ready();
+    const r = await this.call<StitchSummary>('renderSaved', { areaId, params }, onProgress);
+    const project = await this.call<string>('projectJson');
+    this.stitched.set(areaId, params);
+    this.project = project;
+    return r;
+  }
+
   async autoParams(areaId: string, params: AreaParams): Promise<AreaParams> {
     await this.ready();
     return this.call('autoParams', { areaId, params });
@@ -241,7 +262,33 @@ export class WasmCore implements Core {
   }
 
   async toneLut(tone: ToneParams): Promise<Uint8Array> {
-    return this.call('toneLut', { tone });
+    if (this.disposed) throw new Error('cancelled');
+    if (!this.lutWorker) {
+      const worker = new Worker(new URL('./tone-lut.worker.ts', import.meta.url), { type: 'module' });
+      this.lutWorker = worker;
+      worker.onmessage = ({ data: m }) => {
+        const pending = this.lutPending.get(m.id);
+        if (!pending) return;
+        this.lutPending.delete(m.id);
+        if (m.ok) pending.resolve(m.value); else pending.reject(new Error(m.error));
+      };
+      worker.onerror = e => {
+        for (const pending of this.lutPending.values()) pending.reject(new Error(e.message || 'tone worker error'));
+        this.lutPending.clear();
+        worker.terminate();
+        if (this.lutWorker === worker) this.lutWorker = null;
+      };
+      this.lutReady = compiledModule().then(module => {
+        if (!this.disposed && this.lutWorker === worker) worker.postMessage({ op: 'init', module });
+      });
+    }
+    await this.lutReady;
+    if (this.disposed || !this.lutWorker) throw new Error('cancelled');
+    const id = ++this.seq;
+    return new Promise<Uint8Array>((resolve, reject) => {
+      this.lutPending.set(id, { resolve, reject });
+      this.lutWorker!.postMessage({ id, op: 'toneLut', args: { tone: JSON.parse(JSON.stringify(tone)) } });
+    });
   }
 
   async areaSignal(areaId: string): Promise<'cl' | 'bse'> {
@@ -355,11 +402,18 @@ export class WasmCore implements Core {
   }
 
   async printPages(job: number): Promise<string[]> { await this.ready(); return this.call('printPages', { job }); }
-  async printTask(job: number, action: string, page = 0): Promise<Uint8Array> {
-    await this.ready(); return this.call('printTask', { job, action, page });
+  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness): Promise<Uint8Array> {
+    // Snapshot the flat settings before awaiting or posting reactive UI state.
+    const args = { job, action, page, paper: paper ? { enabled: paper.enabled, gamma: paper.gamma } : undefined };
+    await this.ready(); return this.call('printTask', args);
+  }
+  async paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]> {
+    // Page strings are immutable; copy their reactive container and settings.
+    const args = { pages: pages === null ? null : Array.from(pages), settings: { enabled: settings.enabled, gamma: settings.gamma } };
+    await this.ready(); return this.call('paperOutput', args);
   }
   async pdf(pages: string[]): Promise<Uint8Array> {
-    return this.call('pdf', { pages });
+    return this.call('pdf', { pages: Array.from(pages) });
   }
 
   async atlasZip(project: Project, options: BundleOptions): Promise<Uint8Array> {

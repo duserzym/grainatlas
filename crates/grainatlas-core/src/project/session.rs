@@ -268,7 +268,7 @@ impl Session {
                 .iter()
                 .position(|a| a.id == id)
                 .ok_or_else(|| Error::NotFound(id.into()))?;
-                pipeline::rebuild_heavy(rec, pkg.tiles_ctl(ai, ctl)?, &self.out(id)?.placement,
+                pipeline::rebuild_heavy(rec, pkg.tiles_ctl(ai, ctl)?, &self.out(id)?.placement, self.grains_of(id),
                 ctl,
             )?
             };
@@ -551,7 +551,10 @@ impl Session {
         }
         let rendered = self.outputs.contains_key(area_id);
         let mut timings = Timings::default();
-        if rendered && rec.params.photometric == p.photometric && rec.params.blend == p.blend {
+        // CLAHE entering/leaving changes the pre-tone epoxy base. Do not dispatch
+        // back to retone, which requests this rebuild for the same transition.
+        let rebuild_for_clahe = rec.params.photometric.epoxy_level && rec.params.tone.clahe != p.tone.clahe;
+        if rendered && !rebuild_for_clahe && rec.params.photometric == p.photometric && rec.params.blend == p.blend {
             let t0 = clock();
             self.retone_with_ctl(area_id, &serde_json::to_string(&p.tone).map_err(invalid)?,
                 ctl,
@@ -583,6 +586,47 @@ impl Session {
         let rec = self.rec(area_id)?;
         let o = self.out(area_id)?;
         Ok(serde_json::json!({ "mosaic": o.mosaic_json, "placement": o.placement, "photometric": rec.photometric, "failed_tiles": rec.failed_tiles, "timings": timings.steps }).to_string())
+    }
+
+    /// Transactional pixel edit: always use the saved frame, never solve or merge new metadata.
+    pub fn render_saved(&mut self, area_id: &str, params: &str, ctl: &Ctl, clock: Clock) -> Result<String> {
+        self.require_raw(area_id)?;
+        let mut rec = self.rec(area_id)?.clone();
+        let placement = rec.placement.clone().ok_or_else(|| invalid("Lighting needs a saved placement."))?;
+        if rec.mosaic.as_ref().is_some_and(|m| m.w != placement.width || m.h != placement.height || m.um_per_px != rec.um_per_px()) {
+            return Err(invalid("The saved image frame does not match its placement. The image was kept."));
+        }
+        let mut p: AreaParams = serde_json::from_str(params).map_err(invalid)?;
+        p.stitch = rec.params.stitch.clone();
+        let pkg = self.pkg()?;
+        let ai = pkg.info().areas.iter().position(|a| a.id == area_id).ok_or_else(|| Error::NotFound(area_id.into()))?;
+        ctl.report("read", 0.0);
+        let tiles = pkg.tiles_ctl(ai, ctl)?;
+        if tiles.len() != rec.tiles.len() || tiles.iter().zip(&rec.tiles).any(|(a,b)| a.meta.file != b.file
+            || (!b.sha256.is_empty() && a.sha256 != b.sha256)) {
+            return Err(invalid("Source tiles have changed. The saved image was kept."));
+        }
+        let depth = if tiles.iter().any(|t| t.depth == crate::image::Depth::U16) { 16 } else { 8 };
+        let inputs = pipeline::inputs_owned(&rec, tiles);
+        if inputs.imgs.len() != placement.tiles.len() || inputs.imgs.iter().zip(&inputs.failed).zip(&placement.tiles)
+            .any(|((g, failed), t)| g.w != t.w || g.h != t.h || *failed != t.failed) {
+            return Err(invalid("Source tiles no longer match the saved placement. The image was kept."));
+        }
+        ctl.report("read", 1.0);
+        let mut timings = Timings::default();
+        let out = pipeline::finish(&mut rec, inputs.imgs, placement, &p, self.grains_of(area_id), ctl, clock, &mut timings)?;
+        ctl.check()?;
+        let summary = serde_json::json!({"mosaic":out.mosaic_json,"placement":out.placement,"photometric":rec.photometric,
+            "failed_tiles":rec.failed_tiles,"timings":timings.steps}).to_string();
+        *self.project.as_mut().expect("project").area_mut(area_id).expect("area") = rec;
+        self.outputs.insert(area_id.into(), out);
+        self.mosaic_depths.insert(area_id.into(), depth);
+        self.work.remove(area_id);
+        self.small.retain(|(id, _), _| id != area_id);
+        self.sheet_images.clear();
+        self.touch(area_id);
+        self.trim(None);
+        Ok(summary)
     }
 
     /// A live preview of `params` on a stitched area, downsampled `2^level` times (an 8-byte
@@ -639,12 +683,12 @@ impl Session {
             let base = if neutral {
                 lin.to_u8()
             } else {
-                pipeline::tone_base_with(
+                pipeline::tone_base_with_hist(
                     &lin,
                     &vec![1.0; w * h],
                     &tone,
                     self.grains_of(area_id),
-                    rec.um_per_px() * k as f64,
+                    rec.um_per_px() * k as f64, None,
                 )
             };
             return Ok(with_header(w, h, &base));
@@ -654,7 +698,7 @@ impl Session {
         if rec.params.photometric == p.photometric && rec.params.blend == p.blend {
             self.ensure_heavy(area_id, ctl)?;
             let (w, h, px) = pipeline::preview_tone(
-                self.out(area_id)?, &p.tone, k, self.grains_of(area_id), rec.um_per_px(),
+                self.out(area_id)?, &p.tone, k, self.grains_of(area_id), rec.um_per_px(),rec.photometric.as_ref().map(|p|p.epoxy_hist.as_slice()),
             );
             self.trim(None);
             return Ok(with_header(w, h, &px));
@@ -736,7 +780,7 @@ impl Session {
             let placement = r.placement.clone().ok_or_else(|| Error::Invalid(format!("{area_id} is not stitched")))?;
             ctl.report("rebuilding mosaic", 0.0);
             let rebuild_ctl = ctl;
-            let (linear, coverage) = pipeline::rebuild_heavy(&r, pkg.tiles_ctl(ai, ctl)?, &placement, rebuild_ctl)?;
+            let (linear, coverage) = pipeline::rebuild_heavy(&r, pkg.tiles_ctl(ai, ctl)?, &placement, self.grains_of(area_id), rebuild_ctl)?;
             let tone =
                 crate::photometric::tone::auto(&linear, Some(&coverage), rec.um_per_px(), &p.tone);
             let o = self.outputs.get_mut(area_id).expect("stitched");
@@ -779,6 +823,16 @@ impl Session {
 
     fn retone_controlled(&mut self, area_id: &str, tone: &str, ctl: &Ctl) -> Result<String> {
         let tone: ToneParams = serde_json::from_str(tone).map_err(invalid)?;
+        // Local contrast responds to background histograms. Rebuild when entering/leaving
+        // it, rather than letting epoxy levelling indirectly alter a grain through CLAHE.
+        let rec=self.rec(area_id)?;
+        if !self.bundle_sources.contains_key(area_id) && rec.params.photometric.epoxy_level && rec.params.tone.clahe != tone.clahe {
+            let mut p=rec.params.clone();p.tone=tone;
+            let result=self.recompute(area_id,&serde_json::to_string(&p).map_err(invalid)?,ctl,&||0.0)?;
+            let summary:serde_json::Value=serde_json::from_str(&result).map_err(invalid)?;
+            return serde_json::to_string(&summary["mosaic"]).map_err(invalid);
+        }
+
         if !self.bundle_sources.contains_key(area_id) || tone != ToneParams::neutral() {
             self.ensure_heavy(area_id, ctl)?;
         }
@@ -789,12 +843,13 @@ impl Session {
             let base = if tone == ToneParams::neutral() {
                 source.clone()
             } else {
-                Arc::new(pipeline::tone_base_with(
+                Arc::new(pipeline::tone_base_with_hist(
                     &o.linear,
                     &o.coverage,
                     &tone,
                     self.grains.get(area_id).map_or(&[][..], |g| g.as_slice()),
                     rec.um_per_px(),
+                    None,
                 ))
             };
             o.pyramid =
@@ -818,7 +873,7 @@ impl Session {
         let o = self.out(area_id)?;
         let lut = crate::photometric::tone::lut(&tone);
         let px: Vec<u8> = o.base.iter().map(|&v| lut[v as usize]).collect();
-        Ok(crate::image::encode_png_gray(o.linear.w, o.linear.h, &px))
+        Ok(crate::image::encode_png_display_gray(o.linear.w, o.linear.h, &px))
     }
 
     fn rec(&self, area_id: &str) -> Result<&super::AreaRecord> {

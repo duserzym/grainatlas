@@ -53,10 +53,10 @@ fn spots_off_svg_matches_original_revision_bytes() {
         hash.update(page.as_str().unwrap().as_bytes());
     }
     // Generated from the same existing synthetic print_edit fixture; re-recorded when
-    // the header moved the title and sheet number to the top left.
+    // the metadata footer was condensed and corner ticks moved inside the margin.
     assert_eq!(
         format!("{:x}", hash.finalize()),
-        "23baaf96edadba543a6b23a51363b5c8a6e3d2566add6176ab96dd1686b6940c"
+        "04f94953660be021bb74200779b04fb971339cae1ee0ffdbd72ef36b15917861"
     );
     assert!(
         output["pages"]

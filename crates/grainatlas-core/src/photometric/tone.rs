@@ -21,6 +21,9 @@ pub struct ToneParams {
     /// Display-only point operators. Exposure is in stops; zone controls in percent.
     #[serde(skip_serializing_if = "is_zero")]
     pub exposure: f32,
+    /// Opt in only after a new extended-range edit. Old files retain their clamps.
+    #[serde(skip_serializing_if = "is_false")]
+    pub extended_range: bool,
     #[serde(skip_serializing_if = "is_zero")]
     pub contrast: f32,
     #[serde(skip_serializing_if = "is_zero")]
@@ -57,6 +60,7 @@ impl Default for ToneParams {
             white: 1.0,
             gamma: 1.0,
             exposure: 0.0,
+            extended_range: false,
             contrast: 0.0,
             highlights: 0.0,
             shadows: 0.0,
@@ -212,7 +216,8 @@ pub fn lut(p: &ToneParams) -> [u8; 256] {
     let inv_g = 1.0 / p.gamma.max(0.01);
     for (i, o) in t.iter_mut().enumerate() {
         let mut v = ((i as f32 / 255.0 - p.black) / span).clamp(0.0, 1.0);
-        let ev = finite(p.exposure, 0.0).clamp(-2.0, 2.0);
+        let limit = if p.extended_range { 6.0 } else { 2.0 };
+        let ev = finite(p.exposure, 0.0).clamp(-limit, limit);
         if ev != 0.0 {
             let gain = libm::exp2f(ev);
             let mut y = libm::powf(v, 2.2) * gain;
@@ -238,6 +243,14 @@ pub fn lut(p: &ToneParams) -> [u8; 256] {
             let u = 1.0 - v;
             1.0 - ((1.0 - c) * u + 2.0 * c * u * u)
         };
+        // Keep the original ±100 curve byte-for-byte. The extended positive
+        // range steepens its odds around the pinned midpoint, monotonically.
+        let extra = if p.extended_range { (finite(p.contrast, 0.0).clamp(100.0, 300.0) - 100.0) / 100.0 } else { 0.0 };
+        if extra > 0.0 {
+            let a = libm::powf(v.clamp(0.0, 1.0), 1.0 + extra);
+            let b = libm::powf((1.0 - v).clamp(0.0, 1.0), 1.0 + extra);
+            v = a / (a + b);
+        }
         let v = libm::powf(v.clamp(0.0, 1.0), inv_g);
         *o = crate::util::to_u8(if p.invert { 1.0 - v } else { v });
     }
@@ -324,6 +337,65 @@ mod parallel_histogram_tests {
 #[cfg(test)]
 mod display_tests {
     use super::*;
+fn legacy_lut(p: &ToneParams) -> [u8; 256] {
+    let mut t = [0u8; 256];
+    let span = (p.white - p.black).max(1e-4);
+    let inv_g = 1.0 / p.gamma.max(0.01);
+    for (i, o) in t.iter_mut().enumerate() {
+        let mut v = ((i as f32 / 255.0 - p.black) / span).clamp(0.0, 1.0);
+        let ev = finite(p.exposure, 0.0).clamp(-2.0, 2.0);
+        if ev != 0.0 {
+            let gain = libm::exp2f(ev);
+            let mut y = libm::powf(v, 2.2) * gain;
+            // Extended Reinhard shoulder; maps source white to white, with no
+            // flat highlight plateau. Bypass at zero preserves legacy bytes.
+            if gain > 1.0 && y > 0.5 {
+                let z = (y - 0.5) / 0.5;
+                let zw = (gain - 0.5) / 0.5;
+                y = 0.5 + 0.5 * z * (1.0 + z / (zw * zw)) / (1.0 + z);
+            }
+            v = libm::powf(y.clamp(0.0, 1.0), 1.0 / 2.2);
+        }
+        v = (v + 0.2 * zone(p.whites) * v.powi(4)).clamp(0.0, 1.0);
+        v = (v + 0.2 * zone(p.blacks) * (1.0 - v).powi(4)).clamp(0.0, 1.0);
+        v += 0.8 * zone(p.highlights) * v * v * (1.0 - v);
+        v += 0.8 * zone(p.shadows) * v * (1.0 - v).powi(2);
+        // Symmetric Hermite segments: endpoints 0/.5/1, end slopes
+        // 1-c, midpoint slope 1+c (the cubic term cancels).
+        let c = zone(p.contrast) * (100.0 / 128.0);
+        v = if v <= 0.5 {
+            (1.0 - c) * v + 2.0 * c * v * v
+        } else {
+            let u = 1.0 - v;
+            1.0 - ((1.0 - c) * u + 2.0 * c * u * u)
+        };
+        let v = libm::powf(v.clamp(0.0, 1.0), inv_g);
+        *o = crate::util::to_u8(if p.invert { 1.0 - v } else { v });
+    }
+    t
+}
+
+    #[test]
+    fn saved_display_curves_keep_every_legacy_byte() {
+        for exposure in [-200.0, -6.0, -2.0, -1.63, 0.0, 0.81, 2.0, 6.0, 200.0] {
+            for contrast in [-400.0, -100.0, -41.5, 0.0, 71.2, 100.0, 180.0, 300.0] {
+                for gamma in [0.1, 1.0, 1.2826338, 5.0] {
+                    let p = ToneParams { exposure, contrast, gamma, black: 0.12, white: 0.89,
+                        highlights: -31.0, shadows: 24.0, whites: 11.0, blacks: -8.0, ..ToneParams::neutral() };
+                    assert_eq!(lut(&p), legacy_lut(&p), "{p:?}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn extended_ranges_have_room_beyond_heavy_cl_settings() {
+        let heavy = ToneParams { exposure: -2.0, contrast: 100.0, extended_range: true, ..ToneParams::neutral() };
+        assert!(lut(&ToneParams { exposure: -4.0, ..heavy.clone() })[192] < lut(&heavy)[192]);
+        let high = lut(&ToneParams { contrast: 200.0, extended_range: true, ..ToneParams::neutral() });
+        let old = lut(&ToneParams { contrast: 100.0, ..ToneParams::neutral() });
+        assert!(high[64] < old[64] && high[192] > old[192]);
+        assert_eq!((high[0], high[255]), (0, 255));
+    }
     #[test]
     fn neutral_and_old_levels_are_byte_exact() {
         assert_eq!(
@@ -359,11 +431,12 @@ mod display_tests {
     }
     #[test]
     fn all_controls_and_extreme_combinations_are_monotone() {
-        for ev in [-2.0, 0.0, 2.0] {
-            for c in [-100.0, 0.0, 100.0] {
+        for ev in [-6.0, -2.0, 0.0, 2.0, 6.0] {
+            for c in [-100.0, 0.0, 100.0, 200.0, 300.0] {
                 for zones in [-100.0, 0.0, 100.0] {
                     let p = ToneParams {
                         exposure: ev,
+                        extended_range: true,
                         contrast: c,
                         highlights: zones,
                         shadows: zones,

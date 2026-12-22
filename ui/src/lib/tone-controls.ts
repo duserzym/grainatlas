@@ -27,5 +27,12 @@ export function baseTone(tone: ToneParams) {
   const out = { ...tone };
   for (const key of Object.keys(DISPLAY_DEFAULTS))
     delete out[key as keyof ToneParams];
+  delete out.extended_range;
   return out;
+}
+
+/** Range limits change the controls, never the interpretation of saved values. */
+export function sliderRange(key: ToneSlider) {
+  return key === 'exposure' ? { min: -6, max: 6, step: .01 }
+    : { min: -100, max: key === 'contrast' ? 300 : 100, step: 1 };
 }

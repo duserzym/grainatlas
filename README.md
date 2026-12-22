@@ -43,10 +43,15 @@ open as tabs.
 **Stitch all areas** aligns tiles from stage positions, refines overlaps and
 corrects gain, offset, beam-exposure steps and background in one solve.
 **Auto** sets tone from the histogram. Drag the Black, Gamma and White histogram
-handles, or adjust Exposure and Contrast. **More** opens the global tone zones,
-percentile stretch and Local contrast. **Before / After** compares the display
-curve with neutral at any time. The same controls are in Canvas → Edit image;
-they change display and exports without editing the stored images.
+handles, or adjust Exposure (−6 to +6 EV) and Contrast (−100 to +300). **More**
+opens the global tone zones, percentile stretch and Local contrast. **Before /
+After** compares the display curve with neutral at any time. New images in a
+project start from the last display tone set in that project; **Reset tone**
+returns the current image to neutral and **Clear project default** clears the
+shared default. The same controls are in Canvas → Edit image; they change
+display and exports without editing the stored images. See [Lighting and
+tone](docs/lighting-and-tone.md) for the lighting safeguard, updating older
+projects, **Apply to all** and per-grain tone.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/stitch-1440x900-dark.webp">
@@ -81,11 +86,17 @@ spots; placed spots are never resized by dragging.
 
 ### Print sheets
 
-**Make print sheets** keeps neighbouring grains together at one scale, with
-an instrument header, mount map and spot sizes; export PDF and registration sidecars.
-Pack sheets onto fewer pages and edit the strips by hand before printing.
+**Make print sheets** keeps neighbouring grains together in balanced rows sized
+as large as the sheet allows, with an instrument header, mount map and spot
+sizes; export PDF and registration sidecars. Print preview, PDF and paper use
+the same tone as the editor, and two-sided printing is chosen in the printer's
+own dialog. Edit the layout before printing: move grains between rows and
+sheets, reorder samples and bands, crop bands, set a sample's scale, lock rows
+and sheets, re-run automatic layout on unlocked pieces, undo and reset.
 **Save project** (⌘S) writes a `.gaproj` beside the package, or saves back to
-the project file or `.grainatlas` folder it came from.
+the project file or `.grainatlas` folder it came from. See [Print
+sheets](docs/print_sheets.md) for automatic pages, sample details, **Edit
+layout**, paper brightness and Windows two-sided printing.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/print-1440x900-dark.webp">

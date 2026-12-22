@@ -115,6 +115,14 @@ export class TauriCore implements Core {
       this.onProgress = null;
     }
   }
+  async renderSaved(areaId: string, params: AreaParams, onProgress?: (p: Progress) => void): Promise<StitchSummary> {
+    this.onProgress = onProgress ?? null;
+    try {
+      return JSON.parse(await this.call<string>('render_saved', { areaId, params: JSON.stringify(params) }));
+    } finally {
+      this.onProgress = null;
+    }
+  }
   async preview(areaId: string, params: AreaParams, level: number): Promise<RawImage> {
     return img(await this.call<ArrayBuffer>('preview', { areaId, params: JSON.stringify(params), level }))!;
   }
@@ -215,8 +223,11 @@ export class TauriCore implements Core {
     return JSON.parse(await this.call<string>('register', { pairs: JSON.stringify(pairs) }));
   }
   async printPages(job: number): Promise<string[]> { return (await this.printResult<{ pages: string[] }>('print_task', { job, action: 'full', page: 0 })).pages; }
-  async printTask(job: number, action: string, page = 0): Promise<Uint8Array> {
-    return bytes(await this.call<ArrayBuffer>('print_task', { job, action, page }));
+  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness): Promise<Uint8Array> {
+    return bytes(await this.call<ArrayBuffer>('print_task', { job, action, page, ...(paper ? { paper: JSON.stringify(paper) } : {}) }));
+  }
+  async paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]> {
+    return this.printResult('paper_output', { pages: JSON.stringify(pages), settings: JSON.stringify(settings) });
   }
   async pdf(pages: string[]): Promise<Uint8Array> {
     return bytes(await this.call<ArrayBuffer>('pdf', { pages: JSON.stringify(pages) }));

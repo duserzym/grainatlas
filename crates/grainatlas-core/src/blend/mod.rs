@@ -28,6 +28,9 @@ pub enum BlendMode {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BlendParams {
+    /// Missing in old saved recipes: keep their seam plan until the user re-runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grain_ownership: bool,
     pub mode: BlendMode,
     /// Seam grid reduction (the seam search runs on a grid this many times coarser).
     pub seam_factor: usize,
@@ -38,6 +41,7 @@ pub struct BlendParams {
 impl Default for BlendParams {
     fn default() -> Self {
         Self {
+            grain_ownership: true,
             mode: BlendMode::Multiband,
             seam_factor: 8,
             levels: 0,
@@ -69,7 +73,7 @@ pub fn blend(
     let (px, cov) = match p.mode {
         BlendMode::Multiband => {
             let k = p.seam_factor.max(1);
-            let (labels, sw, sh) = seam_grid(pl, &tiles, k, ctl)?;
+            let (labels, sw, sh) = seam_grid(pl, &tiles, k, p.grain_ownership, ctl)?;
             ctl.check()?;
             ctl.report("blend", 0.2);
             let weights = |i: usize, j: usize| {
@@ -120,11 +124,40 @@ pub fn blend(
     Ok((out, cov))
 }
 
+/// Windows crossed by the actual ownership seams, including seams away from overlap centres.
+/// Tuples are (vertical, cross-axis pixel, along-axis 8 px window).
+pub fn seam_windows(pl: &Placement, tiles: &[Gray], p: &BlendParams, ctl: &Ctl) -> crate::Result<Vec<(bool, usize, usize)>> {
+    if p.mode != BlendMode::Multiband { return Ok(vec![]); }
+    if pl.tiles.iter().any(|t|t.failed) {
+        let (active, _) = pl.active();
+        let tiles: Vec<_> = tiles.iter().zip(&pl.tiles).filter(|(_,t)|!t.failed).map(|(g,_)|g.clone()).collect();
+        if tiles.is_empty() { return Ok(vec![]); }
+        return seam_windows(&active, &tiles, p, ctl);
+    }
+    let k = p.seam_factor.max(1);
+    let (labels, w, h) = seam_grid(pl, tiles, k, p.grain_ownership, ctl)?;
+    let mut windows = std::collections::BTreeSet::new();
+    for y in 0..h { for x in 0..w {
+        let a = labels[y*w+x];
+        if a < 0 { continue; }
+        for (vertical, neighbor, edge, start, end) in [
+            (true, (x+1<w).then_some(y*w+x+1), (x+1)*k, y*k, ((y+1)*k).min(pl.height)),
+            (false, (y+1<h).then_some((y+1)*w+x), (y+1)*k, x*k, ((x+1)*k).min(pl.width)),
+        ] {
+            if neighbor.is_some_and(|i| labels[i]>=0 && labels[i]!=a) {
+                for window in start/8..end.div_ceil(8) { windows.insert((vertical,edge,window)); }
+            }
+        }
+    }}
+    Ok(windows.into_iter().collect())
+}
+
 /// Binary weights from seam labels found on a grid reduced by `k`.
 fn seam_grid(
     pl: &Placement,
     tiles: &[Gray],
     k: usize,
+    grain_ownership: bool,
     ctl: &Ctl,
 ) -> crate::Result<(Vec<i32>, usize, usize)> {
     let (sw, sh) = (pl.width.div_ceil(k).max(1), pl.height.div_ceil(k).max(1));
@@ -160,7 +193,10 @@ fn seam_grid(
         luma.push(grid);
     }
     let order: Vec<usize> = (0..n).collect();
-    let labels = seams::seam_labels(sw, sh, &luma, &order, ctl)?;
+    let mut labels = seams::seam_labels(sw, sh, &luma, &order, ctl)?;
+    let mut regions: Vec<_> = luma.iter().filter(|_|grain_ownership).enumerate().flat_map(|(i,g)|seams::whole_grain_regions(g,i)).collect();
+    seams::order_grain_regions(&mut regions);
+    for r in regions { for j in r.pixels { labels[j]=r.owner; } }
     drop(luma);
     Ok((labels, sw, sh))
 }
@@ -290,7 +326,7 @@ mod tests {
                 }).collect();
                 let (mut expected, cov) = photocraft_algo::panorama::multiband(pl.width, pl.height, &imgs, &weights, levels);
                 for (v, c) in expected.iter_mut().zip(&cov) { *v = if *c < 0.5 { 0.37 } else { v.clamp(0.0, 1.0) }; }
-                let p = BlendParams { mode: BlendMode::Multiband, seam_factor, levels };
+                let p = BlendParams { mode: BlendMode::Multiband, seam_factor, levels, ..Default::default() };
                 let (actual, actual_cov) = blend(&pl, tiles.clone(), &p, 0.37, &Ctl::NONE).unwrap();
                 assert_eq!(actual_cov, cov);
                 assert!(actual.px.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()), "factor {seam_factor}, levels {levels}");

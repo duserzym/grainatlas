@@ -1,6 +1,9 @@
 <script lang="ts">
   // Locate the current image on the mount, with Review's regions when provided.
   // The editor keeps the inset settings for this tab; Review sends them to UPb Lab.
+  import { toneHeld } from '../lib/tone-held.svelte';
+  import { toneWork } from '../lib/tone-work';
+  import { app } from '../lib/store.svelte';
   import { tileBitmap } from '../lib/canvas/tile-pixels';
   import { onDestroy } from 'svelte';
   import { cubicOut } from 'svelte/easing';
@@ -22,6 +25,7 @@
     tiles: Pick<Core, 'pyramidTile'>;
     lut: Uint8Array;
     luts?:Record<string,Uint8Array>;
+    onpictureactive?: (active: boolean) => void;
     view: View | undefined;
     selected: Spot[];
     /** The nominal tile preview, before a stitched mosaic is available. */
@@ -35,7 +39,7 @@
     onsample?: (group: GroupRegion, area: string) => void;
     onarea: (id: string) => void;
   }
-  let { areas, current, mosaics, tiles, lut, luts={}, view, selected, frame, allAreasClickable, currentPictureOnly,
+  let { areas, current, mosaics, tiles, lut, luts={}, onpictureactive, view, selected, frame, allAreasClickable, currentPictureOnly,
     editorInset = $bindable(), groups = [], mountLabel = 'Mount', onmount, onsample, onarea }: Props = $props();
   const isViewer = $derived(presentation.current === 'viewer');
 
@@ -76,6 +80,9 @@
   /** Too little room for a useful map: only the Mount button, disabled. */
   const fits = $derived(width >= 60 && mapH >= 24);
   const collapsed = $derived(!inset || inset.collapsed || !fits);
+  const held = toneHeld();
+  const pictureActive = $derived(!held() && !collapsed && (app.screen === 'area' || app.screen === 'canvas'));
+  $effect(() => { onpictureactive?.(pictureActive); });
   /** At the enlarged size (or the most the room allows): the size button makes it normal again. */
   const enlarged = $derived(width >= Math.min(ENLARGED_W, Math.floor(limit)));
 
@@ -276,7 +283,7 @@
   let alive = true;
   onDestroy(() => { alive = false; });
   $effect(() => {
-    if (!isViewer && collapsed) return;
+    if (!pictureActive) return;
     // Published editor projects load a thumbnail only for each area the user visits.
     const entries = currentPictureOnly ? [[current, mosaics[current]]] as const : Object.entries(mosaics);
     for (const [id, m] of entries) {
@@ -296,28 +303,35 @@
   /** Data URLs of the pictures, made again only when a tile lands or the tone changes. */
   const encoded=new Map<string,{raw:Raw;key:string;picture:{href:string;w:number;h:number;level:number}}>();
   let hrefs=$state<Record<string,{href:string;w:number;h:number;level:number}>>({});
+  const pictureWork = {};
   $effect(()=>{
+    if (!pictureActive) return;
     rawVersion;
     const mappings=luts, fallback=lut, currentId=current;
-    const entries=Object.entries(mosaics);let cancelled=false;
-    void (async()=>{
-      const out:typeof hrefs={};
-      for(const [id,m] of entries){
-        const L=m.levels.length-1,raw=raws.get(`${id}/${m.sha256}/${L}`);
-        if(!raw||raw==='failed')continue;
-        const curve=mappings[id]??(id===currentId?fallback:Uint8Array.from({length:256},(_,i)=>i));
-        const key=curve.join(','),cached=encoded.get(id);
-        if(cached?.raw===raw&&cached.key===key){out[id]=cached.picture;continue;}
-        const bitmap=await tileBitmap(raw,curve);
-        if(cancelled){bitmap.close();return;}
-        const canvas=document.createElement('canvas');canvas.width=raw.w;canvas.height=raw.h;
-        canvas.getContext('2d')?.drawImage(bitmap,0,0);bitmap.close();
-        out[id]={href:canvas.toDataURL('image/png'),w:raw.w,h:raw.h,level:L};
-        encoded.set(id,{raw,key,picture:out[id]});
-      }
-      if(!cancelled)hrefs=out;
-    })();
-    return()=>{cancelled=true;};
+    const entries=Object.entries(mosaics); let cancelled=false;
+    toneWork.defer(pictureWork, () => {
+      void (async()=>{
+        const out:typeof hrefs={};
+        for(const [id,m] of entries){
+          const L=m.levels.length-1,raw=raws.get(`${id}/${m.sha256}/${L}`);
+          if(!raw||raw==='failed')continue;
+          const curve=mappings[id]??(id===currentId?fallback:Uint8Array.from({length:256},(_,i)=>i));
+          const key=curve.join(','),cached=encoded.get(id);
+          if(cached?.raw===raw&&cached.key===key){out[id]=cached.picture;continue;}
+          const bitmap=await tileBitmap(raw,curve);
+          if(cancelled){bitmap.close();return;}
+          const canvas=document.createElement('canvas');canvas.width=raw.w;canvas.height=raw.h;
+          canvas.getContext('2d')?.drawImage(bitmap,0,0);bitmap.close();
+          out[id]={href:canvas.toDataURL('image/png'),w:raw.w,h:raw.h,level:L};
+          encoded.set(id,{raw,key,picture:out[id]});
+        }
+        if(!cancelled) {
+          if (toneWork.active) toneWork.defer(pictureWork,()=>{if(!cancelled)hrefs=out;});
+          else hrefs=out;
+        }
+      })().catch(() => { /* Keep the previous picture if a thumbnail cannot be mapped. */ });
+    });
+    return()=>{cancelled=true;toneWork.cancel(pictureWork);};
   });
   const pictures = $derived.by(() => {
     const out: Record<string, { href: string; x: number; y: number; w: number; h: number }> = {};

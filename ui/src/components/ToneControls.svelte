@@ -3,7 +3,7 @@
   import Icon from '../lib/ui/Icon.svelte';
   import { app } from '../lib/store.svelte';
   import type { ToneParams } from '../lib/core/types';
-  import { DISPLAY_DEFAULTS, type ToneSlider } from '../lib/tone-controls';
+  import { DISPLAY_DEFAULTS, sliderRange, type ToneSlider } from '../lib/tone-controls';
   let { tone, bins, lut, more = $bindable(false), before = $bindable(false), showClipping = $bindable(false), gpu = false, autoDisabled = false, auto, reset, onstart, onend }: {
     tone: ToneParams;
     bins: Uint32Array | null;
@@ -16,7 +16,7 @@
     auto: () => void;
     reset?: () => void;
     onstart?: () => void;
-    onend?: () => void;
+    onend?: (carry?: boolean) => void;
   } = $props();
   const basicSliders: ToneSlider[] = ['exposure', 'contrast'];
   const zoneSliders: ToneSlider[] = ['highlights', 'shadows', 'whites', 'blacks'];
@@ -41,19 +41,25 @@
     onend?.();
   }
   let pinned = $state(false);
+  let shownTone: ToneParams | undefined;
+  $effect(() => { if (shownTone && tone !== shownTone) { pinned=false; temporary=false; before=false; showClipping=false; } shownTone=tone; });
   $effect(() => {
     showClipping = !before && (pinned || temporary);
   });
   function change(key: keyof ToneParams, value: number | boolean) {
     begin();
     Object.assign(tone, { [key]: value });
-    onend?.();
+    onend?.(key in DISPLAY_DEFAULTS);
   }
   function number(k: 'black' | 'white' | 'gamma', n: number) {
     if (!Number.isFinite(n))
       n = DISPLAY_DEFAULTS[k];
-    n = k === 'gamma' ? Math.max(.1, Math.min(5, n)) : k === 'black' ? Math.max(0, Math.min(tone.white - .01, n)) : Math.min(1, Math.max(tone.black + .01, n));
+    n = k === 'gamma' ? Math.max(.1, Math.min(5, n)) : k === 'black' ? Math.max(0, Math.min(tone.white - .0001, n)) : Math.min(1, Math.max(tone.black + .0001, n));
     change(k, n);
+  }
+  function setSlider(key: ToneSlider, value: number) {
+    if (key === 'exposure' && Math.abs(value) > 2 || key === 'contrast' && value > 100) tone.extended_range = true;
+    tone[key] = value;
   }
   function resetSlider(key: ToneSlider) {
     change(key, 0);
@@ -67,15 +73,15 @@
     return key === 'exposure' ? `${sign}${v.toFixed(2)} EV` : `${sign}${v.toFixed(0)}`;
   }
   function fillStyle(key: ToneSlider, value: number) {
-    const limit = key === 'exposure' ? 2 : 100;
-    const t = Math.max(-1, Math.min(1, value / limit));
-    const left = t < 0 ? (1 + t) * 50 : 50;
-    return `left:${left}%;width:${Math.abs(t) * 50}%`;
+    const { min, max } = sliderRange(key);
+    const zero = -min / (max - min) * 100;
+    const position = (Math.max(min, Math.min(max, value)) - min) / (max - min) * 100;
+    return `left:${Math.min(zero, position)}%;width:${Math.abs(position - zero)}%`;
   }
 </script>
 {#snippet sliderRow(key: ToneSlider)}
   {@const value = tone[key] ?? 0}
-  <label class="field tone-slider" class:changed={value !== 0} title="Double-click to reset" ondblclick={() => resetSlider(key)}>
+  <label class="field tone-slider" class:changed={value !== 0} title="Double-click to reset; hold Shift for fine adjustment" ondblclick={() => resetSlider(key)}>
     <span class="slider-head">
       <span class="slider-name">{key[0].toUpperCase() + key.slice(1)}</span>
       <output class="num">{formatSlider(key, value)}</output>
@@ -86,11 +92,11 @@
           <span class="slider-fill" style={fillStyle(key, value)}></span>
         </span>
       </span>
-      <span class="slider-zero" aria-hidden="true"></span>
-      <input data-testid="tone-{key}" aria-label={key} type="range" min={key==='exposure'?-2:-100} max={key==='exposure'?2:100} step={key==='exposure'?.01:1} value={tone[key]??0}
+      <span class="slider-zero" style:left={`calc(6px + (100% - 12px) * ${-sliderRange(key).min / (sliderRange(key).max - sliderRange(key).min)})`} aria-hidden="true"></span>
+      <input data-testid="tone-{key}" aria-label={key} type="range" min={sliderRange(key).min} max={sliderRange(key).max} step={sliderRange(key).step} value={tone[key]??0}
         onpointerdown={e=>{start(tone[key]??0);fine=e.shiftKey;if(key==='whites'||key==='blacks')clipping(e.altKey);}}
         onpointermove={e=>{fine=e.shiftKey;if(active&&(key==='whites'||key==='blacks'))clipping(e.altKey);}}
-        oninput={e=>{before=false;const el=e.currentTarget;if(!active){begin();tone[key]=el.valueAsNumber;onend?.();}else{tone[key]=Math.round((initial+(el.valueAsNumber-initial)*(fine?.1:1))*100)/100;}}}
+        oninput={e=>{before=false;const el=e.currentTarget;if(!active){begin();setSlider(key,el.valueAsNumber);onend?.();}else{const v=initial+(el.valueAsNumber-initial)*(fine?.1:1);setSlider(key,sliderRange(key).step>=1?Math.round(v):Math.round(v*100)/100);}}}
         onpointerup={end} onpointercancel={end} onlostpointercapture={end} />
     </span>
   </label>
@@ -107,7 +113,7 @@
   <div class="tone-actions">
     <span data-testid="tone-auto"><button type="button" data-testid="auto-tone" disabled={autoDisabled} onclick={()=>{before=false;auto();}}>Auto</button></span>
     <span data-testid="tone-before-after"><button type="button" data-testid="before-after" aria-pressed={before} onclick={()=>before=!before}>Before / After</button></span>
-    <span data-testid="tone-reset"><button type="button" data-testid="reset-tone" onclick={()=>{before=false;if(reset)reset();else{onstart?.();Object.assign(tone,DISPLAY_DEFAULTS);onend?.();}}}>Reset tone</button></span>
+    <span data-testid="tone-reset"><button type="button" data-testid="reset-tone" title="Reset this image to neutral tone" onclick={()=>{before=false;if(reset)reset();else{onstart?.();Object.assign(tone,DISPLAY_DEFAULTS);onend?.();}}}>Reset tone</button></span>
   </div>
   <button type="button" class="tone-disclosure" data-testid="tone-more" aria-expanded={more} onclick={()=>{more=!more;app.saveLayout();}}>
     <span>{more ? 'Less' : 'More'}</span>
@@ -126,7 +132,7 @@
         <div class="tone-numbers tone-numbers-3">
           {#each ['black','white','gamma'] as key}
             {@const k=key as 'black'|'white'|'gamma'}
-            <label class="field"><span>{key[0].toUpperCase()+key.slice(1)}</span><input data-testid="tone-{key}-input" aria-label={key} type="number" min={k==='gamma'?.1:0} max={k==='gamma'?5:1} step="0.01" value={Number(tone[k].toFixed(k==='gamma'?2:3))} oninput={e=>number(k,e.currentTarget.valueAsNumber)} /></label>
+            <label class="field"><span>{key[0].toUpperCase()+key.slice(1)}</span><input data-testid="tone-{key}-input" aria-label={key} type="number" min={k==='gamma'?.1:0} max={k==='gamma'?5:1} step={k==='gamma'?.01:.0001} value={Number(tone[k].toFixed(k==='gamma'?2:4))} oninput={e=>number(k,e.currentTarget.valueAsNumber)} /></label>
           {/each}
         </div>
       </div>

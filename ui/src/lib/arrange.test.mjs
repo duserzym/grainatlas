@@ -79,7 +79,7 @@ test('version 2 arrangement survives JSON, undo, raw mirrors and changes the pri
   storePrintEdits(app,p,history.edits);assert.equal(app.project.print_sheets.version,2);
   const saved=JSON.parse(JSON.stringify(app.project.print_sheets));assert.deepEqual(readPrintEdits(saved),saved);
   history.undo();assert.equal(history.edits.length,1);history.redo();assert.deepEqual(history.edits,saved.edits);
-  assert.equal(readPrintEdits({...saved,version:3}),null);
+  assert.equal(readPrintEdits({...saved,version:4}),null);
   const f=edits=>printFingerprint({identity:'p',controls:{},areas:[],tone:{},grains:{},edits});
   assert.notEqual(f(saved),f({...saved,edits:[{op:'arrange'}]}));
 });

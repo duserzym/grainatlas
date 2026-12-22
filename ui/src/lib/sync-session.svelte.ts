@@ -511,7 +511,7 @@ export class SyncSession {
       tone: (this.app.project.grainatlas_ui as { tone?: unknown } | undefined)?.tone,
       bundle_tone: (this.app.project.grainatlas_ui as { bundle_tone?: unknown } | undefined)?.bundle_tone,
     } }) as unknown as import('./core/types').Project;
-    const p = $state.snapshot({ areas: this.app.project.areas, image_edits: this.app.project.image_edits, grainatlas_ui: { tone: this.app.tone } }) as unknown as import('./core/types').Project;
+    const p = $state.snapshot({ areas: this.app.project.areas, image_edits: this.app.project.image_edits, grainatlas_ui: { tone: this.app.tone, tone_defaults: this.app.toneState } }) as unknown as import('./core/types').Project;
     saveBundleTones(p, $state.snapshot(this.app.bundle), $state.snapshot(this.app.params), $state.snapshot(this.app.tone), adopted);
     if (!this.app.bundle) p.areas = p.areas.map(a => ({ ...a, params: this.app.params[a.id] ?? a.params, mosaic: this.app.stitched[a.id]?.mosaic ?? a.mosaic }));
     return pixelSignature(p);
@@ -603,6 +603,13 @@ export class SyncSession {
   private pendingLabels = $derived.by(() => pendingElements({ ...this.emptyBase, labels: this.app.labels }).labels);
   private pendingElements = $derived.by(() => ({ spots: this.pendingSpots, grains: this.pendingGrains, labels: this.pendingLabels }));
   track(edited = true) { return timed('register.track', () => this.trackNow(edited)); }
+  /** Print presentation has no element, image or automatic-sync edit intent. */
+  trackPrintRecipe() {
+    const p = this.app.project;
+    if (!p || this.app.readOnly || this.app.loadingProject || this.app.storedCopy) return;
+    if (!this.draft || this.draft.uuid !== p.uuid) this.draft = ensureDraft(p, this.app.server);
+    this.save(draftPrintRecipe(p, this.draft));
+  }
   private trackNow(edited: boolean) {
     const p = this.app.project;
     if (!p || this.app.readOnly || this.app.loadingProject || this.app.storedCopy) return;
@@ -802,7 +809,12 @@ export class SyncSession {
     if (!canWrite()) return;
     this.suppressDraft = false;
     const revision = this.viewRevision, hashes = this.viewHashes, viewed = this.viewBase;
-    const hadDraft = !!this.draft && (this.draft.pending != null || (this.draft.pending === undefined && this.draft.changes === null) || draftSyncStatus(this.draft).pending);
+    // Image/print intent is independent of the element base. A clean element
+    // outbox can adopt the freshly viewed database revision even while pixels
+    // remain unpublished; otherwise those server additions become local edits.
+    const hadDraft = !!this.draft && (this.draft.pending != null || (this.draft.pending === undefined && this.draft.changes === null)
+      || hasChanges(this.draft.changes) || !!this.draft.pending_request || !!this.draft.held_back?.length || !!this.draft.review_required?.length);
+    const databaseBase = this.draft?.database_base;
     if (this.draft?.bundle_base && viewed && !hasChanges(changeCounts(diffElements(viewed, this.elements)))) {
       // Some image-backed views already display canonical rows when Edit begins.
       this.save({ bundle_base: clone(this.elements) });
@@ -810,7 +822,7 @@ export class SyncSession {
     await this.check({ retryOffline: false });
     // A clean View opened at a newer revision becomes the next edit base. Keep a real
     // pending/legacy draft's older base; edits made during lookup remain above viewed.
-    if (!hadDraft && viewed && !this.draft?.database_base) {
+    if (!hadDraft && viewed && (!this.draft?.database_base || databaseBase)) {
       this.save({ base_seen: viewed });
       if (revision !== null) this.save({ base: viewed, base_revision: revision, base_hashes: hashes });
     }

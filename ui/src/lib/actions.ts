@@ -298,6 +298,7 @@ async function adoptPackageState(app: AppState, info: PackageInfo, fromFolder: P
   app.labels = [];
   app.selection = [];
   app.tone = {};
+  app.toneState = { own: [], default: null };
   // A project saved earlier for this package (browser storage) is picked up again.
   let saved: Project | null = fromFolder ?? stored;
   if (saved && !fromFolder && !fits(saved, info)) saved = null;
@@ -438,6 +439,7 @@ export async function loadProjectFile(file: File, app: AppState = current(), ini
     app.grains = {};
     app.labels = [];
     app.tone = {};
+    app.toneState = { own: [], default: null };
     printCache.clearOwner(app.id);
     app.stitched = {};
     app.adopt(restored);
@@ -479,6 +481,7 @@ function stripUi(p: Project): Project {
 }
 
 export async function stitch(areaId: string, app: AppState = current()) {
+  enableGrainGuard(app, areaId);
   const core = await app.core;
   const params = $snapshotParams(app, areaId);
   await syncGrains(app, areaId);
@@ -585,7 +588,10 @@ const PREVIEW_PIXELS = 1.5e6;
 export function liveKey(p: AreaParams | undefined, t: ToneParams | undefined, grains?: Grain[]): string {
   if (!p) return '';
   const tone = baseTone(t ?? p.tone);
-  return canonical([p.photometric, p.blend, tone, tone.grain_norm?.enabled ? grainsKey(grains) : null]);
+  // Missing legacy flags mean false. Opening is inert; an explicit flag edit/undo renders.
+  const photometric = { ...p.photometric, grain_guard: !!p.photometric.grain_guard, epoxy_level: !!p.photometric.epoxy_level };
+  const blend = { ...p.blend, grain_ownership: !!p.blend.grain_ownership };
+  return canonical([photometric, blend, tone, tone.grain_norm?.enabled ? grainsKey(grains) : null]);
 }
 
 /** JSON with object keys sorted (the same parameters give the same key whatever their order). */
@@ -594,7 +600,9 @@ function canonical(v: unknown): string {
 }
 
 function grainsKey(grains: Grain[] | undefined) {
-  return (grains ?? []).map((g) => `${g.id}:${g.polygon_um.length}:${g.bbox_um.map((v) => v.toFixed(1)).join(',')}`).join(';');
+  // Eligibility and every polygon coordinate affect normalization. A kept artifact or a
+  // reshaped outline can have the same id, vertex count and bounding box as before.
+  return canonical((grains ?? []).map(g => [g.id, g.artifact ?? null, g.polygon_um, g.bbox_um]));
 }
 
 /** Hands the area's current grains to the core when per-grain normalisation needs them. */
@@ -607,16 +615,32 @@ async function syncGrains(app: AppState, areaId: string) {
   app.syncedGrains[areaId] = key;
 }
 
+/** Adopt the new pixel recipe only after an explicit run or processing edit. */
+function enableGrainGuard(app: AppState, areaId: string) {
+  if (!app.pkg || !app.params[areaId]) return;
+  app.params[areaId].photometric.grain_guard = true;
+  app.params[areaId].photometric.epoxy_level = true;
+  app.params[areaId].blend.grain_ownership = true;
+}
+
 /** Call after a photometric parameter of a stitched area changed. */
-export function liveChanged(areaId: string, settleMs = 450, app: AppState = current()) {
+export function liveChanged(areaId: string, settleMs = 300, app: AppState = current()) {
   if (app.readOnly || (app.remote && !bundlePixels(app)) || !app.stitched[areaId]) return;
+  const replay = app.processingReplay?.delete(areaId) ?? false;
+  if (!replay) enableGrainGuard(app, areaId);
   if (bundlePixels(app)) app.params[areaId] = { ...app.params[areaId], tone: curveTone(JSON.parse(JSON.stringify(app.tone[areaId] ?? app.params[areaId].tone))) };
   const l: LiveState = (app.live[areaId] ??= { seq: 0, settled: 0, timer: 0, previewing: false, again: false, settling: null });
+  l.savedPlacement = replay;
+  if (app.liveKeys) app.liveKeys[areaId] = liveKey(app.params[areaId], app.tone[areaId], app.grains[areaId]);
   l.seq++;
   if (!app.liveBusy[areaId]) app.liveBusy = { ...app.liveBusy, [areaId]: true };
-  void livePreview(app, areaId);
   clearTimeout(l.timer);
-  l.timer = window.setTimeout(() => void settle(app, areaId), settleMs);
+  const seq = l.seq;
+  l.timer = window.setTimeout(async () => {
+    if (l.seq !== seq || app.live[areaId] !== l) return;
+    await livePreview(app, areaId);
+    if (l.seq === seq && app.live[areaId] === l) await settle(app, areaId);
+  }, settleMs);
 }
 
 function previewLevel(app: AppState, areaId: string) {
@@ -628,23 +652,21 @@ function previewLevel(app: AppState, areaId: string) {
 
 async function livePreview(app: AppState, areaId: string) {
   const l = app.live[areaId];
-  if (l.previewing) {
-    l.again = true;
-    return;
-  }
+  if (l.previewing) return;
   l.previewing = true;
-  const core = await app.core;
+  const seq = l.seq, session = app.core;
   try {
-    do {
-      l.again = false;
-      const seq = l.seq;
-      const level = previewLevel(app, areaId);
-      await syncGrains(app, areaId);
-      const params = renderParams(app, areaId);
-      if (bundlePixels(app)) params.tone = curveTone(params.tone);
-      const img = await core.preview(areaId, params, level);
-      if (seq > l.settled && img) app.preview = { ...app.preview, [areaId]: { level, img, over: app.pixelsVersion } };
-    } while (l.again);
+    const core = await session;
+    if (app.live[areaId] !== l || app.core !== session || l.seq !== seq) return;
+    const level = previewLevel(app, areaId);
+    await syncGrains(app, areaId);
+    if (l.seq !== seq) return;
+    const params = renderParams(app, areaId);
+    if (bundlePixels(app)) params.tone = curveTone(params.tone);
+    const img = await core.preview(areaId, params, level);
+    if (seq === l.seq && app.live[areaId] === l && app.core === session && seq > l.settled && img) {
+      app.preview = { ...app.preview, [areaId]: { level, img, over: app.pixelsVersion } };
+    }
   } catch {
     /* a preview is best effort; the settle reports errors */
   } finally {
@@ -654,28 +676,38 @@ async function livePreview(app: AppState, areaId: string) {
 
 async function settle(app: AppState, areaId: string) {
   const l = app.live[areaId];
-  if (l.settling) await l.settling;
-  const seq = l.seq;
-  if (seq <= l.settled) return;
+  while (l.settling) await l.settling;
+  const seq = l.seq, session = app.core;
+  const latest = () => app.live[areaId] === l && app.core === session && l.seq === seq;
+  if (!latest() || seq <= l.settled) return;
   const run = (async () => {
-    const core = await app.core;
     app.rendering++;
     try {
+      const core = await session;
       await syncGrains(app, areaId);
-      if (app.readOnly || (app.remote && !bundlePixels(app))) { l.settled = Math.max(l.settled, seq); return; }
+      if (!latest()) return;
+      if (app.readOnly || (app.remote && !bundlePixels(app))) { l.settled = seq; return; }
       const params = renderParams(app, areaId);
       if (bundlePixels(app)) params.tone = JSON.parse(JSON.stringify(app.params[areaId].tone));
       const published = bundlePixels(app);
-      const r = published ? { ...app.stitched[areaId], mosaic: await core.retone(areaId, params.tone) } : await core.recompute(areaId, params);
-      l.settled = Math.max(l.settled, seq);
-      // A published image's re-tone leaves the core's record as it was: keep the adopted project.
-      if (!published) app.project = keepPrintEdits(JSON.parse(await core.projectJson()), app.project);
+      const r = published ? { ...app.stitched[areaId], mosaic: await core.retone(areaId, params.tone) }
+        : await (l.savedPlacement && core.renderSaved ? core.renderSaved(areaId, params) : core.recompute(areaId, params));
+      // Wasm is synchronous inside its worker. Cancel obsolete publication, never terminate
+      // the session and replay registered data just because a slider moved again.
+      if (!latest()) return;
+      const project = published ? null : JSON.parse(await core.projectJson());
+      if (!latest()) return;
+      l.settled = seq;
+      if (project) app.project = keepPrintEdits(project, app.project);
       app.stitched = { ...app.stitched, [areaId]: r };
       app.pixelsVersion++;
       app.persist();
     } catch (e) {
-      app.error = e instanceof Error ? e.message : String(e);
-      l.settled = Math.max(l.settled, seq);
+      if (latest()) {
+        app.error = e instanceof Error ? e.message : String(e);
+        l.settled = seq;
+        app.preview = { ...app.preview, [areaId]: null };
+      }
     } finally {
       app.rendering--;
     }
@@ -689,7 +721,7 @@ async function settle(app: AppState, areaId: string) {
 /** Waits until no live re-render of `areaId` is pending (tests, exports). */
 export async function liveIdle(areaId: string, app: AppState = current()) {
   const l = app.live[areaId];
-  while (l && (l.settling || l.seq > l.settled)) {
+  while (l && app.live[areaId] === l && (l.settling || l.seq > l.settled)) {
     if (l.settling) await l.settling;
     else await new Promise((r) => setTimeout(r, 50));
   }
@@ -706,8 +738,10 @@ export async function autoTone(areaId: string) {
   const before = $snapshotParams(app, areaId);
   const auto = await app.run('Auto tone', () => core.autoParams(areaId, before));
   if (!auto) return;
+  app.checkpoint();
   app.compare = { ...app.compare, [areaId]: { other: before, showing: 'after' } };
   applyParams(app, areaId, auto);
+  app.rememberTone(areaId);
 }
 
 /** Swaps between the parameters before Auto and the current ones. */
@@ -726,8 +760,10 @@ export async function resetTone(areaId: string) {
   const core = await app.core;
   const cur = $snapshotParams(app, areaId);
   const d = bundlePixels(app) ? { ...cur, tone: neutralTone() } : await core.defaultParams();
+  app.checkpoint();
   app.compare = { ...app.compare, [areaId]: null };
-  applyParams(app, areaId, { ...cur, photometric: d.photometric, blend: d.blend, tone: d.tone });
+  applyParams(app, areaId, { ...cur, photometric: d.photometric, blend: d.blend, tone: neutralTone() });
+  app.rememberTone(areaId, false);
 }
 
 function applyParams(app: AppState, areaId: string, p: AreaParams) {

@@ -1,3 +1,7 @@
+import { untrack } from 'svelte';
+import { toneWork } from './tone-work';
+import { readProjectTone, projectToneUI, displayTone, hasDisplayTone, toneApplication, toneOutliers, type ToneScope, type ProjectToneState } from './project-tone';
+import { neutralTone } from './bundle-tone';
 import { nextSpotDiameter } from './spot-size';
 import { stitchSettingsChanged, type StitchSource } from './stitch-state';
 import { readLabelOptions, labelUI } from './print-labels';
@@ -138,13 +142,14 @@ class Shared {
 export const shared = new Shared();
 
 /** Live re-rendering bookkeeping of one area (actions.ts). */
-export interface LiveState { seq: number; settled: number; timer: number; previewing: boolean; again: boolean; settling: Promise<void> | null }
+export interface LiveState { seq: number; settled: number; timer: number; previewing: boolean; again: boolean; settling: Promise<void> | null; savedPlacement?: boolean }
 
 interface Snapshot {
   spots: Spot[];
   labels: Label[];
   grains: Record<string, Grain[]>;
   tone: Record<string, ToneParams>;
+  toneState: ProjectToneState;
   processing?:Record<string,Pick<AreaParams,'photometric'|'blend'>>;
   print_sheets?: unknown;
   image_edits?: Project['image_edits'];
@@ -162,7 +167,13 @@ class AppState {
   draftHere = $state<number | 'unknown' | null>(null);
   discardUndo = $state.raw<import('./sync').Elements | null>(null);
   leaveEditPrompt = $state<{ answer: (decision: 'sync' | 'keep-draft' | 'stay') => void } | null>(null);
-  screen = $state<Screen>('open');
+  private _screen = $state<Screen>('open');
+  get screen(): Screen { return this._screen; }
+  set screen(value: Screen) {
+    if (value === this._screen) return;
+    untrack(() => { toneWork.end(); flushWrites(); });
+    this._screen = value;
+  }
   grainExportPrompt = $state(false);
   mosaicExportPrompt = $state(false);
   pkg = $state<PackageInfo | null>(null);
@@ -176,12 +187,14 @@ class AppState {
   offer = $state.raw<{ name: string; files: PackageFile[]; projectFile?: File } | null>(null);
   /** Protect unsaved changes until the viewer answers the restore dialog. */
   storedCopy = $state.raw<StoredCopy | null>(null);
-  loadingProject = false;
+  /** Reactive: watchers that stop while a project loads must start again when it is open. */
+  loadingProject = $state(false);
   cancelTask: (() => void) | null = null;
   private _areaId = $state<string | null>(null);
   get areaId(): string | null { return this._areaId; }
   set areaId(value: string | null) {
     if (value === this._areaId) return;
+    untrack(() => { toneWork.end(); flushWrites(); });
     this._areaId = value;
     this.diameter = nextSpotDiameter(this.spots, value, this.settings.default_diameter_um);
   }
@@ -205,6 +218,74 @@ class AppState {
   drawLevel = $state(0);
   // Area binds tone fields directly; retain this small mutable record in snapshots.
   tone = $state<Record<string, ToneParams>>({});
+  toneState = $state<ProjectToneState>({ own: [], default: null });
+  toneOutliers = $derived(toneOutliers(this.project?.areas ?? [], this.tone, this.toneState));
+  toneApplication(id: string, scope: ToneScope) {
+    return toneApplication(this.project?.areas ?? [], this.tone, this.toneState, id, scope);
+  }
+  applyTone(id: string, scope: ToneScope, confirmed = false): boolean {
+    if (this.readOnly || this.loadingProject || this.storedCopy || this.remote && !this.bundle) return false;
+    const plan = this.toneApplication(id, scope);
+    if (!plan?.changed.length || plan.overwrite && !confirmed) return false;
+    this.checkpoint();
+    const display = displayTone($state.snapshot(plan.tone)), own = new Set(this.toneState.own);
+    for (const target of plan.changed) {
+      this.tone[target] = { ...($state.snapshot(this.tone[target] ?? this.params[target]?.tone) ?? neutralTone()), ...display };
+      own.add(target);
+    }
+    this.toneState.own = [...own];
+    if (this.toneState.carried) {
+      const targets = new Set(plan.targets);
+      this.toneState.carried = this.toneState.carried.filter(target => !targets.has(target));
+      if (!this.toneState.carried.length) delete this.toneState.carried;
+    }
+    this.persist();
+    return true;
+  }
+  /** Commit only user tone edits, never a carried value or a render completion. */
+  rememberTone(id: string, carry = true) {
+    if (!this.tone[id]) return;
+    if (!this.toneState.own.includes(id)) this.toneState.own.push(id);
+    if (this.toneState.carried) {
+      this.toneState.carried = this.toneState.carried.filter(area => area !== id);
+      if (!this.toneState.carried.length) delete this.toneState.carried;
+    }
+    if (carry) this.toneState.default = hasDisplayTone(this.tone[id]) ? { ...neutralTone(), ...displayTone($state.snapshot(this.tone[id])) } : null;
+    this.refreshInheritedTone();
+    this.persist();
+  }
+  /** Reviewing an editable image pins its effective tone without an edit or sync event. */
+  pinTone(id: string): boolean {
+    if (this.readOnly || this.loadingProject || this.storedCopy || !this.project?.areas.some(a=>a.id===id)
+      || !this.toneState.default || this.toneState.own.includes(id) || this.remote && !this.bundle?.[id]) return false;
+    const tone = { ...($state.snapshot(this.tone[id] ?? this.params[id]?.tone) ?? neutralTone()), ...displayTone($state.snapshot(this.toneState.default)) };
+    this.tone[id] = tone;
+    this.toneState.own.push(id);
+    this.toneState.carried = [...(this.toneState.carried ?? []), id];
+    // Earlier undo entries must not unreview an image. Preserve any historical
+    // explicit tone, but pin snapshots where this image was still unset.
+    for (const snapshot of [...this.undoStack, ...this.redoStack]) {
+      if (!snapshot.toneState.own.includes(id)) {
+        snapshot.tone[id] = structuredClone(tone);
+        snapshot.toneState.own.push(id);
+        snapshot.toneState.carried = [...(snapshot.toneState.carried ?? []), id];
+      }
+    }
+    this.persistPrintLabels(); // Project UI metadata only: no image-sync scheduling.
+    return true;
+  }
+  refreshInheritedTone() {
+    for (const a of this.project?.areas ?? []) {
+      if (!this.toneState.own.includes(a.id))
+        this.tone[a.id] = { ...($state.snapshot(this.tone[a.id] ?? this.params[a.id]?.tone) ?? neutralTone()), ...displayTone(this.toneState.default ?? neutralTone()) };
+    }
+  }
+  clearToneDefault() {
+    this.checkpoint();
+    this.toneState.default = null;
+    this.refreshInheritedTone();
+    this.persist();
+  }
   params = $state<Record<string, AreaParams>>({});
   /** Immutable collections: replace the record/list and edited rows; undo shares them. */
   grains = $state.raw<Record<string, Grain[]>>({});
@@ -359,6 +440,8 @@ class AppState {
   live: Record<string, LiveState> = {};
   syncedGrains: Record<string, string> = {};
   liveKeys: Record<string, string> = {};
+  /** Restored recipes must render exactly, without adopting flags from a newer recipe. */
+  processingReplay = new Set<string>();
   /** The Canvas view of this tab (restored when the tab is shown again). */
   savedView: { areaId: string; view: import('./canvas/view').View } | null = null;
   mountInset = $state<import('./mount-inset').InsetState>();
@@ -487,8 +570,11 @@ class AppState {
   }
 
   // ---- undo / redo over spots, labels and grains ----------------------------
+  // Base plans can contain thousands of polygons. Checkpoints share an immutable
+  // snapshot until the recipe itself changes; spot edits must not walk it again.
+  private printSheetsSnapshot = $derived($state.snapshot(this.project?.print_sheets));
   private snap(): Snapshot {
-    return { spots: this.spots, labels: this.labels, grains: this.grains, tone: $state.snapshot(this.tone) as Record<string, ToneParams>, processing: Object.fromEntries(Object.entries($state.snapshot(this.params)).map(([id,p])=>[id,{photometric:p.photometric,blend:p.blend}])), image_edits: $state.snapshot(this.project?.image_edits), print_sheets: $state.snapshot(this.project?.print_sheets) };
+    return { spots: this.spots, labels: this.labels, grains: this.grains, tone: $state.snapshot(this.tone) as Record<string, ToneParams>, toneState: $state.snapshot(this.toneState), processing: Object.fromEntries(Object.entries($state.snapshot(this.params)).map(([id,p])=>[id,{photometric:p.photometric,blend:p.blend}])), image_edits: $state.snapshot(this.project?.image_edits), print_sheets: this.printSheetsSnapshot };
   }
   /** Transient transaction generation; never saved in a project. */
   historyRevision = 0;
@@ -502,13 +588,17 @@ class AppState {
     this.canRedo = false;
     this.persist();
   }
-  clearHistory() { this.historyRevision++; flushWrites(); this.undoStack = []; this.redoStack = []; this.canUndo = false; this.canRedo = false; this.discardUndo = null; }
+  clearHistory() { this.historyRevision++; toneWork.end(); flushWrites(); this.undoStack = []; this.redoStack = []; this.canUndo = false; this.canRedo = false; this.discardUndo = null; this.processingReplay.clear(); }
   private restore(s: Snapshot) {
     this.spots = s.spots;
     this.labels = s.labels;
     this.grains = s.grains;
     this.tone = s.tone;
-    for(const [id,p] of Object.entries(s.processing??{}))if(this.params[id])this.params[id]={...this.params[id],...p};
+    this.toneState = s.toneState;
+    for(const [id,p] of Object.entries(s.processing??{}))if(this.params[id]) {
+      if (JSON.stringify([this.params[id].photometric,this.params[id].blend]) !== JSON.stringify([p.photometric,p.blend])) this.processingReplay.add(id);
+      this.params[id]={...this.params[id],...p};
+    }
     if (this.project) {
       if (s.image_edits !== undefined) this.project.image_edits = s.image_edits;
       else delete this.project.image_edits;
@@ -559,7 +649,10 @@ class AppState {
 
   /** Plain saved project. Grains, spots and labels share immutable UI references;
    * consumers must replace rows rather than mutate them (as with undo snapshots). */
-  fullProject(): Project | null {
+  fullProject(flushTone = true): Project | null {
+    // Explicit saves/exports finish the gesture; automatic writes must never
+    // end a new drag because an older background callback happened to run.
+    if (flushTone) { toneWork.end(); flushWrites(); }
     if (!this.project) return null;
     // The adopted UI record can contain the original mount geometry. It is replaced
     // below, so never walk it while snapshotting the small mutable core record.
@@ -574,7 +667,7 @@ class AppState {
     }
     p.settings = $state.snapshot(this.settings) as Settings;
     const overlays = Object.fromEntries(Object.entries($state.snapshot(this.overlays)).map(([k, o]) => [k, { ...o, url: null }]));
-    p['grainatlas_ui'] = { grains: grainMapWithoutBlankArtifacts(this.grains), spots: this.spots, labels: this.labels, tone: $state.snapshot(this.tone), overlays, ...labelUI($state.snapshot(this.printLabels)) };
+    p['grainatlas_ui'] = { grains: grainMapWithoutBlankArtifacts(this.grains), spots: this.spots, labels: this.labels, tone: $state.snapshot(this.tone), ...projectToneUI($state.snapshot(this.toneState)), overlays, ...labelUI($state.snapshot(this.printLabels)) };
     const pending = Object.fromEntries(p.areas.filter(a => a.placement && this.params[a.id]
       && stitchSettingsChanged(a.params.stitch, this.params[a.id].stitch)).map(a => [a.id, $state.snapshot(this.params[a.id].stitch)]));
     if (Object.keys(pending).length) (p.grainatlas_ui as Record<string, unknown>).stitch_settings = pending;
@@ -588,8 +681,26 @@ class AppState {
   }
 
   /** Keep unsaved changes per saved location, or per package for a package opened alone. */
+  private tonePersistence = {};
+  private toneWatch = {};
+  private toneObserved = new Map<string, string>();
+  /** The observer tracks only the active record; serialization happens at idle. */
+  watchTone(id: string) {
+    if (!this.toneObserved.has(id)) { this.toneObserved.set(id, JSON.stringify(this.tone[id])); return; }
+    toneWork.defer(this.toneWatch, () => {
+      if (JSON.stringify(this.tone[id]) !== this.toneObserved.get(id)) this.persist();
+    }, true);
+  }
   persist() {
     if (this.readOnly || this.loadingProject || this.storedCopy) return;
+    this.dirty = true;
+    if (toneWork.active) toneWork.defer(this.tonePersistence, () => this.persistNow(), true);
+    else this.persistNow();
+  }
+  private persistNow() {
+    toneWork.cancel(this.tonePersistence);
+    if (this.readOnly || this.loadingProject || this.storedCopy) return;
+    if (this.areaId) this.toneObserved.set(this.areaId, JSON.stringify(this.tone[this.areaId]));
     this.sync.imagesEdited();
     this.dirty = true;
     const uuid = this.project?.uuid;
@@ -597,7 +708,8 @@ class AppState {
     deferredWrites.enqueue(this, () => {
       // An open or save may have happened since this write was queued.
       if (this.readOnly || this.loadingProject || this.storedCopy || !this.dirty || this.project?.uuid !== uuid || (this.projectPath?.path ?? null) !== path) return;
-      const p = this.fullProject();
+      if (toneWork.active) { toneWork.defer(this.tonePersistence, () => this.persistNow(), true); return; }
+      const p = this.fullProject(false);
       if (p) {
         appStorage.track(this, 'project', () => persistProject(p, path));
         this.sync.track();
@@ -608,7 +720,7 @@ class AppState {
   /** Stitch completion must reach a committed file/IndexedDB write before returning. */
   async persistDurably(): Promise<boolean> {
     if (this.readOnly || this.loadingProject || this.storedCopy || !this.project) return false;
-    flushWrites();
+    toneWork.end(); flushWrites();
     this.sync.imagesEdited();
     this.dirty = true;
     const p = this.fullProject();
@@ -627,15 +739,21 @@ class AppState {
     const uuid = this.project?.uuid, path = this.projectPath?.path ?? null;
     deferredWrites.enqueue(this.printLabelWrite, () => {
       if (this.readOnly || this.loadingProject || this.storedCopy || this.project?.uuid !== uuid || (this.projectPath?.path ?? null) !== path) return;
-      const p = this.fullProject();
-      if (p) appStorage.track(this, 'project', () => persistProject(p, path));
+      if (toneWork.active) { toneWork.defer(this.printLabelWrite, () => this.persistPrintLabels(), true); return; }
+      const p = this.fullProject(false);
+      if (p) {
+        appStorage.track(this, 'project', () => persistProject(p, path));
+        this.sync.trackPrintRecipe();
+      }
     });
   }
 
-  flushPersistence() { flushWrites(); }
+  flushPersistence() { toneWork.end(); flushWrites(); }
 
   /** Restores UI-held parts of a saved project. */
   adopt(p: Project) {
+    toneWork.cancel(this.toneWatch); toneWork.cancel(this.tonePersistence);
+    this.toneObserved.clear();
     // Bundles and files written before the UPbDB rename carry no `upbdb` link: start it
     // empty (the sync check fills the mount from the server) instead of failing later.
     p.upbdb ??= { mount_id: null };
@@ -656,7 +774,11 @@ class AppState {
     if (ui?.spots) this.spots = ui.spots;
     this.diameter = nextSpotDiameter(this.spots, this.areaId, this.settings.default_diameter_um);
     if (ui?.labels) this.labels = ui.labels;
-    if (ui?.tone) this.tone = ui.tone;
+    this.tone = ui?.tone ?? {};
+    this.toneState = readProjectTone(p);
+    if (this.toneState.default) for (const a of p.areas) {
+      if (!this.toneState.own.includes(a.id)) this.tone[a.id] = { ...a.params.tone, ...displayTone($state.snapshot(this.toneState.default)) };
+    }
     this.stitchSources = ui?.stitch_sources ?? {};
     for (const a of p.areas) {
       this.params[a.id] = JSON.parse(JSON.stringify(a.params));
@@ -684,7 +806,7 @@ class Tabs {
 
   /** A new, empty tab after the active one (or at the end), made active. */
   add(): AppState {
-    flushWrites();
+    toneWork.end(); flushWrites();
     const t = new AppState(this.next++);
     const i = this.list.findIndex((x) => x.id === this.activeId);
     const list = [...this.list];
@@ -695,13 +817,13 @@ class Tabs {
   }
 
   select(id: number) {
-    flushWrites();
+    toneWork.end(); flushWrites();
     if (this.list.some((t) => t.id === id)) this.activeId = id;
   }
 
   /** Cmd+1..8 select that tab, Cmd+9 the last (as in browsers). */
   selectIndex(i: number) {
-    flushWrites();
+    toneWork.end(); flushWrites();
     const t = i >= 8 ? this.list[this.list.length - 1] : this.list[i];
     if (t) this.activeId = t.id;
   }
@@ -718,7 +840,7 @@ class Tabs {
   /** Drops a tab and its core (the caller asked about unsaved changes). The last tab is replaced
    * by an empty one: the window always has a tab. */
   remove(id: number) {
-    flushWrites();
+    toneWork.end(); flushWrites();
     const i = this.list.findIndex((t) => t.id === id);
     if (i < 0) return;
     const [t] = this.list.slice(i, i + 1);

@@ -2,6 +2,9 @@
 use crate::{Res, e};
 use serde::{Deserialize, Serialize};
 use std::mem::size_of;
+#[path = "windows_print_settings.rs"]
+mod plan;
+use plan::{Colour, Collation, Duplex, Media, Orientation, PrintSettings};
 use tauri::async_runtime::{Sender, channel, spawn_blocking};
 use tauri::{WebviewWindow, webview::PlatformWebview};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, PrintCompletedHandler};
@@ -13,7 +16,7 @@ use windows::{
             PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
             PRINTER_INFO_5W,
         },
-        Storage::Xps::{DC_PAPERSIZE, DeviceCapabilitiesW},
+        Storage::Xps::{DC_DUPLEX, DC_PAPERSIZE, DeviceCapabilitiesW},
     },
     core::{HSTRING, Interface, PCWSTR, PWSTR},
 };
@@ -23,7 +26,28 @@ use windows::{
 pub(super) struct Printers {
     names: Vec<String>,
     default_name: Option<String>,
+    capabilities: Vec<PrinterCapability>,
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PrinterCapability {
+    name: String,
+    duplex: bool,
+    duplex_reason: Option<String>,
+}
+
+fn duplex_capability(printer: &str) -> Res<bool> {
+    let printer = HSTRING::from(printer);
+    let port = printer_port(&printer).map_err(e)?;
+    match unsafe { DeviceCapabilitiesW(&printer, &port, DC_DUPLEX, None, None) } {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err("Windows could not read this printer's two-sided capability.".into()),
+    }
+}
+
+fn default_duplex() -> String { "oneSided".into() }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +56,8 @@ pub(super) struct PrintJob {
     paper_mm: [f64; 2],
     copies: i32,
     page_ranges: String,
+    #[serde(default = "default_duplex")]
+    duplex: String,
 }
 
 /// The spooler fills both structures and strings inside a caller-owned buffer.
@@ -120,12 +146,6 @@ fn supported_paper(printer: &str, [width, height]: [f64; 2]) -> Res<[f64; 2]> {
     }
     let printer = HSTRING::from(printer);
     let port = printer_port(&printer).map_err(e)?;
-    let mut expected = [
-        (width * 10.0).round() as i32,
-        (height * 10.0).round() as i32,
-    ];
-    expected.sort_unstable();
-
     // DC_PAPERSIZE supplies portrait dimensions in tenths of a millimetre.
     // Match either order for drivers that list Ledger as a landscape form.
     unsafe {
@@ -140,65 +160,64 @@ fn supported_paper(printer: &str, [width, height]: [f64; 2]) -> Res<[f64; 2]> {
             return Err("Windows could not read the paper sizes for this printer.".into());
         }
         sizes.truncate(count as usize);
-        let closest = sizes
-            .iter()
-            .filter_map(|size| {
-                let actual = [size.x.min(size.y), size.x.max(size.y)];
-                let short_diff = actual[0].abs_diff(expected[0]);
-                let long_diff = actual[1].abs_diff(expected[1]);
-                // Some drivers round imperial sizes to a whole millimetre. Use the
-                // driver's exact dimensions for the matching form in that case.
-                (short_diff <= 5 && long_diff <= 5).then_some((short_diff + long_diff, actual))
-            })
-            .min_by_key(|(distance, _)| *distance);
-        if let Some((_, actual)) = closest {
-            return Ok(actual.map(|tenths| f64::from(tenths) / 10.0));
-        }
+        return plan::matching_paper([width, height], &sizes.iter().map(|size| [size.x, size.y]).collect::<Vec<_>>());
     }
-    Err(
-        "This printer does not support the selected paper size. Choose a printer that supports it."
-            .into(),
-    )
+}
+
+/// The only platform adapter: apply the complete plan, then verify sides before Print.
+fn apply_settings(environment: ICoreWebView2Environment6, plan: &PrintSettings) -> Res<ICoreWebView2PrintSettings> {
+    let (settings, actual) = unsafe { (|| -> windows::core::Result<_> {
+        let settings = environment.CreatePrintSettings()?;
+        let media = settings.cast::<ICoreWebView2PrintSettings2>()?;
+        media.SetPrinterName(&HSTRING::from(plan.printer.as_str()))?;
+        media.SetMediaSize(match plan.media { Media::Custom => COREWEBVIEW2_PRINT_MEDIA_SIZE_CUSTOM })?;
+        settings.SetPageWidth(plan.page_size[0])?;
+        settings.SetPageHeight(plan.page_size[1])?;
+        settings.SetOrientation(match plan.orientation {
+            Orientation::Portrait => COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT,
+            Orientation::Landscape => COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE,
+        })?;
+        settings.SetScaleFactor(plan.scale)?;
+        settings.SetMarginTop(plan.margins[0])?;
+        settings.SetMarginRight(plan.margins[1])?;
+        settings.SetMarginBottom(plan.margins[2])?;
+        settings.SetMarginLeft(plan.margins[3])?;
+        settings.SetShouldPrintBackgrounds(plan.backgrounds)?;
+        settings.SetShouldPrintHeaderAndFooter(plan.header_and_footer)?;
+        media.SetCopies(plan.copies)?;
+        media.SetPagesPerSide(plan.pages_per_side)?;
+        media.SetColorMode(match plan.colour { Colour::Colour => COREWEBVIEW2_PRINT_COLOR_MODE_COLOR })?;
+        media.SetCollation(match plan.collation { Collation::Collated => COREWEBVIEW2_PRINT_COLLATION_COLLATED })?;
+        media.SetPageRanges(&HSTRING::from(plan.ranges.as_str()))?;
+        media.SetDuplex(match plan.duplex {
+            Duplex::OneSided => COREWEBVIEW2_PRINT_DUPLEX_ONE_SIDED,
+            Duplex::LongEdge => COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_LONG_EDGE,
+            Duplex::ShortEdge => COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_SHORT_EDGE,
+        })?;
+        let mut actual = COREWEBVIEW2_PRINT_DUPLEX_DEFAULT;
+        media.Duplex(&mut actual)?;
+        Ok((settings, actual))
+    })() }.map_err(|error| format!("Could not configure Windows printing. No job was sent: {error}"))?;
+    let actual = match actual {
+        COREWEBVIEW2_PRINT_DUPLEX_ONE_SIDED => Some(Duplex::OneSided),
+        COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_LONG_EDGE => Some(Duplex::LongEdge),
+        COREWEBVIEW2_PRINT_DUPLEX_TWO_SIDED_SHORT_EDGE => Some(Duplex::ShortEdge),
+        _ => None,
+    };
+    plan::verify_duplex(plan.duplex, actual)?;
+    Ok(settings)
 }
 
 fn submit(
     webview: PlatformWebview,
-    job: PrintJob,
-    [paper_width, paper_height]: [f64; 2],
+    plan: PrintSettings,
     completed: Sender<Res<()>>,
-) -> windows::core::Result<()> {
-    let [width, height] = job.paper_mm;
-    let orientation = if width > height {
-        COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE
-    } else {
-        COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT
-    };
+) -> Res<()> {
     // Tauri supplies the controller and environment on the WebView2 thread.
     unsafe {
-        let printer = webview
-            .controller()
-            .CoreWebView2()?
-            .cast::<ICoreWebView2_16>()?;
-        let environment = webview.environment().cast::<ICoreWebView2Environment6>()?;
-        let settings = environment.CreatePrintSettings()?;
-        let media = settings.cast::<ICoreWebView2PrintSettings2>()?;
-        media.SetPrinterName(&HSTRING::from(job.printer))?;
-        media.SetMediaSize(COREWEBVIEW2_PRINT_MEDIA_SIZE_CUSTOM)?;
-        settings.SetPageWidth(paper_width / 25.4)?;
-        settings.SetPageHeight(paper_height / 25.4)?;
-        settings.SetOrientation(orientation)?;
-        settings.SetScaleFactor(1.0)?;
-        settings.SetMarginTop(0.0)?;
-        settings.SetMarginBottom(0.0)?;
-        settings.SetMarginLeft(0.0)?;
-        settings.SetMarginRight(0.0)?;
-        settings.SetShouldPrintBackgrounds(true)?;
-        settings.SetShouldPrintHeaderAndFooter(false)?;
-        media.SetCopies(job.copies)?;
-        media.SetPagesPerSide(1)?;
-        if !job.page_ranges.is_empty() {
-            media.SetPageRanges(&HSTRING::from(job.page_ranges))?;
-        }
+        let printer = webview.controller().CoreWebView2().map_err(e)?.cast::<ICoreWebView2_16>().map_err(e)?;
+        let environment = webview.environment().cast::<ICoreWebView2Environment6>().map_err(e)?;
+        let settings = apply_settings(environment, &plan)?;
         let handler = PrintCompletedHandler::create(Box::new(move |error, status| {
             let result = match (error, status) {
                 (Err(error), _) => Err(e(error)),
@@ -211,17 +230,23 @@ fn submit(
             let _ = completed.try_send(result);
             Ok(())
         }));
-        printer.Print(&settings, &handler)
+        printer.Print(&settings, &handler).map_err(e)
     }
 }
 
 #[tauri::command]
 pub(super) async fn windows_print_printers() -> Res<Printers> {
     spawn_blocking(|| {
-        Ok(Printers {
-            names: printer_names()?,
-            default_name: default_printer(),
-        })
+        let names = printer_names()?;
+        let capabilities = names.iter().map(|name| {
+            let (duplex, duplex_reason) = match duplex_capability(name) {
+                Ok(true) => (true, None),
+                Ok(false) => (false, Some("This printer does not support two-sided printing.".into())),
+                Err(reason) => (false, Some(reason)),
+            };
+            PrinterCapability { name: name.clone(), duplex, duplex_reason }
+        }).collect();
+        Ok(Printers { names, default_name: default_printer(), capabilities })
     })
     .await
     .map_err(e)?
@@ -237,14 +262,19 @@ pub(super) async fn windows_print_document(window: WebviewWindow, job: PrintJob)
     }
     let name = job.printer.clone();
     let paper = job.paper_mm;
-    let media = spawn_blocking(move || supported_paper(&name, paper))
+    let plan = spawn_blocking(move || {
+        let media = supported_paper(&name, paper)?;
+        // Recheck the selected queue: capabilities may have changed since opening.
+        let can_duplex = if job.duplex == "oneSided" { false } else { duplex_capability(&name)? };
+        plan::build_settings(&name, paper, media, job.copies, &job.page_ranges, &job.duplex, can_duplex)
+    })
         .await
         .map_err(e)??;
 
     let (sender, mut receiver) = channel(1);
     window
         .with_webview(move |webview| {
-            if let Err(error) = submit(webview, job, media, sender.clone()) {
+            if let Err(error) = submit(webview, plan, sender.clone()) {
                 let _ = sender.try_send(Err(format!("Could not start Windows printing: {error}")));
             }
         })

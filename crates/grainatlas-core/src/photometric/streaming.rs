@@ -8,9 +8,14 @@ pub(crate) struct Prepared {
     joint: Option<joint::Prepared>,
     legacy: Option<(background::BackgroundParams, Vec<bool>, f32)>,
     pub fill: f32,
+    safety: safety::Plan,
+    pub epoxy: Option<epoxy::Level>,
 }
 impl Prepared {
     pub fn apply(&self, i: usize, raw: &Gray) -> Gray {
+        self.safety.apply(i, raw, || self.apply_unchecked(i, raw))
+    }
+    fn apply_unchecked(&self, i: usize, raw: &Gray) -> Gray {
         if let Some(j) = &self.joint {
             return j.apply(i, raw);
         }
@@ -39,6 +44,45 @@ impl Prepared {
     }
 }
 pub(crate) fn prepare(
+    pl: &Placement,
+    load: &impl Fn(usize) -> Result<Gray>,
+    p: &PhotometricParams,
+    saved: Option<&PhotometricResult>,
+    ctl: &Ctl,
+) -> Result<Prepared> {
+    if !p.grain_guard {
+        let mut legacy=p.clone();
+        if legacy.background_params.method==background::LevelMethod::Joint {legacy.background_params.edge_steps=true;}
+        return prepare_unchecked(pl,load,&legacy,saved,ctl);
+    }
+    if saved.is_some_and(|r|r.plain_stitching) {
+        let plain = PhotometricParams {model:GainModel::None,background:false,overrides:vec![],..p.clone()};
+        let mut result=prepare_unchecked(pl,load,&plain,None,ctl)?;
+        if p.epoxy_level && p.background {result.epoxy=epoxy::Level::fit(pl,load,ctl)?;}
+        return Ok(result);
+    }
+    let mut fit = p.clone();
+    for i in 0..pl.tiles.len() {
+        if safety::sparse_black(&load(i)?) { fit.background = false; break; }
+    }
+    let mut result = prepare_unchecked(pl, load, &fit, saved, ctl)?;
+    let gains=result.joint.as_ref().map_or(result.gain.as_slice(),|j|j.sol.gain.as_slice());
+    let plan = safety::plan(pl, load, &|i| Ok(result.apply_unchecked(i, &load(i)?)), p, gains, ctl)?;
+    if plan.plain {
+        result.fill = select_stream(|visit| {
+            for i in 0..pl.tiles.len() {
+                let raw=load(i)?;
+                let out=plan.apply(i,&raw,||result.apply_unchecked(i,&raw));
+                for &v in out.px.iter().step_by(97) { visit(v); }
+            }
+            Ok(())
+        })?;
+    }
+    if plan.plain && p.epoxy_level && p.background {result.epoxy=epoxy::Level::fit(pl,load,ctl)?;}
+    result.safety = plan;
+    Ok(result)
+}
+fn prepare_unchecked(
     pl: &Placement,
     load: &impl Fn(usize) -> Result<Gray>,
     p: &PhotometricParams,
@@ -80,6 +124,8 @@ pub(crate) fn prepare(
         joint: None,
         legacy: None,
         fill: 0.,
+        safety: safety::Plan::default(),
+        epoxy: None,
     };
     if p.background && p.background_params.method == background::LevelMethod::Joint {
         let fixed = joint::Fixed {

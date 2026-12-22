@@ -32,10 +32,13 @@ use crate::readers::PackageInfo;
 use crate::segment::Grain;
 
 pub mod packed;
+mod balanced;
+mod automatic;
+mod automatic_v2;
 pub mod arrange;
 mod compact;
 pub mod edit;
-pub use edit::{StripEdit, PrintEdits, EditedPlan, DroppedEdit, Problem, ProblemKind, LeftOff, LeftOffSummary, EditSummary, apply_edits, replay};
+pub use edit::{UnplacedGrain, UnplacedReason, GrainDestination, LockTarget, StripAnchor, StripEdit, PrintEdits, EditedPlan, DroppedEdit, Problem, ProblemKind, LeftOff, LeftOffSummary, EditSummary, apply_edits};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +62,15 @@ pub enum Organize {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SheetParams {
+    /// 0: historical cuts; 2: original fitted crops; 3: independent frames and minimax cuts.
+    #[serde(default)]
+    pub planner_version: u32,
+    pub orientation: String,
+    pub header: String,
+    pub writing_gap_mm: f64,
+    pub largest_grain_mm: f64,
+    pub repeat_context: bool,
+    pub grain_labels: bool,
     /// "tabloid" (default), "letter", "a4", "a3".
     pub paper: String,
     pub landscape: bool,
@@ -112,6 +124,13 @@ pub struct SheetParams {
 impl Default for SheetParams {
     fn default() -> Self {
         SheetParams {
+            planner_version: 3,
+            orientation: String::new(),
+            header: "compact".into(),
+            writing_gap_mm: 9.0,
+            largest_grain_mm: 60.0,
+            repeat_context: false,
+            grain_labels: true,
             paper: "tabloid".into(),
             landscape: true,
             packing: Packing::Lines,
@@ -130,7 +149,7 @@ impl Default for SheetParams {
             min_grain_um: 35.0,
             max_grain_um: 0.0,
             spot_sizes_um: vec![15.0, 20.0, 25.0, 30.0, 35.0, 50.0],
-            enhance: EnhanceParams { denoise: true, sharpen: true, ..Default::default() },
+            enhance: EnhanceParams::default(),
             title: String::new(),
             lab: String::new(),
             project: String::new(),
@@ -144,6 +163,8 @@ impl Default for SheetParams {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct SheetMeta {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sample_metadata: BTreeMap<String, SampleMetadata>,
     pub package: String,
     pub instrument: String,
     pub serial: String,
@@ -166,6 +187,19 @@ pub struct SheetMeta {
     /// Folder the instrument wrote to.
     pub source: String,
 }
+
+/// Optional project fields; shared by manual entry and future database adapters.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SampleMetadata {
+    pub lab_number: Option<String>, pub mineral: Option<String>, pub rock_type: Option<String>,
+    pub age: Option<String>, pub location: Option<String>, pub collector: Option<String>,
+    pub organisation: Option<String>, pub batch: Option<String>, pub date: Option<String>,
+    pub igsn: Option<String>, pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PageResolution { pub sheet: usize, pub effective_dpi: f64, pub low_resolution: bool }
 
 fn num(s: Option<&String>) -> Option<f64> {
     s.and_then(|v| crate::util::leading_f64(v))
@@ -344,6 +378,12 @@ pub struct SheetArea<'a> {
 /// The `print_sheet` frame: paper sheet ↔ grainatlas mosaic.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PrintRegistration {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolution: Vec<PageResolution>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sample_metadata: BTreeMap<String, SampleMetadata>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced: Vec<UnplacedGrain>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spot_labels: Option<Vec<super::labels::Report>>,
     #[serde(default)]
@@ -354,6 +394,8 @@ pub struct PrintRegistration {
     pub frame: String,
     pub note: String,
     pub package: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     pub project: String,
     pub paper: String,
     pub paper_mm: [f64; 2],
@@ -372,6 +414,8 @@ pub struct PrintRegistration {
     pub grid_origin_um: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_scale: Option<AutoScale>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sample_scales: BTreeMap<String, AutoScale>,
     /// Spot sizes (um) left off the key because they print too small to draw or tell apart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spot_sizes_left_off_um: Vec<f64>,
@@ -434,6 +478,14 @@ pub struct BandRecord {
     pub cut_sources: Vec<String>,
     /// x0, y0, x1, y1 on the sheet (mm, top-left origin, y down).
     pub sheet_rect_mm: [f64; 4],
+    /// Image and background frame in paper mm. Legacy registrations omit these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_rect_mm: Option<[f64;4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rect_mm: Option<[f64;4]>,
+    /// Foreign-grain pixels replaced with background, in mosaic µm.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masked_um: Vec<[f64;4]>,
     /// x0, y0, x1, y1 in the area's mosaic (um).
     pub mosaic_rect_um: [f64; 4],
     /// "kept", "stripped", or why it was kept.
@@ -468,6 +520,10 @@ pub struct BandGrain {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct SheetStats {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resolution: Vec<PageResolution>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub grain_labels_skipped: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spot_labels: Option<Vec<super::labels::Report>>,
     pub sheets: usize,
@@ -558,6 +614,15 @@ pub struct SheetResult {
 /// whole strips without changing their bands; optional lines hold only legacy line data.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SheetPlan {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced: Vec<UnplacedGrain>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited_sheets: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Persist as PrintEdits.base_plan with the ordered edits. Contains no pixels.
+    pub edit_base: Option<Box<SheetPlan>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_sheets: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub print_labels: Option<super::labels::Options>,
     pub params: SheetParams,
@@ -568,6 +633,8 @@ pub struct SheetPlan {
     pub paper_mm: [f64; 2],
     pub um_per_mm: f64,
     pub auto_scale: Option<AutoScale>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sample_scales: BTreeMap<String, AutoScale>,
     pub sheet_bodies: Vec<SheetBody>,
     pub strips: Vec<SheetStrip>,
     /// None for arrangements without lines. Indices refer to `strips`.
@@ -596,6 +663,15 @@ pub struct StripKey {
 /// One movable run: label, translated mosaic bands, gap marks and note allowance.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SheetStrip {
+    /// Missing in legacy plans, where the label reserves 4.6 mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_top_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_um_per_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub section_references: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<arrange::PieceTransform>,
     pub key: StripKey,
@@ -1210,9 +1286,43 @@ pub fn sheets(p: &SheetParams, areas: &[SheetArea], grains: &BTreeMap<String, Ve
 
 /// Cut with the existing line/page limits, then place whole strips in the requested mode.
 pub fn plan_sheets(p: &SheetParams, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, meta: &SheetMeta) -> SheetPlan {
-    let mut plan = place_lines(p, areas, meta, cut_sheets(p, areas, grains, ownership));
+    if p.planner_version >= 3 { return automatic::plan(p, areas, grains, ownership, meta); }
+    if p.planner_version == 2 { return automatic_v2::plan(p, areas, grains, ownership, meta); }
+    if !(p.um_per_mm > 0.0 && p.um_per_mm.is_finite()) {
+        return balanced::plan(p, areas, grains, ownership, meta);
+    }
+    let mut plan = place_lines(p, areas, meta, cut_sheets(p, areas, grains, ownership, false, None));
     if p.packing == Packing::Packed { place_packed(&mut plan, &[]); }
     plan
+}
+
+/// Replay uses the planner recorded when edits were authored. Unknown geometry
+/// changes are reported explicitly; metadata is deliberately outside params.
+pub fn replay(plan: &SheetPlan, stored: &PrintEdits, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>) -> EditedPlan {
+    let legacy;
+    let plan = if stored.params.planner_version < plan.params.planner_version && matches!(stored.params.planner_version,0|2) {
+        let p = SheetParams { planner_version: stored.params.planner_version, ..plan.params.clone() };
+        let records:Vec<_>=areas.iter().map(|a|a.rec.clone()).collect();
+        let ownership=crate::ownership::assign(&records,grains,&Default::default());
+        let mut old=plan_sheets(&p,areas,grains,&ownership,&plan.meta);
+        old.print_spots=plan.print_spots.clone();old.print_labels=plan.print_labels.clone();
+        legacy=old;
+        &legacy
+    } else { plan };
+    let fields = ["planner_version","orientation","header","writing_gap_mm","largest_grain_mm","repeat_context"];
+    let before=serde_json::to_value(&stored.params).expect("params");
+    let after=serde_json::to_value(&plan.params).expect("params");
+    let changed:Vec<_>=fields.into_iter().filter(|key| (stored.params.planner_version>=2 || *key=="planner_version") && before[key]!=after[key]).collect();
+    if !changed.is_empty() {
+        let mut edited=apply_edits(plan,&[],areas,grains);
+        edited.dropped=stored.edits.iter().enumerate().map(|(index,_)|DroppedEdit {index,reason:format!("parameters changed ({})",changed.join(", "))}).collect();
+        edited
+    } else { edit::replay(plan,stored,areas,grains) }
+}
+
+/// Base paper scale for this sample, before an optional manual transform.
+pub fn sample_k(plan: &SheetPlan, strip: &SheetStrip) -> f64 {
+    plan.sample_scales.get(&strip.sample).map_or(plan.um_per_mm, |a| a.um_per_mm)
 }
 
 struct SampleUnit<'g> {
@@ -1247,12 +1357,12 @@ fn sample_name_cmp(a: &str, b: &str) -> Ordering {
 }
 
 /// Cutting deliberately retains the line-filling loop: later cuts depend on its spare space.
-fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<String, Vec<Grain>>, ownership: &Ownership) -> CutSheets<'g> {
+fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<String, Vec<Grain>>, ownership: &Ownership, balance: bool, headers_override: Option<[f64;2]>) -> CutSheets<'g> {
     let base = paper(&p.paper).unwrap_or(super::Paper { w_mm: 279.4, h_mm: 431.8 });
     let page = if p.landscape { super::Paper { w_mm: base.w_mm.max(base.h_mm), h_mm: base.w_mm.min(base.h_mm) } } else { base };
     let m = p.margin_mm;
     let body_w = page.w_mm - 2.0 * m;
-    let headers = header_heights(areas, grains);
+    let headers = headers_override.unwrap_or_else(||header_heights(areas, grains));
     let body_h = |pi: usize| page.h_mm - 2.0 * m - headers[usize::from(pi > 0)] - 1.0 - FOOTER_MM;
     let mut stats = SheetStats { header_mm: headers, ..Default::default() };
 
@@ -1281,8 +1391,8 @@ fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<Str
     }) && printed.iter().any(|v| !v.is_empty());
     let target = if p.target_grain_mm > 0.0 { p.target_grain_mm } else if all_bse { AUTO_TARGET_BSE_MM } else { AUTO_TARGET_CL_MM };
     let auto = (!(p.um_per_mm > 0.0 && p.um_per_mm.is_finite()))
-        .then(|| auto_scale(&printed.iter().flatten().map(|g| g.eq_diameter_um).collect::<Vec<_>>(), &p.spot_sizes_um, target));
-    let k = auto.as_ref().map_or(p.um_per_mm, |a| a.um_per_mm).max(0.5);
+        .then(|| auto_scale(&printed.iter().flatten().map(|g| g.eq_diameter_um).collect::<Vec<_>>(), &[], target));
+    let k = auto.as_ref().map_or(p.um_per_mm, |a| a.um_per_mm).max(0.001);
 
     let band_h = body_h(1) - LABEL_MM - NOTE_MM;
     let mut strays = Vec::new();
@@ -1395,7 +1505,7 @@ fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<Str
                         finish_line(&mut cur, &mut pg, &mut ph, k);
                         start = 0.0;
                     }
-                    let parts = if rest.w(k) > body_w - start { cut_piece(&rest, 0, (body_w - start) * k, body_w * k, (body_h(pages.len()) - LABEL_MM - NOTE_MM) * k, &cut, img) } else { None };
+                    let parts = if rest.w(k) > body_w - start { balanced::cut(&rest, 0, (body_w - start) * k, body_w * k, (body_h(pages.len()) - LABEL_MM - NOTE_MM) * k, &cut, img, balance && start == 0.0) } else { None };
                     if parts.is_none() && start > 0.0 && rest.w(k) > body_w - start {
                         finish_line(&mut cur, &mut pg, &mut ph, k);
                         lx = 0.0;
@@ -1424,7 +1534,7 @@ fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<Str
                             // Whole clusters which fit an empty body spend a
                             // sheet. Already cut clusters may use the remainder.
                             let parts = if q.h(k) > full || !q.cuts.is_empty() {
-                                cut_piece(&q, 1, available * k, full * k, body_w * k, &CutContext { source: if available < full { "height_sheet" } else { "height_line" }, ..cut }, img)
+                                balanced::cut(&q, 1, available * k, full * k, body_w * k, &CutContext { source: if available < full { "height_sheet" } else { "height_line" }, ..cut }, img, balance && available == full)
                             } else { None };
                             if let Some((top, bottom, forced)) = parts {
                                 stats.forced_cuts += usize::from(forced);
@@ -1500,7 +1610,7 @@ fn place_lines(p: &SheetParams, areas: &[SheetArea], meta: &SheetMeta, cut: CutS
                     cuts: q.cuts, cut_sources: q.cut_sources, gap_after_um: q.gap_after_um, repeated_um: None,
                 }).collect();
                 indices.push(strips.len());
-                strips.push(SheetStrip { transform: None, key, sheet: pi, origin_mm: [m + run.x, y], size_mm: [run.end - run.x, height], sample: run.sample, area: area.clone(), row: run.row, cont: run.cont, labelled: run.labelled, label, bands, hidden: false, neighbours: Vec::new(), shares_gap_with: None });
+                strips.push(SheetStrip { image_top_mm: None, section_um_per_mm: None, section_references: false, locked: false, transform: None, key, sheet: pi, origin_mm: [m + run.x, y], size_mm: [run.end - run.x, height], sample: run.sample, area: area.clone(), row: run.row, cont: run.cont, labelled: run.labelled, label, bands, hidden: false, neighbours: Vec::new(), shares_gap_with: None });
             }
             for pair in indices.windows(2) {
                 let (a, b) = (&strips[pair[0]], &strips[pair[1]]);
@@ -1513,21 +1623,27 @@ fn place_lines(p: &SheetParams, areas: &[SheetArea], meta: &SheetMeta, cut: CutS
         }
     }
     let targets = areas.iter().zip(printed).map(|(a, gs)| (a.rec.id.clone(), gs.iter().map(|g| g.id).collect())).collect();
-    SheetPlan { print_labels: None, print_spots: None, params: p.clone(), meta: meta.clone(), paper_mm: [page.w_mm, page.h_mm], um_per_mm: k, auto_scale: auto, sheet_bodies: bodies, strips, lines: Some(lines), targets, strays, cut_stats: stats, edit_summary: None, left_off: Vec::new() }
+    SheetPlan { unplaced: Vec::new(), edited_sheets: Vec::new(), edit_base: None, locked_sheets: Vec::new(), print_labels: None, print_spots: None, params: p.clone(), meta: meta.clone(), paper_mm: [page.w_mm, page.h_mm], um_per_mm: k, auto_scale: auto, sample_scales: BTreeMap::new(), sheet_bodies: bodies, strips, lines: Some(lines), targets, strays, cut_stats: stats, edit_summary: None, left_off: Vec::new() }
 }
 
 /// Place the plan's strips around separate taken rectangles. The public packer also
 /// accepts sizes without a complete plan; its caller omits pinned strips from those sizes.
 fn place_packed(plan: &mut SheetPlan, taken: &[SheetBlock]) {
+    let headers = compact::heights(plan);
+    place_packed_with_headers(plan, taken, headers);
+}
+
+fn place_packed_with_headers(plan: &mut SheetPlan, taken: &[SheetBlock], headers: [f64; 2]) {
     let p = &plan.params;
     let [w, h] = plan.paper_mm;
     let m = p.margin_mm;
-    plan.cut_stats.header_mm = compact::heights(plan);
+    plan.cut_stats.header_mm = headers;
     let bodies = plan.cut_stats.header_mm.map(|header| [m, m + header + 1.0, w - m, h - m - FOOTER_MM]);
     for strip in &mut plan.strips {
         strip.shares_gap_with = None;
         strip.labelled = true;
-        edit::measure(strip, plan.um_per_mm);
+        let k = plan.sample_scales.get(&strip.sample).map_or(plan.um_per_mm, |a| a.um_per_mm);
+        edit::measure(strip, k);
     }
     // Strips arrive grouped by sample. Each sample is packed on its own sheets,
     // starting after the last sheet of the previous sample.
@@ -1568,6 +1684,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
         &visible
     } else { plan };
     let (p, meta, k) = (&plan.params, &plan.meta, plan.um_per_mm);
+    let modern = p.planner_version >= 2;
     let page = super::Paper { w_mm: plan.paper_mm[0], h_mm: plan.paper_mm[1] };
     let m = p.margin_mm;
     let body_w = page.w_mm - 2.0 * m;
@@ -1624,32 +1741,53 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
     let jobs: Vec<(usize, usize)> = runs.iter().enumerate().flat_map(|(ri, r)| (0..r.pieces.len()).map(move |qi| (ri, qi))).collect();
     let mut image_offsets = vec![0];
     for run in &runs { image_offsets.push(image_offsets.last().unwrap() + run.pieces.len()); }
-    let imgs: Vec<(Vec<u8>, String)> = crate::util::par_map(jobs.len(), |j| {
+    let mut imgs: Vec<(Vec<u8>, String)> = crate::util::par_map(jobs.len(), |j| {
         let (ri, qi) = jobs[j];
         let run = &runs[ri];
         image(run.area, run.pieces[qi].rect)
     });
+    let mut page_dpi = vec![f64::INFINITY; plan.sheet_bodies.len()];
+    for (j, &(ri, qi)) in jobs.iter().enumerate() {
+        let strip = &plan.strips[ri];
+        let q = &runs[ri].pieces[qi];
+        let scale = strip.transform.unwrap_or_default().scale;
+        let size = [q.w(sample_k(plan, strip))*scale, q.h(sample_k(plan, strip))*scale];
+        let dpi = automatic::limit_resolution(&mut imgs[j].0, size);
+        if dpi > 0.0 { page_dpi[strip.sheet] = page_dpi[strip.sheet].min(dpi); }
+    }
+    if modern { stats.resolution = page_dpi.iter().enumerate().map(|(i,&dpi)|PageResolution {sheet:i+1,effective_dpi:if dpi.is_finite(){dpi}else{0.0},low_resolution:dpi<200.0}).collect(); }
     stats.bands = imgs.len();
     stats.stripped = imgs.iter().filter(|i| i.1 == "stripped").count();
     stats.strip_refused = imgs.iter().filter(|i| i.1.starts_with("kept:")).count();
     stats.sheets = plan.sheet_bodies.len();
     let line_count = plan.lines.as_ref().map_or(0, Vec::len);
-    let image_area: f64 = runs.iter().zip(&plan.strips).map(|(r,s)|r.pieces.iter().map(|q|q.w(k)*q.h(k)).sum::<f64>()*s.transform.unwrap_or_default().scale.powi(2)).sum();
-    let line_width: f64 = runs.iter().flat_map(|r| &r.pieces).map(|q| q.w(k)).sum();
+    let image_area: f64 = runs.iter().zip(&plan.strips).map(|(r,s)| {
+        let k = sample_k(plan, s);
+        r.pieces.iter().map(|q|q.w(k)*q.h(k)).sum::<f64>()*s.transform.unwrap_or_default().scale.powi(2)
+    }).sum();
+    let line_width: f64 = runs.iter().zip(&plan.strips).map(|(r,s)| {
+        let k = sample_k(plan, s);
+        (if p.planner_version>=3 {s.size_mm[0]} else {r.pieces.iter().map(|q|q.w(k)).sum::<f64>()})*s.transform.unwrap_or_default().scale
+    }).sum();
     if stats.sheets > 0 {
         stats.fill.band_area = image_area / ((0..stats.sheets).map(body_h).sum::<f64>() * body_w);
     }
     if line_count > 0 {
         stats.fill.line_width = line_width / (line_count as f64 * body_w);
+    } else if modern && stats.bands>0 {
+        stats.fill.line_width=line_width/(stats.bands as f64*body_w);
     }
 
     let mut reg = PrintRegistration {
+        resolution: stats.resolution.clone(), sample_metadata: meta.sample_metadata.clone(),
+        unplaced: plan.unplaced.clone(),
         spot_labels: None,
         project_uuid: None,
         project_path: String::new(),
         frame: "print_sheet".into(),
         note: "paper sheet <-> grainatlas mosaic; not the laser stage registration".into(),
         package: meta.package.clone(),
+        source: meta.source.clone(),
         project: p.project.clone(),
         paper: format!("{} {} {} x {} mm", p.paper, if p.landscape { "landscape" } else { "portrait" }, page.w_mm, page.h_mm),
         paper_mm: [page.w_mm, page.h_mm],
@@ -1659,6 +1797,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
         grid_step_um: None,
         grid_origin_um: None,
         auto_scale: auto.clone(),
+        sample_scales: plan.sample_scales.clone(),
         spot_sizes_left_off_um: spots_off.clone(),
         sheet_origin: "sheet top-left corner, mm, y down".into(),
         mapping: "mosaic_um = mosaic_rect_um[0:2] + (sheet_mm - sheet_rect_mm[0:2]) * um_per_mm".into(),
@@ -1672,11 +1811,6 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
         bands: Vec::new(),
     };
     // The header draws the key that fits this scale and says how the scale was chosen.
-    let piece_scales: Vec<_> = plan.strips.iter().map(|s| k/s.transform.unwrap_or_default().scale).collect();
-    let mixed = piece_scales.first().is_some_and(|first| piece_scales.iter().any(|v| (v-first).abs()>1e-7));
-    let header_k = if mixed { k } else { piece_scales.first().copied().unwrap_or(k) };
-    let hp = SheetParams { spot_sizes_um: if mixed { Vec::new() } else { key_spots(&p.spot_sizes_um,header_k).0 }, ..p.clone() };
-    let scale_note = if mixed { "Per-piece scale; see each scale bar".into() } else { scale_note(if plan.strips.iter().any(|s|s.transform.is_some()) {None} else {auto.as_ref()}, header_k) };
     let mut svgs = Vec::new();
     let mut j = 0;
     let n = plan.sheet_bodies.len();
@@ -1689,6 +1823,13 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 here.push(r.sample.clone());
             }
         }
+        let piece_scales: Vec<_> = pg.iter().map(|(_, s)| sample_k(plan, s) / s.transform.unwrap_or_default().scale).collect();
+        let mixed = piece_scales.first().is_some_and(|first| piece_scales.iter().any(|v| (v-first).abs()>1e-7));
+        let header_k = if mixed { k } else { piece_scales.first().copied().unwrap_or(k) };
+        let hp = SheetParams { spot_sizes_um: if mixed { Vec::new() } else { p.spot_sizes_um.clone() }, ..p.clone() };
+        let sample_auto = here.first().and_then(|s| plan.sample_scales.get(s));
+        let scale_note = if mixed { if pg.iter().any(|(_,s)|s.section_um_per_mm.is_some()) {"Scales differ; see each scale bar".into()} else {"Per-sample scale; see each scale bar".into()} } else { scale_note(if pg.iter().any(|(_,s)|s.transform.is_some()) {None} else {sample_auto.or(auto.as_ref())}, header_k) };
+        let spots_off = key_spots(&p.spot_sizes_um, header_k).1;
         // Grains whose bands print on this sheet, for the header count.
         let on_sheet: Vec<Vec<&Grain>> = areas.iter().enumerate().map(|(ai, a)| printed[ai].iter().copied().filter(|g| pg.iter().filter(|(_, r)| r.area == a.rec.id).flat_map(|(_, r)| &r.bands).any(|b| b.grains.contains(&g.id))).collect()).collect();
         let mut s = String::new();
@@ -1704,6 +1845,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
         if let Some(lines) = &plan.lines {
             for ln in lines.iter().filter(|ln| ln.sheet == pi) {
                 let bh = ln.band_height_mm;
+                let k = ln.strips.first().map_or(k, |&i| sample_k(plan, &plan.strips[i]));
                 let band_area: f64 = ln.strips.iter().flat_map(|&ri| &runs[ri].pieces).map(|q| q.w(k) * q.h(k)).sum();
                 budget.labels_notes_mm2 += (LABEL_MM + NOTE_MM) * body_w;
                 budget.band_mm2 += band_area;
@@ -1714,6 +1856,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
         if plan.lines.is_none() {
             let mut blocks = 0.0;
             for &(ri, strip) in &pg {
+                let k = sample_k(plan, strip);
                 let scale = strip.transform.unwrap_or_default().scale;
                 let images: f64 = runs[ri].pieces.iter().map(|q| q.w(k) * q.h(k)).sum::<f64>()*scale.powi(2);
                 let block = if strip.transform.is_some() { let size=arrange::size(strip);size[0]*size[1] } else {strip.size_mm[0] * strip.size_mm[1]};
@@ -1723,6 +1866,10 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 budget.other_line_mm2 += block - strip.size_mm[0] * (LABEL_MM + edit::note_height(strip))*scale.powi(2) - images;
             }
             budget.blank_mm2 = body_w * body_h(pi) - blocks;
+        }
+        if modern {
+            budget.labels_notes_mm2=0.0;budget.other_line_mm2=0.0;
+            budget.blank_mm2=(body_w*body_h(pi)-budget.band_mm2).max(0.0);
         }
         // The sample name goes on the first labelled strip of each sample on this sheet,
         // in reading order; later strips carry only their area.
@@ -1735,7 +1882,9 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 if !seen.contains(&runs[*ri].sample.as_str()) { seen.push(&runs[*ri].sample); named.push(*ri); }
             }
         }
+        let mut annotation_ranges = Vec::new();
         for &(ri, strip) in &pg {
+            let k = sample_k(plan, strip);
             let run = &runs[ri];
             if strip.transform.is_some() {
                 let mut mat = arrange::matrix(strip);
@@ -1744,14 +1893,22 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 let _ = write!(s, r#"<g data-piece="{}" transform="matrix({} {} {} {} {} {})">"#, esc(&serde_json::to_string(&(&strip.key.area,&strip.key.grains_hash,strip.key.split)).expect("piece key serializes")),mat[0],mat[1],mat[2],mat[3],mat[4],mat[5]);
             }
             let y = strip.origin_mm[1];
-            let itop = y + LABEL_MM;
+            let itop = y + strip.image_top_mm.unwrap_or(LABEL_MM);
             let a = &areas[run.area];
+            let frame_png=if p.planner_version>=3 {
+                run.pieces.first().map(|q|automatic::background_png(&imgs[image_offsets[ri]].0,q.rect,&grains[&a.rec.id]))
+            }else{None};
+            if let Some(png)=&frame_png {
+                let [fx,fy]=strip.origin_mm;let [fw,fh]=strip.size_mm;
+                let _=write!(s,r#"<image data-band-frame="true" x="{fx}" y="{fy}" width="{fw}" height="{fh}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#,base64(png));
+            }
             for q in &run.pieces {
-                budget.empty_epoxy_mm2 += empty_rows_um(q.rect, &printed[run.area], p.pad_um) / k * q.w(k);
+                budget.empty_epoxy_mm2 += empty_rows_um(q.rect, &printed[run.area], p.pad_um) / k * q.w(k) * strip.transform.unwrap_or_default().scale.powi(2);
             }
             let rx0 = strip.origin_mm[0];
             let rx1 = strip.origin_mm[0] + if run.labelled { run.end.max(20.0) } else { run.end };
             let ly = y + LABEL_MM - 1.5;
+            if !modern {
             if run.labelled && named.contains(&ri) {
                 let _ = write!(s, r#"<rect x="{rx0:.2}" y="{:.2}" width="3.2" height="3.2" rx="0.5" fill="{INK}"/>"#, ly - 3.0);
                 let _ = write!(s, r#"<text x="{:.2}" y="{ly:.2}" font-size="{SAMPLE_PT}" font-weight="bold" fill="{INK}">{}</text>"#, rx0 + 4.2, esc(&run.sample));
@@ -1766,6 +1923,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 let _ = write!(s, r#"<path d="M{dx:.2} {:.2} V{:.2}" stroke="{INK}" stroke-width="0.35"/>"#, ly - 2.0, ly + 1.1);
             }
             let _ = write!(s, r#"<path d="M{:.2} {:.2} H{rx1:.2}" stroke="{INK}" stroke-width="0.35"/>"#, if run.labelled { rx0 } else { rx0 - PIECE_GAP_MM / 2.0 }, ly + 1.1);
+            }
             for (qi, q) in run.pieces.iter().enumerate() {
                 let (png, bg) = &imgs[image_offsets[ri] + qi];
                 j += 1;
@@ -1774,12 +1932,17 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 if strip.transform.is_some() {
                     let _ = write!(s, r#"<image x="{px}" y="{iy}" width="{pw}" height="{ph}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#, base64(png));
                 } else { let _ = write!(s, r#"<image x="{px:.3}" y="{iy:.3}" width="{pw:.3}" height="{ph:.3}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#, base64(png)); }
+                let masks=if p.planner_version>=3 && !p.repeat_context {automatic::masks(q.rect,&q.grains,&grains[&a.rec.id])}else{Vec::new()};
+                for r in &masks {
+                    let mx=px+(r[0]-q.rect[0])/k;let my=iy+(r[1]-q.rect[1])/k;let mw=(r[2]-r[0])/k;let mh=(r[3]-r[1])/k;
+                    let _=write!(s,r#"<image data-foreign-mask="true" x="{mx}" y="{my}" width="{mw}" height="{mh}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#,base64(frame_png.as_ref().expect("modern frame")));
+                }
                 if strip.transform.is_none() { image_axes(&mut s, &a.img, [px,iy,px+pw,iy+ph]); }
                 let repeated = strip.bands[qi].repeated_um.clone().unwrap_or_else(|| q.repeated(&printed[run.area], p.pad_um));
                 draw_repeated(&mut s, q, &repeated, [px, iy], k, p.pad_um, j);
                 let owned_w = (q.core[2].min(q.rect[2]) - q.core[0].max(q.rect[0])) / k;
-                if owned_w > 13.0 || strip.transform.is_some() {
-                    let bar = if let Some(t) = strip.transform { arrange::scale_bar(k/t.scale, (owned_w*t.scale*0.25).clamp(0.01,20.0)) } else if owned_w > 28.0 { 100.0 } else { 50.0 };
+                if !modern && (owned_w > 13.0 || strip.transform.is_some() || strip.section_references) {
+                    let bar = if strip.transform.is_some() || strip.section_references || !plan.sample_scales.is_empty() { let scale=strip.transform.unwrap_or_default().scale; arrange::scale_bar(k/scale, (owned_w*scale*0.25).clamp(0.01,20.0)) } else if owned_w > 28.0 { 100.0 } else { 50.0 };
                     let (bx1, by) = (px + (q.core[2].min(q.rect[2]) - q.rect[0]) / k - 2.2, iy + (q.core[3].min(q.rect[3]) - q.rect[1]) / k - 2.0);
                     let bl = bar / k;
                     let _ = write!(
@@ -1798,12 +1961,22 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                         bar
                     );
                 }
-                // Corner ticks at the band's edges.
-                for (cx, cy, dx, dy) in [(px, iy, -1.0, -1.0), (px + pw, iy, 1.0, -1.0), (px, iy + ph, -1.0, 1.0), (px + pw, iy + ph, 1.0, 1.0)] {
-                    let _ = write!(s, r#"<path d="M{cx:.3} {cy:.3} h{:.2} M{cx:.3} {cy:.3} v{:.2}" stroke="{GREY}" stroke-width="0.15"/>"#, dx * 1.6, dy * 1.6);
+                if modern {
+                    let first_sample_band = mixed || !reg.bands.iter().any(|b| b.sheet == pi + 1);
+                    let start = s.len();
+                    let skipped = automatic::annotations(&mut s,q,if p.planner_version>=3 && !p.repeat_context {&q.grains}else{&printed[run.area]},[px,iy],k,strip.transform.unwrap_or_default().scale,p,first_sample_band,&format!("{} · {}",strip.sample,area_short(a.rec)),(p.planner_version>=3).then_some([strip.origin_mm[0],iy,strip.origin_mm[0]+strip.size_mm[0],iy+ph]),&[]);
+                    stats.grain_labels_skipped += skipped;
+                    annotation_ranges.push((start,s.len(),ri,qi,first_sample_band,skipped));
+                }
+                // Automatic marks describe the background frame, not its narrower crop.
+                let (tx,ty,tw,th)=if p.planner_version>=3 {(strip.origin_mm[0],strip.origin_mm[1],strip.size_mm[0],strip.size_mm[1])}else{(px,iy,pw,ph)};
+                if p.planner_version<3 || qi==0 {
+                    for (cx, cy, dx, dy) in [(tx+0.2, ty+0.2, 1.0, 1.0), (tx+tw-0.2, ty+0.2, -1.0, 1.0), (tx+0.2, ty+th-0.2, 1.0, -1.0), (tx+tw-0.2, ty+th-0.2, -1.0, -1.0)] {
+                        let _ = write!(s, r#"<path d="M{cx:.3} {cy:.3} h{:.2} M{cx:.3} {cy:.3} v{:.2}" stroke="{GREY}" stroke-width="0.15"/>"#, dx * 1.6, dy * 1.6);
+                    }
                 }
                 if let Some(t) = strip.transform {
-                    arrange_annotations(&mut s, q, [px, iy], k, t, &a.img);
+                    arrange_annotations(&mut s, q, [px, iy], k, t, &a.img, !modern);
                 }
                 if let Some(gap) = q.gap_after_um {
                     let gx = px + pw + PIECE_GAP_MM / 2.0;
@@ -1818,24 +1991,29 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 band_rects.push((run.area, run.sample.clone(), q.rect));
                 let context = printed[run.area]
                     .iter()
-                    .filter(|g| !q.grains.iter().any(|own| own.id == g.id) && (repeated.iter().any(|r| intersects(*r, g.bbox_um)) || (plan.edit_summary.is_some() && contains(q.rect, g.bbox_um) && plan.strips.iter().flat_map(|s| &s.bands).any(|b| b.grains.contains(&g.id)))))
+                    .filter(|g| !q.grains.iter().any(|own| own.id == g.id) && (p.planner_version<3 || p.repeat_context) && (repeated.iter().any(|r| intersects(*r, g.bbox_um)) || (plan.edit_summary.is_some() && contains(q.rect, g.bbox_um) && plan.strips.iter().flat_map(|s| &s.bands).any(|b| b.grains.contains(&g.id)))))
                     .map(|g| BandGrain { id: g.id, number: g.number, label: g.label.clone() })
                     .collect();
-                let transform = strip.transform.map(|_| {
+                let transform = (strip.transform.is_some() || !plan.sample_scales.is_empty()).then(|| {
                     let mut t=arrange::band_transform(strip,&strip.bands[qi],k);
                     t.mount_to_paper=crate::project::image_edits::compose(t.mount_to_paper,a.img.image_transform());
                     t.paper_to_mount=arrange::inverse(t.mount_to_paper);
                     t
                 });
                 let mapping=transform.as_ref().map(|t|t.paper_to_mount).or_else(||a.img.edits.map(|_|paper_to_mount(&a.img,q.rect,[px,iy],k)));
+                let image_rect=if strip.transform.is_some() { arrange::bounds(arrange::matrix(strip), [q.x, strip.image_top_mm.unwrap_or(LABEL_MM), q.x + pw, strip.image_top_mm.unwrap_or(LABEL_MM) + ph]) } else { [px, iy, px + pw, iy + ph] };
+                let frame_rect=arrange::bounds(arrange::matrix(strip),[0.0,0.0,strip.size_mm[0],strip.size_mm[1]]);
                 reg.bands.push(BandRecord {
+                    image_rect_mm:(p.planner_version>=3).then_some(image_rect),
+                    frame_rect_mm:(p.planner_version>=3).then_some(frame_rect),
+                    masked_um:masks,
                     transform,
                     sheet: pi + 1,
                     sample: run.sample.clone(),
                     area: a.rec.id.clone(),
                     row: run.row,
                     grains: q.grains.iter().map(|g| BandGrain { id: g.id, number: g.number, label: g.label.clone() }).collect(),
-                    sheet_rect_mm: if strip.transform.is_some() { arrange::bounds(arrange::matrix(strip), [q.x, LABEL_MM, q.x + pw, LABEL_MM + ph]) } else { [px, iy, px + pw, iy + ph] },
+                    sheet_rect_mm: if strip.transform.is_some() { arrange::bounds(arrange::matrix(strip), [q.x, strip.image_top_mm.unwrap_or(LABEL_MM), q.x + pw, strip.image_top_mm.unwrap_or(LABEL_MM) + ph]) } else { [px, iy, px + pw, iy + ph] },
                     mosaic_rect_um: q.rect,
                     repeated_um: repeated,
                     cut_sources: q.cut_sources.clone(),
@@ -1849,7 +2027,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 let note = edit::continuation_note(source_plan, strip);
                 let _ = write!(s, r#"<text x="{rx0:.2}" y="{:.2}" font-size="1.9" fill="{GREY}">{}</text>"#, y + strip.size_mm[1] - 0.8, esc(&note));
             }
-            if let Some(t)=strip.transform {
+            if let Some(t)=strip.transform.filter(|_| !modern) {
                 let max_h=run.pieces.iter().map(|q|q.h(k)).fold(0.0,f64::max);
                 let mut cx=rx0+2.0;
                 let font=2.116667/t.scale;
@@ -1860,8 +2038,9 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                     let _ = write!(s,r#"<circle data-spot-um="{d}" cx="{}" cy="{cy}" r="{r}" fill="none" stroke="black" stroke-width="0.2"/><text x="{}" y="{}" font-size="{font}" fill="black" text-anchor="middle">{label}</text>"#,cx+r,cx+r,cy+r+font);
                     cx+=2.0*r+4.0;
                 }
-                let _ = write!(s, "</g>");
             }
+            if strip.transform.is_some() { s.push_str("</g>"); }
+            if !modern { edit::draw_section_references(&mut s, plan, strip, k); }
             if let Some(ln) = plan.lines.as_ref().and_then(|lines| lines.iter().find(|ln| ln.sheet == pi && ln.strips.last() == Some(&ri))) {
                 let ny = ln.origin_mm[1] + LABEL_MM + ln.band_height_mm + NOTE_MM - 0.8;
                 let _ = write!(s, r##"<path d="M{m} {ny:.2} H{:.2}" stroke="#e3e3e3" stroke-width="0.2" stroke-dasharray="0.6 1.2"/>"##, w - m);
@@ -1872,33 +2051,25 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
         } else {
             pg.iter().map(|(_, r)| r.origin_mm[1] + r.size_mm[1]).fold(m + header_mm + 1.0, f64::max)
         };
-        if plan.lines.is_some() { budget.blank_below_mm = (page.h_mm - m - FOOTER_MM - bottom).max(0.0); }
+        if plan.lines.is_some() || modern { budget.blank_below_mm = (page.h_mm - m - FOOTER_MM - bottom).max(0.0); }
         stats.height_budget.push(budget);
-        header(&mut s, if plan.lines.is_none() && !plan.strips.iter().any(|s|s.transform.is_some()) { p } else { &hp }, meta, page, pi + 1, n, &here, areas, &on_sheet, ownership, &stats, header_k, &scale_note, &spots_off, header_mm, plan.lines.is_none(), &band_rects);
-        mount_map(&mut s, p, page, areas, &shown, &here, &band_rects, ownership, &view, header_mm, if plan.lines.is_none() { Some(compact::map_top()) } else { None });
-        // Footer and corner registration marks.
-        let fy = h - m - 2.0;
-        let reg_file = &reg.registration_file;
-        let proj = if p.project.is_empty() { String::new() } else { format!("grainatlas project {} · ", p.project) };
-        // Two baselines fit the existing footer. Keep the filename whole and
-        // put the long acquisition path on its own line, also on letter paper.
-        let footer = format!("{proj}registration {reg_file} · frame print_sheet");
-        let _ = write!(s, r#"<text x="{:.2}" y="{fy:.2}" font-size="2.1" fill="{GREY}">{}</text><text x="{:.2}" y="{fy:.2}" font-size="2.1" fill="{GREY}" text-anchor="end">{} · sheet {}/{n}</text>"#, m + 7.0, esc(&footer), w - m - 7.0, esc(&meta.package), pi + 1);
-        if !meta.source.is_empty() {
-            let _ = write!(s, r#"<text x="{:.2}" y="{:.2}" font-size="2.1" fill="{GREY}">source {}</text>"#, m + 7.0, fy + 2.4, esc(&meta.source));
+        if !modern || p.header == "full" {
+            header(&mut s, &hp, meta, page, pi+1, n, &here, areas, &on_sheet, ownership, &stats, header_k, &scale_note, &spots_off, header_mm, !modern && (plan.lines.is_none() || !plan.sample_scales.is_empty()), &band_rects);
+            mount_map(&mut s, p, page, areas, &shown, &here, &band_rects, ownership, &view, header_mm, if !modern && (plan.lines.is_none() || !plan.sample_scales.is_empty()) {Some(compact::map_top())} else {None});
+        } else if p.header != "none" {
+            let header_page = if mixed { super::Paper { w_mm: w-text_w(&scale_note,1.8,false)-4.0, ..page } } else { page };
+            automatic::header(&mut s,p,meta,header_page,&here);
+            if mixed {
+                let _ = write!(s, r#"<text data-section-scale-note="true" x="{}" y="{}" font-size="1.8" text-anchor="end">{}</text>"#, w-m, m+3.5, esc(&scale_note));
+            }
         }
-        for (cx, cy) in [(m - 3.0, m - 3.0), (w - m + 3.0, m - 3.0), (m - 3.0, h - m + 3.0), (w - m + 3.0, h - m + 3.0)] {
-            let _ = write!(
-                s,
-                r#"<g stroke="{INK}" stroke-width="0.15" fill="none"><circle cx="{cx:.2}" cy="{cy:.2}" r="1.2"/><path d="M{:.2} {cy:.2} h5.2 M{cx:.2} {:.2} v5.2"/></g>"#,
-                cx - 2.6,
-                cy - 2.6
-            );
-        }
+        edit::page_notice(&mut s, plan);
+        automatic::footer(&mut s,p,meta,page,pi+1,n);
         s.push_str("</svg>");
         if plan.print_spots.is_some() {
             let mut labels = super::labels::Page::new(plan.sheet_bodies[pi].body_rect_mm);
             for (_,strip) in &pg {
+                let k = sample_k(plan, strip);
                 let area = areas.iter().find(|a| a.rec.id == strip.area).expect("plan area");
                 for band in &strip.bands {
                     let tr = arrange::band_transform(strip,band,k).mount_to_paper;
@@ -1909,7 +2080,8 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                     let candidates=spot_index.get(strip.area.as_str()).map_or(&[][..],Vec::as_slice);
                     let first=candidates.partition_point(|(_,p)|p[0]<band.mosaic_rect_um[0]);
                     let last=candidates.partition_point(|(_,p)|p[0]<=band.mosaic_rect_um[2]);
-                    labels.image(&image,candidates[first..last].iter().map(|(spot,_)|*spot));
+                    let masked=if p.planner_version>=3 && !p.repeat_context {let owners:Vec<_>=grains[&strip.area].iter().filter(|g|band.grains.contains(&g.id)).collect();automatic::masks(band.mosaic_rect_um,&owners,&grains[&strip.area])}else{Vec::new()};
+                    labels.image(&image,candidates[first..last].iter().filter(|(_,xy)|!masked.iter().any(|r|xy[0]>=r[0] && xy[0]<=r[2] && xy[1]>=r[1] && xy[1]<=r[3])).map(|(spot,_)|*spot));
                     for grain in grains.get(&strip.area).into_iter().flatten() {
                         if intersects(grain.bbox_um,band.mosaic_rect_um) {
                             labels.grain(&image,&grain.polygon_um);
@@ -1917,10 +2089,50 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                     }
                 }
             }
-            super::labels::decorations(&s,&mut labels);
             // Legacy callers passed text sizes in piece coordinates. Retain their
             // minimum while explicit display options use the upright paper size.
             let options=plan.print_labels.clone().unwrap_or_else(||super::labels::Options { size_mm:plan.strips.iter().filter_map(|s|s.transform).map(|t|2.116667/t.scale).fold(2.4,f64::max),..Default::default() });
+            let mut options = options;
+            if modern && !options.pins.is_empty() {
+                // Resolve exact pinned plates first, then place new decorations around
+                // them. Reuse the chosen Auto size so the plates remain byte-exact.
+                let mut decorated = labels.clone();
+                super::labels::decorations(&s,&mut decorated);
+                let (_, pinned) = super::labels::place(decorated,&options);
+                options.size_mm = pinned.size_mm;
+                let mut boxes: Vec<_> = pinned.labels.iter().filter(|l|l.pinned).map(|l| {
+                    let r=l.box_mm; [r[0]-1.5,r[1]-1.5,r[2]+1.5,r[3]+1.5]
+                }).collect();
+                for label in pinned.labels.iter().filter(|l|l.pinned) {
+                    // Keep each connector corridor clear without reserving the
+                    // entire (potentially very wide) diagonal bounding box.
+                    for pair in label.leader.windows(2) {
+                        let [a,b]=[pair[0],pair[1]];
+                        let steps=(((b[0]-a[0]).hypot(b[1]-a[1])/2.0).ceil() as usize).max(1);
+                        for i in 0..steps {
+                            let at=|t:f64|[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+                            let a=at(i as f64/steps as f64);let b=at((i+1) as f64/steps as f64);
+                            boxes.push([a[0].min(b[0])-0.5,a[1].min(b[1])-0.5,a[0].max(b[0])+0.5,a[1].max(b[1])+0.5]);
+                        }
+                    }
+                }
+                for &(start,end,ri,qi,key,skipped) in annotation_ranges.iter().rev() {
+                    let strip=&plan.strips[ri]; let run=&runs[ri]; let q=&run.pieces[qi];
+                    let k=sample_k(plan,strip); let [x,y]=strip.origin_mm;
+                    let iy=y+strip.image_top_mm.unwrap_or(LABEL_MM);
+                    let local: Vec<_> = boxes.iter().map(|r| {
+                        if strip.transform.is_some() {
+                            let r=arrange::bounds(arrange::inverse(arrange::matrix(strip)),*r);
+                            [r[0]+x,r[1]+y,r[2]+x,r[3]+y]
+                        } else {*r}
+                    }).collect();
+                    let mut marks=String::new();
+                    let next=automatic::annotations(&mut marks,q,if p.planner_version>=3 && !p.repeat_context {&q.grains}else{&printed[run.area]},[x+q.x,iy],k,strip.transform.unwrap_or_default().scale,p,key,&format!("{} · {}",strip.sample,area_short(areas[run.area].rec)),(p.planner_version>=3).then_some([x,iy,x+strip.size_mm[0],iy+q.h(k)]),&local);
+                    stats.grain_labels_skipped=stats.grain_labels_skipped-skipped+next;
+                    s.replace_range(start..end,&marks);
+                }
+            }
+            super::labels::decorations(&s,&mut labels);
             let report=super::labels::render(&mut s,labels,&options,pi+1);
             reg.spot_labels.get_or_insert_with(Vec::new).push(report.clone());
             stats.spot_labels.get_or_insert_with(Vec::new).push(report);
@@ -1942,7 +2154,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
     stats.grains_unmarked = check.unmarked;
     stats.bands_outside_body = check.outside_body;
     stats.bands_overlapping = check.bands_overlapping;
-    if plan.strips.iter().any(|s|s.transform.is_some()) { reg.mapping="Use bands[].transform.paper_to_mount or bands[].paper_to_mount (SVG affine [a,b,c,d,e,f]) for paper mm to original mount µm. crop_um and mosaic_rect_um are in the image display frame; image_crop is in mount µm.".into(); }
+    if !plan.sample_scales.is_empty() || plan.strips.iter().any(|s|s.transform.is_some()) { reg.mapping="Use bands[].transform.paper_to_mount or bands[].paper_to_mount (SVG affine [a,b,c,d,e,f]) for paper mm to original mount µm. crop_um and mosaic_rect_um are in the image display frame; image_crop is in mount µm.".into(); }
     let problems = edit::problems(plan, &reg, &printed, areas);
     SheetResult { pages: svgs, registration: reg, stats, audit: check, left_off_summary: LeftOffSummary { cropped: plan.left_off.iter().filter(|g| g.reason == "cropped").count(), hidden: plan.left_off.iter().filter(|g| g.reason == "hidden").count() }, problems, plan: source_plan.clone(), dropped: Vec::new(), left_off: plan.left_off.clone() }
 }
@@ -1950,6 +2162,8 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
 /// Exact ownership audit, independent of how many repeated images show a grain.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Audit {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unplaced: usize,
     pub cut: usize,
     pub twice: usize,
     pub unmarked: usize,
@@ -1983,7 +2197,7 @@ fn legacy_blocks(reg: &PrintRegistration, areas: &[SheetArea]) -> Vec<SheetBlock
 pub fn audit(reg: &PrintRegistration, printed: &[Vec<&Grain>], areas: &[SheetArea]) -> Audit {
     // Older registrations have no body rectangle; at least check the paper.
     let body = if reg.body_rect_mm[2] > reg.body_rect_mm[0] { reg.body_rect_mm } else { [0.0, 0.0, reg.paper_mm[0], reg.paper_mm[1]] };
-    let mut result = Audit { outside_body: reg.bands.iter().filter(|b| !contains(reg.sheet_bodies.iter().find(|s| s.sheet == b.sheet).map_or(body, |s| s.body_rect_mm), b.sheet_rect_mm) || b.sheet_rect_mm.iter().any(|v| !v.is_finite())).count(), ..Audit::default() };
+    let mut result = Audit { unplaced: reg.unplaced.len(), outside_body: reg.bands.iter().filter(|b| !contains(reg.sheet_bodies.iter().find(|s| s.sheet == b.sheet).map_or(body, |s| s.body_rect_mm), b.sheet_rect_mm) || b.sheet_rect_mm.iter().any(|v| !v.is_finite())).count(), ..Audit::default() };
     result.outside_body += reg.strip_blocks.iter().filter(|b| !contains(reg.sheet_bodies.iter().find(|s| s.sheet == b.sheet).map_or(body, |s| s.body_rect_mm), b.rect_mm) || b.rect_mm.iter().any(|v| !v.is_finite())).count();
     result.bands_overlapping += reg.strip_blocks.iter().filter(|b| edit::covers_header(reg, b)).count();
     for (i, a) in reg.bands.iter().enumerate() {
@@ -1998,15 +2212,19 @@ pub fn audit(reg: &PrintRegistration, printed: &[Vec<&Grain>], areas: &[SheetAre
         let bands: Vec<&BandRecord> = reg.bands.iter().filter(|b| b.area == areas[ai].rec.id).collect();
         for g in gs {
             let owners: Vec<_> = bands.iter().filter(|b| b.grains.iter().any(|v| v.id == g.id)).collect();
-            if (owners.is_empty() && !reg.left_off.iter().any(|off| off.grain.id == g.id && off.grain.area == areas[ai].rec.id)) || owners.iter().any(|b| !contains(b.mosaic_rect_um, g.bbox_um)) {
+            if (owners.is_empty() && !reg.unplaced.iter().any(|off| off.grain == g.id && off.area == areas[ai].rec.id) && !reg.left_off.iter().any(|off| off.grain.id == g.id && off.grain.area == areas[ai].rec.id)) || owners.iter().any(|b| !contains(b.mosaic_rect_um, g.bbox_um)) {
                 result.cut += 1;
             }
             if owners.len() > 1 {
                 result.twice += 1;
             }
-            if bands.iter().any(|b| contains(b.mosaic_rect_um, g.bbox_um) && !b.grains.iter().chain(&b.context).any(|v| v.id == g.id)) {
-                result.unmarked += 1;
-            }
+            if owners.iter().any(|b|b.masked_um.iter().any(|m|intersects(*m,g.bbox_um))) {result.cut+=1;}
+            if !reg.unplaced.iter().any(|off| off.grain == g.id && off.area == areas[ai].rec.id) && bands.iter().any(|b| {
+                if b.grains.iter().chain(&b.context).any(|v|v.id==g.id){return false;}
+                if b.frame_rect_mm.is_none(){return contains(b.mosaic_rect_um,g.bbox_um);}
+                let r=[b.mosaic_rect_um[0].max(g.bbox_um[0]),b.mosaic_rect_um[1].max(g.bbox_um[1]),b.mosaic_rect_um[2].min(g.bbox_um[2]),b.mosaic_rect_um[3].min(g.bbox_um[3])];
+                r[0]<r[2] && r[1]<r[3] && !automatic::covered(r,&b.masked_um)
+            }) { result.unmarked += 1; }
         }
     }
     result
@@ -2034,7 +2252,7 @@ pub fn paper_to_mount(img: &AreaImage, rect: [f64;4], paper: [f64;2], k: f64) ->
 /// to its background.
 pub fn band_png(img: &AreaImage, rect: [f64; 4], grains: &[Grain], e: &EnhanceParams) -> (Vec<u8>, String) {
     let (w, h, px, bg) = band_pixels(img, rect, grains, e);
-    (crate::image::encode_png_gray(w, h, &px), bg)
+    (crate::image::encode_png_display_gray(w, h, &px), bg)
 }
 
 /// Unencoded band pixels, also used to separate enhancement and encoding in benchmarks.
@@ -2161,11 +2379,14 @@ fn header_values(p: &SheetParams, meta: &SheetMeta, k: f64, scale_note: &str) ->
     kv.push(("Tiles", tiles));
     let imaged = if meta.date.is_empty() { "—".into() } else { format!("{} {}–{}", meta.date, meta.t_start, meta.t_end) };
     kv.push(("Imaged", imaged));
-    let mut proc = if scale_note.starts_with("Per-piece") { Vec::new() } else { vec![format!("1 mm = {} µm ({}×)", super::fmt_num(k), fmt(1000.0 / k, 0))] };
+    // The fitted scale can be below 0.1 µm/mm; one decimal would print zero.
+    let scale = format!("{k:.6}");
+    let scale = scale.trim_end_matches('0').trim_end_matches('.');
+    let mut proc = if scale_note.starts_with("Per-") { Vec::new() } else { vec![format!("1 mm = {scale} µm ({}×)", fmt(1000.0 / k, 0))] };
     if !scale_note.is_empty() {
         proc.push(scale_note.to_string());
     }
-    proc.push("Auto tone".to_string());
+    proc.push("Editor tone".to_string());
     if p.enhance.denoise {
         proc.push("NLM denoise".into());
     }
@@ -2510,10 +2731,10 @@ fn mount_map(
     );
 }
 
-fn arrange_annotations(s: &mut String, q: &Piece, origin: [f64;2], k: f64, t: arrange::PieceTransform, img: &AreaImage) {
+fn arrange_annotations(s: &mut String, q: &Piece, origin: [f64;2], k: f64, t: arrange::PieceTransform, img: &AreaImage, grain_labels: bool) {
     let [x,y] = origin;
     let font = 2.5_f64.max(2.116667/t.scale);
-    for g in &q.grains {
+    for g in q.grains.iter().filter(|_|grain_labels) {
         let gx = x+(g.centroid_um[0]-q.rect[0])/k;
         let gy = y+(g.centroid_um[1]-q.rect[1])/k;
         let label = g.label.clone().unwrap_or_else(|| g.number.to_string());

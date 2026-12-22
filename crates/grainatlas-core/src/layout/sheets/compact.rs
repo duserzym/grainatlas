@@ -44,7 +44,8 @@ pub(super) fn wrap_header(text: &str, width: f64, size: f64) -> Vec<String> {
 }
 
 /// First metadata baseline, below the title and the counts line.
-const GRID_TOP_MM: f64 = 10.6;
+// Leave the counts' descenders clear of the middle column's 2.6 mm label.
+const GRID_TOP_MM: f64 = 11.0;
 /// The image metadata as one column of keys and wrapped values, `width` wide.
 fn packed_grid(kv: &[(&str, String)], width: f64) -> (Vec<HeaderText>, f64) {
     let mut out = Vec::new();
@@ -200,6 +201,17 @@ fn left_width(width: f64) -> f64 {
 const ON_SHEET_MM: f64 = 9.6;
 
 pub(super) fn heights(plan: &SheetPlan) -> [f64; 2] {
+    if plan.params.planner_version >= 2 {
+        let h = match plan.params.header.as_str() { "none" => 0.0, "full" => FULL_HEADER_MM, _ => plan.sheet_bodies.iter().map(|b|b.header_mm).fold(5.0,f64::max) };
+        return [h,h];
+    }
+    let mut counts = plan.cut_stats.clone();
+    counts.bands = plan.strips.iter().map(|s| s.bands.len()).sum();
+    heights_for_mount(plan, &counts, plan.sheet_bodies.len())
+}
+
+/// A per-sample search still renders the mount-wide heading on every sheet.
+pub(super) fn heights_for_mount(plan: &SheetPlan, counts: &SheetStats, sheets: usize) -> [f64; 2] {
     let page = crate::layout::Paper {
         w_mm: plan.paper_mm[0],
         h_mm: plan.paper_mm[1],
@@ -216,21 +228,25 @@ pub(super) fn heights(plan: &SheetPlan) -> [f64; 2] {
     let (_, mut grid_end) = packed_grid(&kv, left);
     // Counts may change after edits. Reserve their longest possible form so a
     // newly isolated target cannot make a wrapped stats line invade the grid.
-    let mut counts = plan.cut_stats.clone();
-    counts.bands = plan.strips.iter().map(|s| s.bands.len()).sum();
+    let mut counts = counts.clone();
     counts.isolated = counts.grains;
-    let n = plan.sheet_bodies.len().max(1);
+    let n = sheets.max(1);
     let (_, extra) = first_heading(&plan.params, &plan.meta, page, &counts, n, n);
     let mut key = packed_key(&plan.params, plan.um_per_mm, mid);
-    if plan.strips.iter().any(|s|s.transform.is_some()) {
-        let scales:Vec<_>=plan.strips.iter().filter(|s|!s.hidden).map(|s|plan.um_per_mm/s.transform.unwrap_or_default().scale).collect();
+    if !plan.sample_scales.is_empty() || plan.strips.iter().any(|s|s.transform.is_some()) {
+        let scales:Vec<_>=plan.strips.iter().filter(|s|!s.hidden).map(|s|sample_k(plan,s)/s.transform.unwrap_or_default().scale).collect();
         let mixed=scales.first().is_some_and(|first|scales.iter().any(|v|(v-first).abs()>1e-7));
         let k=if mixed {plan.um_per_mm} else {scales.first().copied().unwrap_or(plan.um_per_mm)};
         let params=SheetParams {spot_sizes_um:if mixed {Vec::new()} else {key_spots(&plan.params.spot_sizes_um,k).0},..plan.params.clone()};
-        let note=if mixed {"Per-piece scale; see each scale bar".into()} else {scale_note(None,k)};
+        let note=if mixed {"Per-sample scale; see each scale bar".into()} else {scale_note(None,k)};
         let (values,_)=header_values(&params,&plan.meta,k,&note);
         grid_end=grid_end.max(packed_grid(&values,left).1);
         key.height=key.height.max(packed_key(&params,k,mid).height);
+    }
+    for a in plan.sample_scales.values() {
+        let (values,_)=header_values(&plan.params,&plan.meta,a.um_per_mm,&scale_note(Some(a),a.um_per_mm));
+        grid_end=grid_end.max(packed_grid(&values,left).1);
+        key.height=key.height.max(packed_key(&plan.params,a.um_per_mm,mid).height);
     }
     // Every sheet carries the full instrument and acquisition header.
     // Metadata at the left; "On this sheet" and the spot key in the middle.

@@ -18,7 +18,7 @@ test('Windows desktop sends Tabloid to the selected printer and does not retry o
   await page.getByTestId('edit-copy').click();
   await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
   await page.getByLabel('Paper', { exact: true }).selectOption('tabloid');
-  await page.getByTestId('sheet-scale').fill('4');
+  await page.getByTestId('sheet-scale').fill('3');
   await page.getByTestId('sheet-packing').selectOption('lines');
   await page.getByLabel('denoise (NLM)').uncheck();
   await page.getByLabel('sharpen', { exact: true }).uncheck();
@@ -35,7 +35,7 @@ test('Windows desktop sends Tabloid to the selected printer and does not retry o
     Object.defineProperty(navigator, 'platform', { value: 'Win32' });
     window.print = () => { throw new Error('Windows must not fall back to browser printing'); };
     w.__TAURI_INTERNALS__ = { invoke: async (command: string, args: { job: { printer: string } }) => {
-      if (command === 'windows_print_printers') return { names: ['Letter printer', 'Tabloid printer'], defaultName: 'Letter printer' };
+      if (command === 'windows_print_printers') return { names: ['Letter printer', 'Tabloid printer'], defaultName: 'Letter printer', capabilities: [{ name: 'Letter printer', duplex: true, duplexReason: null }, { name: 'Tabloid printer', duplex: true, duplexReason: null }] };
       if (command === 'windows_print_document') {
         jobs.push(args.job);
         if (args.job.printer === 'Letter printer') throw new Error('This printer does not support the selected paper size.');
@@ -45,18 +45,21 @@ test('Windows desktop sends Tabloid to the selected printer and does not retry o
   await page.getByRole('button', { name: 'Print…', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Print sheets' });
   await expect(dialog.getByText('17 × 11 in', { exact: false })).toBeVisible();
+  await expect(dialog.getByTestId('windows-duplex-note')).toContainText('Single-sided');
   await dialog.getByRole('button', { name: 'Print', exact: true }).click();
   await expect(dialog.getByRole('alert')).toContainText('does not support');
   await expect(page.locator('#ga-print-root')).toHaveCount(1);
   await dialog.getByLabel('Printer').selectOption('Tabloid printer');
+  await dialog.getByRole('switch', { name: 'Two-sided' }).check();
+  await dialog.getByLabel('Binding edge').selectOption('shortEdge');
   await dialog.getByLabel('Copies').fill('2');
   await dialog.getByLabel('Pages', { exact: true }).fill('2');
   await dialog.getByRole('button', { name: 'Print', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator('#ga-print-root')).toHaveCount(0);
   expect(await page.evaluate(() => (window as Window & { __windowsJobs?: unknown[] }).__windowsJobs)).toEqual([
-    { printer: 'Letter printer', copies: 1, pageRanges: '', paperMm: [431.8, 279.4] },
-    { printer: 'Tabloid printer', copies: 2, pageRanges: '2', paperMm: [431.8, 279.4] },
+    { printer: 'Letter printer', copies: 1, pageRanges: '', duplex: 'oneSided', paperMm: [431.8, 279.4] },
+    { printer: 'Tabloid printer', copies: 2, pageRanges: '2', duplex: 'shortEdge', paperMm: [431.8, 279.4] },
   ]);
   expect(unexpected).toEqual([]);
 });
@@ -100,7 +103,7 @@ for (const mode of ['browser', 'Windows WebView2', 'native promise'] as const) {
       const nav = page.getByRole('navigation', { name: 'Screens' });
       await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
       await page.getByLabel('Title', { exact: true }).fill('Mount A print sheets');
-      await page.getByTestId('sheet-scale').fill('4');
+      await page.getByTestId('sheet-scale').fill('3');
       await page.getByTestId('sheet-packing').selectOption('lines');
       await page.getByLabel('denoise (NLM)').uncheck();
       await page.getByLabel('sharpen', { exact: true }).uncheck();

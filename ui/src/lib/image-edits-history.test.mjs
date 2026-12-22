@@ -150,7 +150,7 @@ test('published tone save, Edit adoption and pixel loading restore every display
   const display = { ...neutralTone(), low_pct: 12, black: .12, white: .89, gamma: 1.4,
     exposure: .8, contrast: 23, highlights: -34, shadows: 45, whites: -16, blacks: 27, invert: true };
   app.bundle = { a: { rawCurve: raw, rawDisplay: raw, sha256: 'published' } };
-  app.params.a.tone = curveTone(display); app.tone = { a: display };
+  app.params.a.tone = curveTone(display); app.tone = { a: display }; app.rememberTone('a');
   const saved = JSON.parse(JSON.stringify(app.fullProject()));
   assert.deepEqual(saved.grainatlas_ui.bundle_tone.a.display, display);
   assert.deepEqual(saved.areas[0].params.tone, raw, 'raw tone already baked into server tiles stays intact');

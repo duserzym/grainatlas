@@ -5,11 +5,14 @@
 
 pub mod background;
 pub mod enhance;
+pub(crate) mod epoxy;
 pub mod grain_norm;
 pub mod hdr;
 pub mod joint;
 pub mod tone;
 pub(crate) mod streaming;
+mod safety;
+pub use safety::{GrainSeamStep, grain_seam_steps, mosaic_grain_seam_steps, mosaic_grain_seam_steps_at};
 
 use photocraft_algo::panorama::{RoiImage, photometric};
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,12 @@ pub struct TileOverride {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PhotometricParams {
+    /// Opt in on an explicit run/edit. Missing in older saved recipes: preserve their pixels.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grain_guard: bool,
+    /// New explicit runs/edits may level epoxy after a plain fallback; old recipes omit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub epoxy_level: bool,
     pub model: GainModel,
     /// Weight pulling gains to 1 and offsets to 0 (keeps the solve well posed).
     pub regularisation: f64,
@@ -55,7 +64,7 @@ pub struct PhotometricParams {
 
 impl Default for PhotometricParams {
     fn default() -> Self {
-        Self { model: GainModel::Affine, regularisation: 0.01, background: true, background_params: Default::default(), overrides: Vec::new() }
+        Self { grain_guard: true, epoxy_level: false, model: GainModel::Affine, regularisation: 0.01, background: true, background_params: Default::default(), overrides: Vec::new() }
     }
 }
 
@@ -78,6 +87,15 @@ pub struct PhotometricResult {
     /// Why the joint background correction was replaced by gain and offset only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// A rejected correction uses the original tiles, including on reloadable exports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_stitching: bool,
+    /// Grain bands may be corrected while the background still comes from plain tiles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_background: bool,
+    /// Pre-levelling stretch reference: keep percentile controls from moving grain pixels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub epoxy_hist: Vec<u64>,
     /// Spread of owned-region background medians before choosing the correction (0..1 units).
     #[serde(default)]
     pub level_spread_joint: f32,
@@ -351,8 +369,38 @@ pub fn correct_ctl(
         let index = ids.iter().position(|&i| i == ov.index)?;
         Some(TileOverride { index, ..ov.clone() })
     }).collect();
-    let (out, mut res) = correct_refs(&active, &refs, &params, ctl)?;
-    if ids.len() == tiles.len() { return Ok((out, res)); }
+    if !params.grain_guard {
+        // The old joint implementation ignored edge_steps. Keep that recipe until re-run.
+        if params.background_params.method == background::LevelMethod::Joint {
+            params.background_params.edge_steps = true;
+        }
+        let (out,res) = correct_refs(&active,&refs,&params,ctl)?;
+        return Ok(expand_result(pl, tiles, &ids, out, res));
+    }
+    // Near-black epoxy supplies no evidence for a field inside sparse bright grains.
+    let mut fit = params.clone();
+    if fit.background && refs.iter().any(|t| safety::sparse_black(t)) { fit.background = false; }
+    let (candidate, mut res) = correct_refs(&active, &refs, &fit, ctl)?;
+    let load = |i: usize| Ok((*refs[i]).clone());
+    let plan = safety::plan(&active, &load, &|i| Ok(candidate[i].clone()), &params, &res.gain, ctl)?;
+    let out: Vec<_> = refs.iter().enumerate().map(|(i,t)| plan.apply(i,t,||candidate[i].clone())).collect();
+    res.plain_stitching = plan.is_plain();
+    res.plain_background = params.epoxy_level && plan.plain;
+    if let Some(reason) = plan.reason {
+        res.fallback = Some(reason);
+        res.gain = vec![1.0; refs.len()];
+        res.offset = vec![0.0; refs.len()];
+        res.background_range.clear();
+        let mut values: Vec<_> = out.iter().flat_map(|t| t.px.iter().step_by(97).copied()).collect();
+        values.sort_by(f32::total_cmp);
+        res.background_median = values.get(values.len()/2).copied().unwrap_or(0.0);
+    }
+    let observed = overlap_samples(&active, &out.iter().collect::<Vec<_>>(), 3);
+    res.overlap_rms_after = rms(&observed, &vec![1.0; refs.len()], &vec![0.0; refs.len()]);
+    Ok(expand_result(pl,tiles,&ids,out,res))
+}
+fn expand_result(pl:&Placement, tiles:&[Gray],ids:&[usize],out:Vec<Gray>,mut res:PhotometricResult)->(Vec<Gray>,PhotometricResult) {
+    if ids.len() == tiles.len() { return (out, res); }
     let expand = |values: &[f32], default: f32| {
         let mut all = vec![default; tiles.len()];
         for (&i, &v) in ids.iter().zip(values) { all[i] = v; }
@@ -367,7 +415,7 @@ pub fn correct_ctl(
     let all = pl.tiles.iter().map(|t| {
         if t.failed { Gray { w: t.w, h: t.h, px: Vec::new() } } else { out.next().expect("active tile") }
     }).collect();
-    Ok((all, res))
+    (all, res)
 }
 
 fn correct_refs(pl: &Placement, tiles: &[&Gray], p: &PhotometricParams, ctl: &crate::Ctl) -> crate::Result<(Vec<Gray>, PhotometricResult)> {
@@ -430,6 +478,9 @@ fn correct_refs(pl: &Placement, tiles: &[&Gray], p: &PhotometricParams, ctl: &cr
             overlap_rms_before: before,
             overlap_rms_after: 0.0,
             fallback: None,
+            plain_stitching: false,
+            plain_background: false,
+            epoxy_hist: Vec::new(),
             level_spread_joint,
             level_spread_affine,
         };

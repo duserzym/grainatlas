@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 mod objects;
+mod display_gray;
 use std::sync::{Arc, OnceLock};
 
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
@@ -41,6 +42,7 @@ pub struct PdfBuilder {
     alloc: Ref,
     catalog: Ref,
     tree: Ref,
+    display_gray: Ref,
     pdf: Pdf,
     pages: Vec<Ref>,
     objects: objects::Objects,
@@ -51,6 +53,7 @@ pub struct PdfBuilder {
     seed_ready: bool,
     prepared: usize,
     attachment: Option<(String, Vec<u8>)>,
+    paper: Option<super::paper_lift::PaperBrightness>,
 }
 impl Default for PdfBuilder {
     fn default() -> Self {
@@ -62,11 +65,17 @@ impl PdfBuilder {
         let mut alloc = Ref::new(1);
         let catalog = alloc.bump();
         let tree = alloc.bump();
+        let display_gray=alloc.bump();
+        let mut pdf=Pdf::new();
+        let profile=display_gray::profile();
+        let mut icc=pdf.icc_profile(display_gray,&profile);
+        icc.n(1);icc.alternate().device_gray();icc.finish();
         Self {
             alloc,
             catalog,
             tree,
-            pdf: Pdf::new(),
+            display_gray,
+            pdf,
             pages: Vec::new(),
             objects: objects::Objects::default(),
             images: HashMap::new(),
@@ -76,8 +85,10 @@ impl PdfBuilder {
             seed_ready: false,
             prepared: 0,
             attachment: None,
+            paper: None,
         }
     }
+    pub fn set_paper(&mut self, paper: super::paper_lift::PaperBrightness) { self.paper = Some(paper); }
     pub fn len(&self) -> usize {
         self.pages.len()
     }
@@ -194,6 +205,8 @@ impl PdfBuilder {
         self.attachment = Some((name.into(), bytes));
     }
     pub fn push(&mut self, svg: &str) -> Result<()> {
+        let lifted = self.paper.map(|p| super::paper_lift::svg(svg, p)).transpose()?;
+        let svg = lifted.as_deref().unwrap_or(svg);
         self.compact_seed()?;
         let doc = roxmltree::Document::parse(svg).map_err(|e| Error::Invalid(e.to_string()))?;
         let root = doc.root_element();
@@ -260,7 +273,7 @@ impl PdfBuilder {
                     let id = self.alloc.bump();
                     let mut image = self.pdf.image_xobject(id, &data);
                     image.width(w).height(h).bits_per_component(8);
-                    image.color_space().device_gray();
+                    image.color_space().icc_based(self.display_gray);
                     image.filter(pdf_writer::Filter::FlateDecode);
                     image
                         .decode_parms()
@@ -471,6 +484,8 @@ mod tests {
         let pdf = pdf_from_svgs(&[svg.clone(), svg]).unwrap();
         assert!(pdf.windows(idat.len()).any(|v| v == idat));
         assert!(pdf.starts_with(b"%PDF"));
+        assert!(pdf.windows(9).any(|v| v == b"/ICCBased"));
+        assert!(pdf.windows(4).any(|v| v == b"kTRC"));
         assert_eq!(
             pdf.windows(b"/Subtype /Image".len())
                 .filter(|v| *v == b"/Subtype /Image")

@@ -30,7 +30,7 @@ export function printDocumentCss([w, h]: readonly number[]): string {
     color-scheme: light;
   }
   body > :not(#ga-print-root) { display: none !important; }
-  #ga-print-root { display: block !important; }
+  #ga-print-root { display: block !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   #ga-print-root > svg {
     display: block;
     width: ${w}mm;

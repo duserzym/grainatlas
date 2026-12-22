@@ -1,4 +1,5 @@
 import { DISPLAY_DEFAULTS } from './tone-controls.ts';
+import { displayTone } from './project-tone.ts';
 import type { AreaParams, Project, ToneParams } from './core/types.ts';
 
 export interface BundleSource { rawCurve: ToneParams; rawDisplay: ToneParams; sha256: string }
@@ -13,7 +14,7 @@ export function neutralTone(): ToneParams {
 
 /** Display handles never alter the base curve of a published source. */
 export function curveTone(tone: ToneParams): ToneParams {
-  return { ...tone, ...DISPLAY_DEFAULTS };
+  return { ...tone, ...DISPLAY_DEFAULTS, ...(tone.extended_range !== undefined ? { extended_range: false } : {}) };
 }
 
 // Match the core neutral value, including defaults of the disabled controls.
@@ -31,7 +32,11 @@ export function storedBundleTones(project: Project): BundleTones {
 
 export function overlayFor(project: Project, id: string, sha256: string): { curve: ToneParams; display: ToneParams } {
   const overlay = storedBundleTones(project)[id];
-  return structuredClone(overlay?.on_sha256 === sha256 ? overlay : { curve: neutralTone(), display: neutralTone() });
+  const state = (project.grainatlas_ui as { tone_defaults?: { own: string[]; default: ToneParams | null } } | undefined)?.tone_defaults;
+  const inherited = state?.default && !state.own.includes(id) ? state.default : neutralTone();
+  const current = structuredClone(overlay?.on_sha256 === sha256 ? overlay : { curve: neutralTone(), display: inherited });
+  if (state && !state.own.includes(id)) current.display = { ...current.display, ...displayTone(inherited) };
+  return current;
 }
 
 /** Called by fullProject after collecting UI data. Raw record and identifiers stay intact. */

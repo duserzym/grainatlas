@@ -8,6 +8,8 @@ import { SyncApi } from './sync-api.ts';
 import { emptyElements } from './sync.ts';
 import { proxy } from 'svelte/internal/client';
 import { DeferredWrites } from './deferred-writes.ts';
+import { PROJECT_PRINT_KEYS } from './project-print.ts';
+import { readPaperBrightness, storePaperBrightness } from './paper-brightness.ts';
 
 const key={area:'a',grains_hash:'synthetic',split:0};
 const recipes=[
@@ -91,6 +93,77 @@ test('older clean drafts recover just the recipe from their full local project r
     incoming.print_sheets.edits=[];
     assert.equal(p.print_sheets.edits.length,2,'reopening must not alias stored recipe bytes');
   }
+});
+
+test('print settings and project header details survive reset, core refresh and server-bundle reopen with no element changes',()=>{
+  for(const enabled of [true,false]){
+    const s=storage(),p=proxy(project(recipes[2]));
+    storePaperBrightness(p,{enabled,gamma:1.6});
+    p.print_settings.future_option={value:42};
+    p.sample_metadata={synthetic:{header:'Synthetic detail'}};
+    const d={...draft(),...draftPrintRecipe(p,draft())};
+    assert.deepEqual(Object.keys(d.print_recipe).sort(),[...PROJECT_PRINT_KEYS].sort(),'one list captures all project print keys');
+    writeDraft(d,s);
+    const server={...project({version:1,edits:[]}),print_settings:{paper_brightness:{enabled:!enabled,gamma:1.15}},sample_metadata:{}};
+    const reopened=keepDraftPrintRecipe(server,readDraft(p.uuid,s),s);
+    assert.deepEqual(readPaperBrightness(reopened.print_settings),{enabled,gamma:1.6});
+    assert.deepEqual(reopened.sample_metadata,JSON.parse(JSON.stringify(p.sample_metadata)));
+    const refreshed=keepPrintEdits({uuid:p.uuid},reopened);
+    for(const key of PROJECT_PRINT_KEYS)assert.deepEqual(refreshed[key],reopened[key]);
+    delete reopened.print_sheets;
+    const reset={...d,...draftPrintRecipe(reopened,d)};
+    assert.deepEqual(reset.print_recipe,{print_settings:d.print_recipe.print_settings,sample_metadata:d.print_recipe.sample_metadata});
+    assert.deepEqual(draftPrintRecipe({uuid:p.uuid},d).print_recipe,reset.print_recipe,'missing additive fields cannot turn a page reset into a settings reset');
+    writeDraft(reset,s);
+    const afterReset=keepDraftPrintRecipe(project(recipes[2]),readDraft(p.uuid,s),s);
+    assert.equal(Object.hasOwn(afterReset,'print_sheets'),false,'server page edits cannot resurrect after Reset');
+    assert.deepEqual(afterReset.print_settings,d.print_recipe.print_settings,'Reset does not drop brightness or future settings');
+    assert.deepEqual(afterReset.sample_metadata,d.print_recipe.sample_metadata);
+    assert.equal(draftSyncStatus(readDraft(p.uuid,s),s).pending,false);
+    assert.equal(readDraft(p.uuid,s).pending,null);
+    p.print_settings.future_option.value=99;
+    assert.equal(d.print_recipe.print_settings.future_option.value,42,'reactive settings are isolated JSON');
+  }
+});
+
+test('legacy missing and empty envelopes keep their meanings and never clear additive server settings',()=>{
+  const s=storage(),p=project(recipes[2]);
+  p.print_settings={paper_brightness:{enabled:false,gamma:1.6}};
+  p.sample_metadata={synthetic:{header:'Synthetic detail'}};
+  persistProject(p,null,'2026-01-01T00:00:00Z',s);
+  const old={...draft(),source_keys:['grainatlas.project.mount A']};
+  writeDraft(old,s);
+  const recovered=keepDraftPrintRecipe({uuid:p.uuid},readDraft(p.uuid,s),s);
+  for(const key of PROJECT_PRINT_KEYS)assert.deepEqual(recovered[key],p[key],'missing envelope recovers known print fields from the old stored project');
+  const savedSettings=structuredClone(p.print_settings),savedDetails=structuredClone(p.sample_metadata);
+  for(const print_recipe of [{},{print_sheets:recipes[2]}]){
+    writeDraft({...old,print_recipe},s);
+    const incoming=structuredClone(p);
+    const reopened=keepDraftPrintRecipe(incoming,readDraft(p.uuid,s),s);
+    assert.deepEqual(reopened.print_settings,savedSettings,'old envelopes do not reset settings they never stored');
+    assert.deepEqual(reopened.sample_metadata,savedDetails);
+    assert.equal(Object.hasOwn(reopened,'print_sheets'),Object.hasOwn(print_recipe,'print_sheets'));
+  }
+  const untouched=keepDraftPrintRecipe({uuid:p.uuid,print_settings:savedSettings},{...draft(),source_keys:[]},s);
+  assert.deepEqual(untouched,{uuid:p.uuid,print_settings:savedSettings});
+  assert.deepEqual(readPaperBrightness(keepDraftPrintRecipe({uuid:p.uuid},draft(),s).print_settings),{enabled:true,gamma:1.25});
+});
+
+test('opaque future envelope keys survive tracking, reset, write and reopen without overriding registered data',()=>{
+  const s=storage(),future={version:99,items:[null,{enabled:true}]};
+  const d={...draft(),print_recipe:{print_sheets:recipes[2],future_print:future,uuid:'ignored-future-field'}};
+  writeDraft(d,s);
+  const server={uuid:d.uuid,grainatlas_ui:{spots:[{id:'server-spot'}]}};
+  const reopened=keepDraftPrintRecipe(server,readDraft(d.uuid,s),s);
+  assert.equal(reopened.uuid,d.uuid);
+  assert.deepEqual(reopened.grainatlas_ui,{spots:[{id:'server-spot'}]});
+  storePaperBrightness(reopened,{enabled:false,gamma:1.6});
+  delete reopened.print_sheets;
+  const reset={...d,...draftPrintRecipe(reopened,readDraft(d.uuid,s))};
+  writeDraft(reset,s);
+  assert.deepEqual(readDraft(d.uuid,s).print_recipe,{future_print:future,uuid:'ignored-future-field',print_settings:{paper_brightness:{enabled:false,gamma:1.6}}});
+  const again=keepDraftPrintRecipe({uuid:d.uuid},readDraft(d.uuid,s),s);
+  assert.deepEqual(draftPrintRecipe(again,readDraft(d.uuid,s)).print_recipe,reset.print_recipe);
 });
 
 test('element sync and canonical refetch do not acknowledge or discard a local recipe; 4,000 rows use the same requests',async t=>{

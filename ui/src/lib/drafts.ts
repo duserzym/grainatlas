@@ -2,6 +2,7 @@ import { timed } from './sync-perf.ts';
 import { canWrite } from './presentation.ts';
 import { appStorage } from './app-storage.ts';
 import type { Project } from './core/types.ts';
+import { applyPrintRecipe, projectPrintRecipe, type PrintRecipe } from './project-print.ts';
 import { diffElements, elementsOf, emptyElements, withoutBlankArtifacts, changeCounts, hasChanges, heldKind, KINDS, type Kind, type Counts, type Elements, type ReadElements } from './sync.ts';
 import { draftSyncStatus } from './sync-status.ts';
 export const DRAFT_PREFIX = 'grainatlas.draft.';
@@ -27,8 +28,8 @@ export interface Draft {
   /** Narrowed unsynced elements. Missing fields identify legacy records. */
   pending?: Elements | null; pending_at?: string | null;
   /** Local print recipe, independent of the element outbox. An empty envelope
-   * records an explicit reset; a missing envelope identifies an older draft. */
-  print_recipe?: Pick<Project, 'print_sheets'>;
+   * resets page edits; a missing envelope identifies an older draft. */
+  print_recipe?: PrintRecipe;
   /** Legacy pre-B1 alias. New links always register the local UUID. */
   linked_uuid?: string; link_offered?: boolean; link_conflict?: boolean; link_candidates?: import('./sync-api').Candidate[];
   /** Opaque hashes returned by the server, never computed by the browser. */
@@ -158,22 +159,18 @@ export function storedDraftProject(draft: Draft, storage?: DraftStorage): Projec
 }
 /** Track recipes without marking pixels or elements as changed. Preserve raw,
  * newer versions too. Keep an empty envelope after Reset to prevent resurrection. */
-// This is saved JSON and can be a Svelte proxy. structuredClone rejects proxies;
-// copy through the same JSON representation used by project and draft storage.
-const copyPrintJson = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 export function draftPrintRecipe(project: Project, draft: Draft): Pick<Draft, 'print_recipe'> {
-  if (project.uuid !== draft.uuid || project.print_sheets === undefined && draft.print_recipe === undefined) return {};
-  return { print_recipe: copyPrintJson(project.print_sheets === undefined ? {} : { print_sheets: project.print_sheets }) };
+  if (project.uuid !== draft.uuid) return {};
+  const recipe = projectPrintRecipe(project, draft.print_recipe);
+  return draft.print_recipe === undefined && !Object.keys(recipe).length ? {} : { print_recipe: recipe };
 }
 /** A published project is not an acknowledgement of this computer's recipe.
  * Never restore the stored copy's elements here: the database supplies those. */
 export function keepDraftPrintRecipe(project: Project, draft: Draft | null, storage?: DraftStorage): Project {
   if (!draft || project.uuid !== draft.uuid) return project;
-  const recipe = draft.print_recipe ?? storedDraftProject(draft, storage);
-  if (recipe && (draft.print_recipe !== undefined || recipe.print_sheets !== undefined)) {
-    if (recipe.print_sheets === undefined) delete project.print_sheets;
-    else project.print_sheets = copyPrintJson(recipe.print_sheets);
-  }
+  if (draft.print_recipe !== undefined) return applyPrintRecipe(project, draft.print_recipe, true);
+  const stored = storedDraftProject(draft, storage);
+  if (stored) applyPrintRecipe(project, projectPrintRecipe(stored));
   return project;
 }
 /** Keep upsert fields and durable local link review intent; omit display-only metadata. */

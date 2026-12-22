@@ -59,7 +59,7 @@ function oldFullProject() {
     if (segment) a.params.segment = { ...JSON.parse(JSON.stringify(segment)), signal: segment.signal ?? null };
   }
   p.settings = JSON.parse(JSON.stringify(app.settings));
-  p.grainatlas_ui = { grains: grainMapWithoutBlankArtifacts(JSON.parse(JSON.stringify(app.grains))), spots: JSON.parse(JSON.stringify(app.spots)), labels: JSON.parse(JSON.stringify(app.labels)), tone: JSON.parse(JSON.stringify(app.tone)), overlays: Object.fromEntries(Object.entries(app.overlays).map(([k, o]) => [k, { ...JSON.parse(JSON.stringify(o)), url: null }])), print_label_size_mm: 'auto' };
+  p.grainatlas_ui = { grains: grainMapWithoutBlankArtifacts(JSON.parse(JSON.stringify(app.grains))), spots: JSON.parse(JSON.stringify(app.spots)), labels: JSON.parse(JSON.stringify(app.labels)), tone: JSON.parse(JSON.stringify(app.tone)), tone_defaults: JSON.parse(JSON.stringify(app.toneState)), overlays: Object.fromEntries(Object.entries(app.overlays).map(([k, o]) => [k, { ...JSON.parse(JSON.stringify(o)), url: null }])), print_label_size_mm: 'auto' };
   saveBundleTones(p, app.bundle && JSON.parse(JSON.stringify(app.bundle)), JSON.parse(JSON.stringify(app.params)), JSON.parse(JSON.stringify(app.tone)), JSON.parse(JSON.stringify(app.project)));
   return p;
 }
@@ -1319,6 +1319,48 @@ test('real AppState saves label pins locally and reopening restores them without
     assert.equal(saved.length, writes);
     assert.deepEqual(app.printLabels.pins['spot-1/band/0'], [50, 50]);
   } finally { app.sync.track = track; app.sync.imagesEdited = image; app.viewMode = false; app.adopt(structuredClone(source)); }
+});
+
+test('real brightness saves only the print envelope and reopens a clean database copy with gamma and Off intact', async t => {
+  const { editCopy } = await import('./remote.ts');
+  const { readDraft } = await import('./drafts.ts');
+  const { storePaperBrightness, readPaperBrightness } = await import('./paper-brightness.ts');
+  const oldCore = app.core;
+  const { session } = quietSession('paper-presentation-synthetic');
+  const published = JSON.parse(JSON.stringify(app.project));
+  app.core = Promise.resolve({ blank: async () => {}, loadProject: async () => {} });
+  t.mock.method(app, 'run', async (_title, work) => work());
+  t.mock.method(session, 'editBase', async () => {});
+  const track = t.mock.method(session, 'track', () => {});
+  const images = t.mock.method(session, 'imagesEdited', () => {});
+  t.after(() => { flushWrites(); session.dispose(); app.core = oldCore; app.remote = null; app.project = structuredClone(source); app.adopt(app.project); });
+  for (const enabled of [true, false]) {
+    const before = JSON.parse(JSON.stringify(session.draft));
+    const calls = [track.mock.callCount(), images.mock.callCount()];
+    const settings = { enabled, gamma: 1.6 };
+    storePaperBrightness(app.project, settings);
+    app.persistPrintLabels(); flushWrites();
+    const { print_recipe, ...after } = session.draft;
+    const { print_recipe: _previous, ...expected } = before;
+    assert.deepEqual(after, expected, 'no pending elements, image intent, timestamps or acknowledgements change');
+    assert.deepEqual(print_recipe.print_settings.paper_brightness, settings);
+    assert.deepEqual([track.mock.callCount(), images.mock.callCount()], calls, 'brightness never schedules element or image work');
+    const stored = readDraft(published.uuid);
+    assert.equal(stored.pending, null);
+    assert.equal(draftSyncStatus(stored).pending, false);
+    const localKey = `grainatlas.project.${published.package.name}`;
+    const local = JSON.parse(storage.get(localKey));
+    local.grainatlas_ui.spots = [{ id: 'stale-local-spot' }];
+    storage.set(localKey, JSON.stringify(local));
+    // Close the in-memory project and enter Edit on a fresh server bundle. Its
+    // clean outbox forbids adopting the old full local record's element rows.
+    app.project = structuredClone(published); app.adopt(app.project);
+    app.remote = { server: 'https://quiet.test', projectId: published.uuid, readOnly: true, atlas: { name: 'Synthetic' } };
+    await editCopy(app); flushWrites();
+    assert.deepEqual(readPaperBrightness(app.project.print_settings), settings);
+    assert.deepEqual(app.spots, published.grainatlas_ui.spots);
+    assert.deepEqual(app.grains, published.grainatlas_ui.grains);
+  }
 });
 
 test('fixed and Auto label sizes round-trip with pins in project files and clean database copies', async t => {

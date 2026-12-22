@@ -1,12 +1,15 @@
 <script lang="ts">
   import type { AreaImageEdits } from '../lib/core/types';
   import { emptyImageEdits, imageRecipe } from '../lib/image-edits';
+  import { app } from '../lib/store.svelte';
+  import { resetTone } from '../lib/actions';
+  import ProjectToneNotice from './ProjectToneNotice.svelte';
   import ToneControls from './ToneControls.svelte';
   import type { ToneParams } from '../lib/core/types';
   import { primaryModifier } from '../lib/platform';
   export type ImageTool = 'rect' | 'polygon' | 'mask' | 'erase' | null;
   let { edits, tool=$bindable(null), radius=$bindable(12), hist, leftOff, registered, canUndo, canRedo, change, undo, redo, close, finishPolygon, polygonCount, readOnly=false, tone, lut, more=$bindable(false), before=$bindable(false), showClipping=$bindable(false), gpu=false, autoDisabled=false, autoTone, toneStart, toneEnd }: {
-    tone:ToneParams;lut:Uint8Array;more?:boolean;before?:boolean;showClipping?:boolean;gpu?:boolean;autoDisabled?:boolean;autoTone:()=>void;toneStart:()=>void;toneEnd:()=>void;
+    tone:ToneParams;lut:Uint8Array;more?:boolean;before?:boolean;showClipping?:boolean;gpu?:boolean;autoDisabled?:boolean;autoTone:()=>void;toneStart:()=>void;toneEnd:(carry?:boolean)=>void;
     edits: AreaImageEdits; tool?: ImageTool; radius?: number; hist: number[]|Uint32Array|null;
     leftOff: number; registered: number; canUndo: boolean; canRedo: boolean;
     change: (e: AreaImageEdits)=>void; undo:()=>void; redo:()=>void; close:()=>void;
@@ -27,7 +30,8 @@
   <input aria-label="Rotation angle slider" type="range" min="-45" max="45" step="0.1" value={fine} onchange={e=>angle(e.currentTarget.valueAsNumber)} />
   <div class="two"><button aria-pressed={edits.flip_h} onclick={()=>change({...edits,flip_h:!edits.flip_h})}>Flip horizontal</button><button aria-pressed={edits.flip_v} onclick={()=>change({...edits,flip_v:!edits.flip_v})}>Flip vertical</button></div></div>
   <div class="section"><h3>Tone</h3>
-    <ToneControls {tone} bins={hist?Uint32Array.from(hist):null} {lut} bind:more bind:before bind:showClipping {gpu} {autoDisabled} auto={autoTone} onstart={toneStart} onend={toneEnd} />
+    {#if app.areaId}<ProjectToneNotice area={app.areaId} />{/if}
+    <ToneControls {tone} bins={hist?Uint32Array.from(hist):null} {lut} bind:more bind:before bind:showClipping {gpu} {autoDisabled} auto={autoTone} reset={()=>{if(app.areaId)void resetTone(app.areaId);}} onstart={toneStart} onend={toneEnd} />
     {#if edits.levels && (edits.levels.black!==0 || edits.levels.white!==255)}<p class="faint small" data-testid="legacy-image-levels">Image levels {edits.levels.black}-{edits.levels.white} <button data-testid="clear-image-levels" onclick={()=>{const e={...edits};delete e.levels;change(e);}}>Clear</button></p>{/if}
   </div>
   <div class="section"><h3>Mask</h3><div class="two"><button aria-pressed={tool==='mask'} onclick={()=>tool=tool==='mask'?null:'mask'}>Paint out</button><button aria-pressed={tool==='erase'} onclick={()=>tool=tool==='erase'?null:'erase'}>Erase mask</button></div><label class="field angle">Brush radius (µm)<input aria-label="Mask brush radius" type="number" min="1" bind:value={radius} /></label><p class="faint small">Paint out tape and epoxy edges.</p></div>

@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { displayToneTable } from '../lib/tone-table.svelte';
+  import { untrack } from 'svelte';
   import StatusChip from '../lib/ui/StatusChip.svelte';
   import { stitchSettingsChanged } from '../lib/stitch-state';
   import { areaImageEdits, levelsLut } from '../lib/image-edits';
   import { bundlePixels, neutralTone } from '../lib/bundle-tone';
-  import { grainNumber } from '../lib/grain-lineage';
+  import GrainToneControls from '../components/GrainToneControls.svelte';
+  import LightingNotice from '../components/LightingNotice.svelte';
   // Area screen: the area in the shared image view (tile thumbnails at their
   // stage positions before stitching, the mosaic after), metadata, stitch and
   // correction controls with a live histogram, per-tile overrides and the
@@ -13,6 +16,7 @@
   import { findGrainsInArea } from '../lib/grain-finding';
   import { autoTone, changeScale, exportPng, resetTone, scaleText, stitch, stitchAll } from '../lib/actions';
   import { rawToCanvas } from '../lib/files';
+  import ProjectToneNotice from '../components/ProjectToneNotice.svelte';
   import ToneControls from '../components/ToneControls.svelte';
   import { identityLut } from '../lib/tone-controls';
   import EditorMountInset from '../lib/EditorMountInset.svelte';
@@ -27,6 +31,13 @@
   const imageEdits=$derived(areaImageEdits(app.project,app.areaId));
   let lut = $state<Uint8Array>(Uint8Array.from({ length: 256 }, (_, i) => i));
   let before=$state(false), showClipping=$state(false), gpu=$state(false);
+  $effect(() => {
+    const id = app.areaId; app.bundle; app.loadingProject; app.storedCopy;
+    const editable = !app.readOnly && app.screen === 'area';
+    const defaultTone = app.toneState.default;
+    if (id && editable && defaultTone) untrack(() => app.pinTone(id));
+  });
+
   const imageLut=$derived(before?identityLut():levelsLut(lut,imageEdits));
 
   let thumbs = $state<Record<string, string>>({});
@@ -63,6 +74,7 @@
   function changeArea(id: string) {
     app.areaId = id;
     tileSel = null;
+    before = false; showClipping = false;
   }
 
   async function findGrains(id: string) {
@@ -87,13 +99,7 @@
     return { w: Math.max(...boxes.map((b) => b.x + b.w)), h: Math.max(...boxes.map((b) => b.y + b.h)) };
   });
 
-  $effect(() => {
-    const t = tone;
-    if (!t || !core) return;
-    let cancelled=false;
-    core.toneLut($state.snapshot(t)).then(l=>{if(!cancelled)lut=l;});
-    return()=>{cancelled=true;};
-  });
+  displayToneTable(() => ({ core, tone, active: app.screen === 'area' }), l => { lut = l; }, e => { app.error = `Could not update tone: ${e instanceof Error ? e.message : String(e)}`; });
 
   function tileClick(p: CanvasPoint) {
     const b = [...boxes].reverse().find((q) => p.x >= q.x && p.x <= q.x + q.w && p.y >= q.y && p.y <= q.y + q.h);
@@ -161,7 +167,7 @@
         {#each areas as a (a.id)}
           <li>
             <button class="arearow" aria-pressed={a.id === app.areaId} onclick={() => changeArea(a.id)} data-testid="area-{a.id}">
-              <span class="nm">{a.name}{#if app.grains[a.id] === undefined} <span class="faint" title="no grains yet" aria-label="no grains yet">○</span>{/if}</span>
+              <span class="nm">{a.name}{#if app.toneOutliers.has(a.id)} <span class="tone-marker" role="img" aria-label="Tone differs from the other images" title="Tone differs from the other images" data-testid="tone-diff-{a.id}">◦</span>{/if}{#if app.grains[a.id] === undefined} <span class="faint" title="no grains yet" aria-label="no grains yet">○</span>{/if}</span>
               <span class="faint mono">{a.id}</span>
               {#if !published}<span class="faint">{a.grid ? `${a.grid[0]}×${a.grid[1]}` : ''} · {a.tiles.length} tiles</span>{/if}
               {#if app.stitched[a.id]}<StatusChip tone="success" text={published ? 'published' : 'stitched'} />{/if}
@@ -181,6 +187,7 @@
     </aside>
 
     <section class="glass preview">
+      <div>
       <div class="head">
         <h2>{meta.name} <span class="muted mono">{meta.id}</span></h2>
         <div class="actions">
@@ -192,6 +199,8 @@
             <button onclick={() => findGrains(meta.id)} disabled={!!app.busy} data-testid="area-find-grains">Find grains</button>
           {/if}
         </div>
+      </div>
+      <LightingNotice area={meta.id} />
       </div>
       <div class="grid" data-testid="area-view" data-live={app.liveBusy[meta.id] ? 'busy' : 'idle'}>
         {#if tiles}
@@ -224,7 +233,7 @@
             </Viewer>
           {/key}
         {/if}
-        {#if app.rendering}<span class="rendering" role="status"><StatusChip text="rendering…" /></span>{/if}
+        {#if app.liveBusy[meta.id] || app.rendering}<span class="rendering" role="status" data-testid="area-tuning-busy"><StatusChip text="Updating image…" /></span>{/if}
         {#if tiles}
           <EditorMountInset current={meta.id} {tiles} lut={imageLut} {view} frame={summary ? undefined : { ...frame, um_per_px: viewScale }}
             allAreasClickable currentPictureOnly={!!remoteTiles} onarea={changeArea} />
@@ -241,60 +250,58 @@
           {#if !published}<span>Pairs <b class="num">{placement?.pairs.filter((p) => p.used).length}/{placement?.pairs.length}</b> measured</span>
           <span>Residual RMS <b class="num" data-testid="rms">{fmt(placement?.rms_residual ?? 0)}</b> px, max <b class="num">{fmt(placement?.max_residual ?? 0)}</b> px</span>
           <span>Overlap RMS <b class="num">{fmt(summary.photometric.overlap_rms_before * 255, 1)} → {fmt(summary.photometric.overlap_rms_after * 255, 1)}</b> grey levels</span>
-          {#if summary.photometric.fallback}<div class="faint small">{summary.photometric.fallback}</div>{/if}
+          <div class="faint small" data-testid="area-correction-status">{summary.photometric.fallback ?? (applied?.params.photometric.grain_guard ? 'Lighting correction verified.' : 'Saved lighting settings.')}</div>
           {/if}<span class="faint timings" title={summary.timings.map(([n, t]) => `${n} ${Math.round(t)} ms`).join(' · ')}>{summary.timings.map(([n, t]) => `${n} ${Math.round(t)} ms`).join(' · ')}</span>
         </div>
       {/if}
     </section>
 
     <aside class="glass side">
-      <fieldset disabled={published && !bundle} inert={published && !bundle} aria-label="Image controls">
+      {#if published && !bundle}<p class="faint small">Load the published image to edit tone; correction needs the raw package.</p>{/if}
+      {#if !summary}<p class="faint small">Stitch this area to tune its image.</p>{/if}
+      <fieldset disabled={published && !bundle} aria-label="Image controls">
       <section>
         <h3>Tone</h3>
-        <ToneControls {tone} bins={hist} lut={imageLut} bind:more={app.layout.toneMore} bind:before bind:showClipping {gpu} autoDisabled={!summary||!!app.busy} auto={()=>autoTone(meta.id)} reset={()=>resetTone(meta.id)} />
+        <fieldset disabled={!summary} aria-label="Display tone">
+        <ProjectToneNotice area={meta.id} />
+        <ToneControls {tone} bins={hist} lut={imageLut} bind:more={app.layout.toneMore} bind:before bind:showClipping {gpu} autoDisabled={!summary||!!app.busy} auto={()=>autoTone(meta.id)} reset={()=>resetTone(meta.id)} onstart={()=>app.checkpoint()} onend={(carry=true)=>app.rememberTone(meta.id,carry)} />
+        </fieldset>
       </section>
 
       <section>
         <h3>Per-grain tone</h3>
-        <label class="check"><input type="checkbox" bind:checked={tone.grain_norm.enabled} disabled={!areaGrains.length && !tone.grain_norm.enabled} data-testid="grain-norm" /> equalize grains (median and spread)</label>
-        {#if !areaGrains.length}<p class="faint small">Find grains on the Canvas first; then each grain's tone can be matched to the area or to one grain.</p>{/if}
-        {#if tone.grain_norm.enabled}
-          <label class="field">Strength {Math.round(tone.grain_norm.strength * 100)} %
-            <input type="range" min="0" max="1" step="0.05" bind:value={tone.grain_norm.strength} data-testid="grain-norm-strength" /></label>
-          <div class="row3">
-            <label class="field">Match to
-              <select bind:value={tone.grain_norm.reference}>
-                <option value={null}>the area</option>
-                {#each areaGrains as g (g.id)}<option value={g.id}>grain {grainNumber(g)}</option>{/each}
-              </select>
-            </label>
-            <label class="field">Soft edge µm <input type="number" min="0" step="0.5" bind:value={tone.grain_norm.feather_um} /></label>
-          </div>
-        {/if}
+        <GrainToneControls {tone} grains={areaGrains} disabled={!summary || !!app.busy || app.readOnly}
+          canFind={!!summary && !app.readOnly && (!published || bundle)}
+          onstart={() => app.checkpoint()} onchange={() => app.rememberTone(meta.id, false)}
+          onfind={() => findGrainsInArea(current(), meta.id, areaGrains.length > 0)} />
       </section>
 
-      {#if !published}<section>
+      <section>
         <h3>Correction</h3>
+        {#if !app.pkg}<p class="faint small" data-testid="raw-tuning-reason">Lighting and blending need the raw package.</p>{/if}
+        <fieldset disabled={!app.pkg || !summary} aria-label="Raw image processing">
         <label class="field">Gain / offset
-          <select bind:value={params.photometric.model}>
+          <select bind:value={params.photometric.model} data-testid="gain-model">
             <option value="affine">gain and offset (SE, CL)</option>
             <option value="gain">gain only (photocraft)</option>
             <option value="none">none</option>
           </select>
         </label>
         <label class="check"><input type="checkbox" bind:checked={params.photometric.background} data-testid="background" /> background leveling</label>
-        <label class="check"><input type="checkbox" bind:checked={params.photometric.background_params.edge_steps} /> remove beam-exposure steps</label>
+        <label class="check"><input type="checkbox" bind:checked={params.photometric.background_params.edge_steps} disabled={!params.photometric.background} data-testid="edge-steps" /> remove beam-exposure steps</label>
+        {#if !params.photometric.background}<p class="faint small">Enable background leveling to correct exposure bands.</p>{/if}
         <label class="field">Blending
-          <select bind:value={params.blend.mode}>
+          <select bind:value={params.blend.mode} data-testid="blend-mode">
             <option value="multiband">seams + multiband</option>
             <option value="feather">feather (fast preview)</option>
           </select>
         </label>
+        </fieldset>
         <h3>Stitching {#if stitchChanged}<span class="faint" data-testid="stitch-pending">(Re-stitch to apply)</span>{/if}</h3>
-        <label class="field">Min. peak-to-sidelobe <input type="number" step="0.5" bind:value={params.stitch.min_psr} onchange={() => app.persist()} /></label>
+        <label class="field">Min. peak-to-sidelobe <input type="number" step="0.5" disabled={!app.pkg} bind:value={params.stitch.min_psr} onchange={() => app.persist()} /></label>
       </section>
 
-      <section>
+      {#if !published}<section>
         <h3>Tile {tileSel ?? '–'}</h3>
         {#if tileSel !== null}
           {@const t = meta.tiles[tileSel]}
@@ -310,9 +317,9 @@
           </table>
           {#if summary}
             <label class="field">Gain {fmt(o?.gain ?? summary.photometric.gain[tileSel], 3)}
-              <input type="range" min="0.5" max="1.5" step="0.005" value={o?.gain ?? summary.photometric.gain[tileSel]} oninput={(e) => setOverride(tileSel!, { gain: +e.currentTarget.value })} /></label>
+              <input data-testid="tile-gain" type="range" min="0.5" max="1.5" step="0.005" value={o?.gain ?? summary.photometric.gain[tileSel]} oninput={(e) => setOverride(tileSel!, { gain: +e.currentTarget.value })} /></label>
             <label class="field">Offset {fmt(o?.offset ?? summary.photometric.offset[tileSel], 3)}
-              <input type="range" min="-0.2" max="0.2" step="0.002" value={o?.offset ?? summary.photometric.offset[tileSel]} oninput={(e) => setOverride(tileSel!, { offset: +e.currentTarget.value })} /></label>
+              <input data-testid="tile-offset" type="range" min="-0.2" max="0.2" step="0.002" value={o?.offset ?? summary.photometric.offset[tileSel]} oninput={(e) => setOverride(tileSel!, { offset: +e.currentTarget.value })} /></label>
             <div class="row3">
               <button onclick={() => matchNeighbours(tileSel!)} disabled={!o}>Match neighbours</button>
             </div>
@@ -338,7 +345,8 @@
 {/if}
 
 <style>
-  fieldset { border:0; margin:0; padding:0; min-width:0; }
+  .tone-marker { color:var(--text-muted);font-size:0.85em; }
+  fieldset { border:0; margin:0; padding:0; min-width:0; display:grid; gap:var(--space-2); }
   .area {
     display: grid;
     grid-template-columns: 15rem minmax(0, 1fr) 20rem;

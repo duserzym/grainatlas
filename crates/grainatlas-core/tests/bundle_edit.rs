@@ -101,6 +101,9 @@ fn bundle_prints_preserve_annotations_and_work_after_eviction() {
 #[test]
 fn raw_bundle_ignores_overlay_and_keeps_legacy_bytes() {
     let (_, mut project, pixels) = synthetic();
+    // Freeze the pre-guard recipe as well as its bytes; new explicit runs opt in.
+    project.areas[0].params.photometric.grain_guard = false;
+    project.areas[0].params.blend.grain_ownership = false;
     let digest = grainatlas_core::atlas::PackageDigest { sha256: "d".repeat(64), files: 1 };
     let build = |p: &grainatlas_core::project::Project| {
         grainatlas_core::atlas::build(p, &[grainatlas_core::atlas::AreaPixels { rec: &p.areas[0], w: W, h: H, base: &pixels, bundle_backed: false }], &digest, &Default::default()).unwrap()

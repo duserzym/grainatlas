@@ -83,6 +83,13 @@ impl Session {
     }
 
     fn meta(&self) -> Result<SheetMeta> {
+        let mut meta = self.acquisition_meta()?;
+        if let Some(value) = self.project.as_ref().and_then(|p|p.extra.get("sample_metadata")) {
+            meta.sample_metadata = serde_json::from_value(value.clone()).map_err(invalid)?;
+        }
+        Ok(meta)
+    }
+    fn acquisition_meta(&self) -> Result<SheetMeta> {
         if let Ok(pkg) = self.pkg() {
             return Ok(sheets::sheet_meta(pkg.info()));
         }
@@ -133,7 +140,8 @@ impl Session {
             Some(SheetArea { rec, img: print_image(project, rec, o, tone.get(&rec.id).unwrap_or(&rec.params.tone)) })
         }).collect();
         if areas.is_empty() { return Err(Error::Invalid("no stitched area to print".into())); }
-        let plan = match plan { Some(plan) => plan, None => sheets::plan_sheets(&params.expect("parameters or plan"), &areas, &grains, &own, &self.meta()?) };
+        let mut plan = match plan { Some(plan) => plan, None => sheets::plan_sheets(&params.expect("parameters or plan"), &areas, &grains, &own, &self.meta()?) };
+        plan.meta.sample_metadata = self.meta()?.sample_metadata;
         // Reject stale or malformed host plans before the renderer dereferences their ids.
         validate_plan(&plan, &areas, &grains)?;
         let edited = if edits.trim().is_empty() { sheets::apply_edits(&plan, &[], &areas, &grains) }
@@ -143,7 +151,7 @@ impl Session {
         let styles: Vec<_> = areas.iter().map(|a| image_style(&edited.plan.params.enhance, &a.img, grains.get(&a.rec.id).map_or(&[], Vec::as_slice))).collect();
         let mut r = sheets::render_plan_with_images(&edited.plan, &areas, &grains, &own, &|ai, rect| {
             let a = &areas[ai];
-            if preview { return preview_band(a, rect, &self.outputs[&a.rec.id], edited.plan.um_per_mm, edited.plan.paper_mm); }
+            if preview && !edited.plan.params.enhance.denoise && !edited.plan.params.enhance.sharpen && !edited.plan.params.enhance.strip { return preview_band(a, rect, &self.outputs[&a.rec.id], edited.plan.sample_scales.values().map(|a|a.um_per_mm).fold(edited.plan.um_per_mm,f64::min), edited.plan.paper_mm); }
             self.sheet_images.image(&a.img, rect, &styles[ai], &self.outputs[&a.rec.id].base, grains.get(&a.rec.id).map_or(&[], Vec::as_slice), &edited.plan.params.enhance)
         });
         add_image_left_off(&mut r, project, grains_json)?;
@@ -193,6 +201,9 @@ impl Session {
     }
     /// A bounded unit of background work. Hosts yield/check cancellation between pages.
     pub fn print_task(&self, id: usize, action: &str, page: usize) -> Result<Vec<u8>> {
+        self.print_task_with_paper(id, action, page, None)
+    }
+    pub fn print_task_with_paper(&self, id: usize, action: &str, page: usize, paper: Option<crate::layout::paper_lift::PaperBrightness>) -> Result<Vec<u8>> {
         let mut guard = self.sheet_images.job.lock().unwrap();
         let job = guard.as_mut().filter(|j| j.id == id).ok_or_else(|| invalid("print job replaced; make sheets again"))?;
         if action == "cancel" { *guard = None; return Ok(b"{}".to_vec()); }
@@ -249,6 +260,7 @@ impl Session {
         if action == "full" { return serde_json::to_vec(&job.result).map_err(invalid); }
         if action == "pdf_begin" {
             let mut pdf = crate::layout::pdf::PdfBuilder::new();
+            if let Some(paper) = paper { pdf.set_paper(paper); }
             if !job.result["registration"].is_null() { pdf.attach(job.result["registration"]["registration_file"].as_str().filter(|s| !s.is_empty()).unwrap_or("print_registration.json"), serde_json::to_vec_pretty(&job.result["registration"]).map_err(invalid)?); }
             job.pdf = Some(pdf);
         }
@@ -272,7 +284,7 @@ impl Session {
         Ok(b"{}".to_vec())
     }
 
-    /// Strip dragging uses the same reduced-resolution, unenhanced preview as pages.
+    /// Strip dragging uses the same processing and display tone as pages.
     pub fn print_band_preview(&self, area_id: &str, rect: [f64;4], tone_json: &str) -> Result<Vec<u8>> {
         let tone: BTreeMap<String,ToneParams> = parse(tone_json)?;
         let project = self.project.as_ref().ok_or_else(|| invalid("no project"))?;
@@ -280,7 +292,12 @@ impl Session {
         let area = SheetArea { rec, img: print_image(project, rec, output, tone.get(area_id).unwrap_or(&rec.params.tone)) };
         let guard = self.sheet_images.job.lock().unwrap();
         let plan = guard.as_ref().and_then(|j| j.plan.as_ref()).ok_or_else(|| invalid("make sheets before editing strips"))?;
-        Ok(preview_band(&area, rect, output, plan.um_per_mm, plan.paper_mm).0)
+        if plan.params.enhance.denoise || plan.params.enhance.sharpen || plan.params.enhance.strip {
+            drop(guard);
+            return self.print_band_image(area_id, rect, tone_json);
+        }
+        let k=plan.sample_scales.values().map(|s|s.um_per_mm).fold(plan.um_per_mm,f64::min);
+        Ok(preview_band(&area, rect, output, k, plan.paper_mm).0)
     }
 
     /// Pixels identical to the last sheet render for this rectangle and display tone.
@@ -315,7 +332,7 @@ impl Session {
             let mask = enhance::grain_mask(w, h, [0.0, 0.0], rec.um_per_px(), &gs, e.strip_margin_um).ok_or_else(|| Error::Invalid("a grain has no closed outline; background not stripped".into()))?;
             enhance::strip_background(&mut g, &mask, e.strip_grey as f32 / 255.0, rec.um_per_px()).map_err(|_| Error::Invalid("something outside every grain outline stands out; background not stripped".into()))?;
         }
-        Ok(crate::image::encode_png_gray(w, h, &g.to_u8()))
+        Ok(crate::image::encode_png_display_gray(w, h, &g.to_u8()))
     }
 }
 
@@ -369,6 +386,7 @@ fn image_style(enhance: &EnhanceParams, img: &crate::layout::AreaImage, grains: 
 }
 fn validate_plan(plan: &sheets::SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>) -> Result<()> {
     let valid = plan.um_per_mm.is_finite() && plan.um_per_mm > 0.0 && !plan.sheet_bodies.is_empty()
+        && plan.sample_scales.values().all(|a| a.um_per_mm.is_finite() && a.um_per_mm > 0.0)
         && plan.targets.iter().all(|(id, ids)| areas.iter().any(|a| &a.rec.id == id) && ids.iter().all(|idg| grains.get(id).is_some_and(|gs| gs.iter().any(|g| &g.id == idg))))
         && areas.iter().all(|a| plan.targets.contains_key(&a.rec.id))
         && plan.sheet_bodies.iter().enumerate().all(|(i, b)| b.sheet == i + 1 && b.body_rect_mm.iter().all(|v| v.is_finite()))

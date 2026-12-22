@@ -1,8 +1,81 @@
 # Print sheets, grain ownership and CL-dark grains
 
-First used on the Boise State SEM run of 2026-11-03 (Hitachi TM4000, zircon
-CL, three zigzag packages, 22 tabloid sheets) for spotting by hand next to the
-digital spots in grainatlas.
+GrainAtlas prepares printed sheets of grain mounts for hand spotting at the
+laser alongside digital spots. Open **Layout → Print sheets** (or **Grains with
+spots** to draw registered laser spots on the sheets) and click **Make print
+sheets**.
+
+## Automatic print sheets
+
+Default **Grain sheets** lay out each sample automatically on the chosen paper
+(**Tabloid 11 × 17 in**, **Letter**, **A3** or **A4**; **Orientation** defaults
+to **Landscape**, or choose **Auto** or **Portrait**):
+
+- **Full-width bands.** Each sample is split into continuous mosaic bands that
+  span the page body from left margin to right margin. Neighbouring grains stay
+  in their true mosaic positions with no distortion. Small samples (three grains
+  or fewer) can share spare space on an existing sheet at their own scale so
+  they do not take a whole page on their own.
+- **Balanced grain counts.** When a sample needs several bands, cuts go through
+  clean gaps between grains and balance the grain count across bands instead of
+  leaving a sparse tail row. Turn on **Repeated context strip** if you want the
+  older hatched overlap strips at cuts instead.
+- **White gap for handwriting.** A white gap separates stacked bands so you can
+  write spot numbers next to grains. Set **Writing space between rows (mm)**
+  (default 9 mm, range 0 to 20 mm); spare height on a page can widen the gap up
+  to 20 mm.
+- **One scale per sample.** Leave **Scale (µm per mm)** empty to fit each sample
+  separately as large as its sheet allows, up to **Largest grain on paper (mm)**
+  (default 60 mm for the median grain; small samples of three grains or fewer
+  also stay at 150 dpi or better). Enter a positive number in **Scale (µm per
+  mm)** to use one fixed scale across the whole mount.
+- **Scale bar and spot dot.** Inside each band, in clear space away from grains,
+  GrainAtlas prints a white µm scale bar, the area label, and a filled white
+  reference **spot dot** at the band's exact physical scale (25 µm when 25 is in
+  **Laser spot sizes (µm)**, otherwise the first listed size, labelled in µm).
+  Band images keep native pixels and are only downsampled above 600 dpi; Layout
+  warns if any page falls below 200 dpi at the chosen print size.
+
+### Header, sample details and Excel paste
+
+Use **Header** to choose **Compact** (the default on new sheets), **Full** (the
+taller acquisition header with mount map and spot key), or **None**.
+
+- **Compact header.** Prints one line per sample on that sheet (5 mm high per
+  sample), leaving almost the full page for bands. The sample name prints in
+  bold followed by any filled details in fixed order:
+  `name (lab number) · mineral · rock type · age · location · collector (organisation) · batch · date`.
+  Long lines shrink slightly or end with an ellipsis so they never overlap the
+  bands. Package name, registration filename, instrument summary, print date and
+  `Page N / M` print in the bottom footer.
+- **Sample details…** Opens the **Sample details** dialog. Pick a sample on the
+  left to see its live **Printed header preview** and edit **Lab number**,
+  **Mineral**, **Rock type**, **Age**, **Location**, **Collector**,
+  **Organisation**, **Batch**, **Date**, **IGSN** and **Note** (IGSN and Note
+  are saved with the project and kept off the compact header line). Use the copy
+  button beside any field (**Copy `<field>` to all samples**) to apply shared
+  values such as mineral, collector, organisation, batch or date across every
+  sample at once. Click **Done** (or press **Esc**); changes save with the
+  project and refresh the preview automatically.
+- **Paste from Excel…** Opens **Paste sample details**. Copy tab-separated rows
+  from a spreadsheet, including a sample ID column, and paste them into
+  **Spreadsheet rows**. Check **First row is a header** (detected automatically
+  when a header matches a sample ID name) and map each column under **Column
+  fields** to **Sample ID**, a sample detail field, or **Ignore**. Leave
+  **Replace existing values** unchecked to fill only blank fields; empty pasted
+  cells always keep existing values. Review the **Old → new values** preview and
+  any **Excluded rows** (unmatched sample, duplicate row, ambiguous sample name
+  or missing sample ID). Only matched, unique rows are applied when you click
+  **Apply details**.
+
+### Grain labels
+
+**Grain labels** is on by default on automatic grain sheets. Each grain prints
+its custom label, or its grain number if no label is set, in white next to the
+grain inside clear space in the band. When nearby grains leave no room right
+beside a grain, GrainAtlas draws a short white leader line to a clear spot. If a
+grain has no clear space inside the band, its label is omitted rather than
+covering another grain, and Layout reports how many grain labels were omitted.
 
 ## Layout rule: context first
 
@@ -168,13 +241,19 @@ The header gives the scale and how it was chosen ("1 mm = 16 µm (62×) · auto:
 median grain 287 µm prints 17.9 mm"); the registration records `um_per_mm`,
 `scale` ("auto" or "fixed") and `auto_scale` (median, 10th percentile, limit).
 An explicit scale (a number in the Scale field, `--scale 8`, or a saved
-`sheet_params.json` with a number) is used as given. The rule ranks below
-context first: a coarser scale puts more of the mosaic on a line, so 2-D
-clusters (the two rows of an area) more often print whole as one tall band;
-the context distance and the cut rules are unchanged, and paper is spent
-before a lower limit is given up. Tested in `crates/grainatlas-core/tests/sheets.rs`
-on synthetic size distributions of the 2026 mounts (zircon XS, S, L, XL and
-apatite).
+`sheet_params.json` with a number) is used as given. The rule ranks below context first: a coarser scale puts more of the mosaic on
+a line, so 2-D clusters (the two rows of an area) more often print whole as one
+tall band; the context distance and the cut rules are unchanged, and paper is
+spent before a lower limit is given up. Tested in `crates/grainatlas-core/tests/sheets.rs`
+on synthetic size distributions of the mounts (zircon XS, S, L, XL and apatite).
+
+When **Scale (µm per mm)** is automatic (`"auto"` or empty), default automatic
+pages fit each sample separately at one scale per sample, as large as its sheet
+allows up to **Largest grain on paper (mm)** (default 60 mm), with balanced
+grain counts across full-width bands. With **Repeated context strip** turned on,
+`layout::sheets::balanced` fits each sample separately while keeping the
+baseline sheet count, targets, strays and repeated neighbour strips. An explicit
+number in **Scale (µm per mm)** fixes one shared scale across the mount.
 
 ## Layout rule: packing
 
@@ -211,8 +290,10 @@ no dashed line separators in packed mode.
 The packer uses MaxRects with the bottom-left rule: choose the free rectangle
 with the lowest top-edge coordinate, then the leftmost. It leaves a 2.5 mm gap
 between blocks, with no rotation or scaling. Sheet 1 and later sheets keep
-their own body heights. Packed and edited placement use a compact header of at
-least 40 mm on every sheet. Each sheet repeats the acquisition grid, Print,
+their own body heights. When **Header** is **Full** (and in legacy packed or
+edited plans), placement uses a full header of at least 40 mm on every sheet
+rather than the default 5 mm per-sample **Compact** header. Each sheet repeats
+the acquisition grid, Print,
 Package, counts, the samples and areas on that sheet, spot key and mount map, so
 any sheet can be read on its own. The top-left line is the title followed by
 the sheet number ("ExampleSample_M_ABC1234_150x: Sheet 1 / 17"), then the counts
@@ -320,20 +401,25 @@ strays remain separate, so every target is accounted for without a second owner.
 
 The core checks the edited plan before rendering. Overlapping images or strip
 blocks, a strip outside the body or covering the header, a target without a
-whole owner unless listed as left off, and a target owned twice are problems.
-**Export PDF**, **Export SVG**, **Print…** and **Registration** stay disabled
-until the problems are fixed and the preview has finished rendering.
-**Fix before export** lists the problems, with **Show strip** buttons. The
+whole owner unless listed as left off or unplaced, and a target owned twice are
+problems. **Export PDF** (**Save PDF** in **Edit layout** and **Arrange**),
+**Print…** and **Registration** stay disabled until hard problems are fixed and
+the preview has finished rendering. Unplaced grains show a warning note without
+blocking export. **Fix before export** lists problems with **Show strip** (and
+for overflow, **Move to next sheet** and **Move to new page**) buttons. The
 registration also carries an `edits` summary of the applied operations.
 
 Edits are kept with the project in `project.json` under `print_sheets`: the
 sheet parameters, resolved scale, and ordered edits naming stable strip or
 band keys. A key contains the area id and a hash of the sorted owned grain
 ids, with a counter for bands made by a split. The usual **Save project** saves
-the list; it is not a separate file. Making sheets again replays it on the
-new automatic plan. If cutting or placement parameters or the resolved scale
-differ, replay drops the edits and says why. Display and header changes do
-not invalidate them. An edit whose strip no longer exists is dropped with its
+the list; it is not a separate file. Making sheets again replays the saved edit
+list. In **Edit layout** (version 3), hand-edited pages keep their saved scale
+and positions even if automatic parameters change, and Layout notes which
+parameters changed until you switch back to **Automatic** (or reset). In legacy
+version 1 and 2 strip edits, changing cutting or placement parameters or the
+resolved scale drops the edits and says why; display and header changes do not
+invalidate them. An edit whose strip no longer exists is dropped with its
 reason. Replay reports dropped edits without rewriting the stored list; the
 next strip edit stores the surviving list with the new edit. An unreadable
 stored list is kept verbatim when loading and saving, with a notice; a new
@@ -350,6 +436,123 @@ A lines-mode plan can also be edited. Its dashed line separators disappear
 after the first applied edit. Unlabelled runs keep their short divider until
 moved; moving one gives it its own sample and area label. Packing the other
 runs also gives them their own labels.
+
+### Layout editor
+
+After **Make print sheets**, switch the top selector from **Automatic** to
+**Edit layout** (beside **Arrange**). The editor keeps older strip edit lists
+compatible while adding direct grain, band, page and lock controls:
+
+- **Move.** Choose **Bands** or **Grains** in the top toolbar (keys `2` and
+  `1`). Drag a band to reposition it on the page, place it in another row, or
+  drop it onto a page thumbnail in the left strip to move it to another sheet.
+  Shift-click or Cmd/Ctrl-click adds to the selection; drag empty paper to
+  box-select. In **Grains** mode, drag selected grains into another band of the
+  same sample, onto free paper, or onto a page thumbnail, or click **New band on
+  this page**, **Move to new page** or **Unplace selected grains**. The side
+  panel also provides **Band earlier**, **Band later**, **Row above**, **Row
+  below**, **Move to sheet** and the **Sample order** list (drag samples, click
+  earlier/later buttons, or press `Alt+Up` / `Alt+Down`). Drops into the header,
+  outside the page body, or onto a locked row or sheet are refused with a reason
+  and do not enter undo history.
+- **Resize.** Drag a selected band's four edge handles to crop or expand its
+  mosaic rectangle without cutting any printed grain (grains that would leave
+  highlight in red). Drag any of its four corner handles to resize that
+  section's scale proportionally. In the side panel, set **Section scale
+  (µm/mm)** (or **Use shared scale**), fit selected bands across the page with
+  **White gap (mm)** and **Full-width bands**, or set **Sample scale (µm/mm)**
+  (or **Automatic sample scale**) for every band of that sample. **Label**,
+  **Hide** / **Show**, **Split** (with **Horizontal line**), **Join**,
+  **Separate** and **Re-pack the others** remain available for the selected
+  strip.
+- **Lock.** Click the lock button on **Sheet N** or **Row N** in the side panel,
+  or on a page card in the left strip, to lock its exact place, crop and scale.
+  Locking a sheet locks every row on it. Edits targeting a locked row or sheet
+  are refused until unlocked. **Re-run unlocked** re-runs automatic layout on
+  everything unlocked while locked rows and sheets stay put.
+- **Pages.** The left page strip lists every page thumbnail with an **Empty**
+  badge when blank, a lock button, **Add page before**, **Add page after**,
+  **Add page at end** (`+`) and **Remove**. Drag page cards (or press `Alt+Up` /
+  `Alt+Down`) to reorder sheets, or use **Add page**, **Remove page**, **Page
+  earlier** and **Page later** in the side panel. Removing a non-empty page asks
+  to **Move grains and remove page**; blank pages also offer **Remove empty
+  page**.
+- **Guides.** With **Snap** enabled in the toolbar, dragging snaps within 2 mm
+  to page body margins, page centre, and other bands' edges and centres, drawing
+  alignment guides across the page. An insertion bar shows where a row or band
+  will land, and a floating label names the target sheet or refusal reason. Hold
+  **Alt** while dragging to turn snapping off temporarily.
+- **Keys.**
+  - `1` / `2`: switch between **Grains** and **Bands** selection.
+  - Arrow keys: nudge selected bands or grains by 0.5 mm (`Shift+Arrow`: 5 mm).
+  - `Space`: pick up a focused band or grain; use Arrow keys to pick a row or
+    slot, `PageUp` / `PageDown` to pick a sheet, `Enter` to drop, and `Escape`
+    to cancel. `Shift+Space` adds a grain to the selection.
+  - `Space` + drag: pan the page view. `Alt` + drag: disable snapping.
+  - `L`: lock or unlock the focused row or page.
+  - `Delete` / `Backspace`: unplace selected grains in **Grains** mode.
+  - Focused crop handle: Arrow keys step between grain gaps (`Shift+Arrow`:
+    50 µm), `Enter` applies, `Escape` cancels. Focused corner handle: Arrow keys
+    scale by 5%.
+  - `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z`: **Undo** / **Redo**.
+  - `Shift+Cmd/Ctrl+R`: **Re-run unlocked**.
+  - `Alt+Up` / `Alt+Down`: reorder pages in the page strip or samples in
+    **Sample order**.
+  - `Escape`: clear selection or cancel the current move, split or crop.
+- **Unplaced grains.** Grains removed with **Unplace selected grains**
+  (`Delete` / `Backspace`), or new grains found after a layout was edited,
+  appear in the unplaced grains card in the side panel with **Place them** (onto
+  a new page) and **Place on unlocked pages**. A note reminds you that unplaced
+  grains are not printed, while they remain registered in the project; **Save
+  PDF** and **Print…** stay available.
+- **Undo, reset and keeping scale.** Each user action (including a drag or a
+  reset) is one undo step in **Undo** / **Redo**. **Reset layout** in the
+  toolbar (or **Back to automatic** in the side panel) drops all edits and locks
+  after confirmation and can itself be undone. Hand-edited pages keep their
+  saved scale and positions even if you change automatic print parameters later;
+  switch back to **Automatic** (or reset the layout) to apply new automatic
+  parameters.
+
+Saved edits record grain anchors (`anchors`) so that if grains are added or
+removed later, edits match the band with the largest overlap (at least half of
+surviving grains) instead of dropping; unmatched edits are reported with a
+reason. No layout edit ever changes registered spots, grain names, links,
+outlines or mount coordinates, and print registration maps every spot
+accurately after every edit.
+
+### Print tone and two-sided printing
+
+Print preview, exported PDF and paper output use the same display tone curve as
+the Area and Canvas editors. Preview renders at reduced resolution with
+selected processing included; PDF and print use full resolution. Print PNGs are
+tagged as sRGB greyscale and PDF embeds an sRGB greyscale ICC profile so
+viewers and printers interpret grey levels consistently.
+
+Because paper reflects light and ink spreads into the sheet, prints look darker
+than a backlit screen. On **Print sheets** and **Grains with spots**, the
+**Paper brightness** card (in the sidebar and in the Windows print dialog)
+compensates for this:
+
+- **Default 1.25.** **Paper brightness** is on by default with **Brightness** set
+  to **1.25** (adjustable from **1.00** to **1.80** in 0.05 steps).
+- **Print and PDF only.** It lifts only the embedded greyscale images written to
+  **Print…** and **Export PDF** / **Save PDF**. The screen preview, display tone
+  controls, stored images, vector marks and print registration never change.
+- **Off switch.** Turn **Paper brightness** off to print and export PDF with no
+  extra lift. The setting saves with the project.
+- **Test strip.** Click **Print test strip** or **Save test strip PDF** to print
+  or save an A4 calibration sheet showing synthetic grey steps and grain-like
+  texture at `g = 1.00`, `1.15`, `1.25`, `1.40` and `1.60` through the same
+  print pipeline. Compare it on paper and pick the mildest lift that keeps
+  zoning clear.
+
+On macOS and in browsers, two-sided printing is chosen in the system print
+dialog or printer preferences (choose single-sided for a grain atlas). On
+Windows, the desktop **Print sheets** dialog includes a **Two-sided** switch
+that is **off by default** (single-sided printing) and resets to off when you
+switch printers. If the chosen printer reports two-sided support, turning
+**Two-sided** on reveals **Binding edge** (**Long edge** or **Short edge**);
+otherwise the switch stays disabled with the reason shown.
 
 ## Cross-area grain ownership (`crate::ownership`)
 
@@ -576,8 +779,9 @@ of 30 µm or more outside every hull departs from the background by 6 robust σ
 
 ## Sheets (`layout::sheets`)
 
-Tabloid landscape at one scale per mount, by default chosen from the grain
-sizes ([print scale](#layout-rule-print-scale)). Only grains are
+Tabloid landscape by default, with one automatic scale per sample on default
+automatic pages or one fixed scale per mount when **Scale (µm per mm)** is set
+([print scale](#layout-rule-print-scale)). Only grains are
 printed: artifacts and duplicates are left off, and the stats count both. A print
 check (`audit`) counts grains missing from an owner band or not whole in it,
 grains owned by more than one band, and whole visible grains absent from both
@@ -607,9 +811,10 @@ the current sheet. A cut cluster may also take a height cut near that remaining
 line end, only when both panels pass the owner-count and repeated-area limits
 (5, 6). Otherwise it moves whole to the next sheet. A
 whole cluster which fits an empty body spends a new sheet instead of being cut
-to fill a partly used one. Lines mode keeps areas and pieces in reading order. Empty stretches between clusters become
-breaks marked "//" with their length. Bands of the same area on one line share one sample/area
-label, with no grain numbers.
+to fill a partly used one. Lines mode keeps areas and pieces in reading order. Empty stretches between clusters become breaks marked "//" with their length.
+In legacy lines mode (with **Repeated context strip** on), bands of the same
+area on one line share one sample/area label with no grain numbers; on default
+automatic pages, **Grain labels** is on by default.
 
 Oversized clusters are cut along x first, then along y only where each width
 piece still needs it, in the nearest empty gap at least `min(r, widest gap)`
@@ -736,9 +941,10 @@ grainatlas stitch <package> --out <package>.grainatlas --auto --polarity both \
 
 writes `exports/<package>_grain_sheets_tabloid.pdf`,
 `exports/<package>_print_registration.json` and `exports/ownership.json`.
-In the app: Layout → Print sheets.
-Print… opens the system print dialog in the desktop apps and in browsers,
-without a pop-up window.
+In the app: **Layout → Print sheets**.
+**Print…** opens the system print dialog on macOS and in browsers without a
+pop-up window, and opens the built-in **Print sheets** dialog on Windows (with
+**Two-sided** off by default and **Paper brightness**).
 
 `grainatlas sheets <project.grainatlas> --out <dir> [--paper tabloid] [--scale auto|8] [--params sheet_params.json] [--packing lines|packed] [--edits FILE] [--svg] [--title "…"] [--lab "…"]` re-renders saved mosaics and grains without stitching or segmenting. It writes the PDF, print registration and sheet stats JSON to `--out`, plus `<package>_sheet<N>.svg` with `--svg`. JSON parameters override defaults; flags override JSON. The output directory must be outside the project folder.
 

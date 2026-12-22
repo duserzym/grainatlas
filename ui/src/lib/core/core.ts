@@ -61,11 +61,13 @@ export interface Core {
   preview(areaId: string, params: AreaParams, level: number): Promise<RawImage>;
   /** One-click Auto: `params` with background leveling on and an automatic tone (stretch, CLAHE). */
   autoParams(areaId: string, params: AreaParams): Promise<AreaParams>;
+  /** Atomic pixel edit using the saved frame, regardless of pending stitch settings. */
+  renderSaved?(areaId: string, params: AreaParams, onProgress?: (p: Progress) => void): Promise<StitchSummary>;
   /** The UI's grains of an area, for per-grain tone normalisation (applies on the next recompute). */
   setGrains(areaId: string, grains: Grain[]): Promise<void>;
   /** The core's default parameters (Reset). */
   defaultParams(): Promise<AreaParams>;
-  /** Stops the running step (the area stays unstitched). */
+  /** Stops the running step, keeping the area's last committed image and saved placement. */
   cancel(): void;
   pyramidTile(areaId: string, level: number, col: number, row: number): Promise<RawImage>;
   histogram(areaId: string): Promise<Uint32Array>;
@@ -101,7 +103,8 @@ export interface Core {
   layout(params: LayoutParams, grains: Record<string, Grain[]>, spots: Spot[], labels: Label[], tone: Record<string, ToneParams>): Promise<LayoutResult>;
   pdf(pages: string[]): Promise<Uint8Array>;
   printPages(job: number): Promise<string[]>;
-  printTask(job: number, action: string, page?: number): Promise<Uint8Array>;
+  printTask(job: number, action: string, page?: number, paper?: import('../paper-brightness').PaperBrightness): Promise<Uint8Array>;
+  paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]>;
   /** Reference-image registration: pairs of [image px, mosaic um] → affine (image px → um). */
   register(pairs: [[number, number], [number, number]][]): Promise<{ matrix: [number, number, number, number, number, number]; rms_um: number; residuals_um: number[] } | null>;
   /** The atlas bundle (WORKFLOW.md 3.1) of the full project as a zip, every stitched area included. */

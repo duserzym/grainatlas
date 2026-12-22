@@ -1,3 +1,4 @@
+// Historical planner assertions explicitly use planner_version 0; v2 is tested in automatic_layout.rs.
 //! Entirely generated grains, pixels and stable ids for the strip-edit contract.
 #[path = "../examples/support/mod.rs"] mod support;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +17,7 @@ impl Fixture {
                 "bbox_um": [x-20.0,80.0,x+20.0,140.0], "centroid_um": [x,110.0], "area_um2":2400.0,
                 "eq_diameter_um":55.0,"major_um":60.0,"minor_um":40.0,"orientation_deg":0.0,"mean_intensity":0.5,"manual":true,"scale_bar_um":20.0 })).unwrap()
         }).collect();
-        Self { rec, px: vec![110; 1600*300], gs: BTreeMap::from([("A1".into(), gs)]), params: SheetParams { packing: Packing::Packed, um_per_mm: 8.0, context_um: 180.0, pad_um: 10.0, min_cluster_grains: 0, min_cut_grains: 1, enhance: Default::default(), ..Default::default() } }
+        Self { rec, px: vec![110; 1600*300], gs: BTreeMap::from([("A1".into(), gs)]), params: SheetParams { planner_version: 0, packing: Packing::Packed, um_per_mm: 8.0, context_um: 180.0, pad_um: 10.0, min_cluster_grains: 0, min_cut_grains: 1, enhance: Default::default(), ..Default::default() } }
     }
     fn areas(&self) -> Vec<SheetArea<'_>> { vec![SheetArea { rec: &self.rec, img: AreaImage { source_size_um: None, edits: None, id: "A1", name: "zr-1", sample: "zr-1", w:1600, h:300, px:&self.px, lut:std::array::from_fn(|i| i as u8), um_per_px:1.0 } }] }
     fn plan(&self) -> SheetPlan { plan_sheets(&self.params, &self.areas(), &self.gs, &Ownership::default(), &SheetMeta { package:"mount A".into(), ..Default::default() }) }
@@ -47,7 +48,7 @@ fn project_print_edits_round_trip_preserves_registered_data_and_unknown_keys() {
     let legacy=project.to_json();let reopened=Project::from_json(&legacy).unwrap();
     assert!(reopened.print_sheets.is_none());assert!(!serde_json::to_value(&reopened).unwrap().as_object().unwrap().contains_key("print_sheets"));assert_eq!(reopened.to_json(),legacy);
     let f=Fixture::new();let plan=f.plan();let (strip,band)=keys(&plan);
-    let stored=PrintEdits {version:1,params:plan.params.clone(),um_per_mm:plan.um_per_mm,edits:vec![StripEdit::Label {strip:strip.clone(),text:"zr-1".into()},split_edit(&band),StripEdit::Hide {strip}]};
+    let stored=PrintEdits {base_plan:None,anchors:vec![],version:1,params:plan.params.clone(),um_per_mm:plan.um_per_mm,edits:vec![StripEdit::Label {strip:strip.clone(),text:"zr-1".into()},split_edit(&band),StripEdit::Hide {strip}]};
     // Simulate the previously untyped extra key as it appears in an existing project.json.
     let mut old:serde_json::Value=serde_json::from_str(&legacy).unwrap();old["print_sheets"]=serde_json::to_value(&stored).unwrap();
     let typed=Project::from_json(&old.to_string()).unwrap();assert_eq!(typed.print_sheets,Some(stored.into()));assert!(!typed.extra.contains_key("print_sheets"));
@@ -86,10 +87,10 @@ fn reopened_project_replays_the_same_registration_and_survives_all_save_records(
     use grainatlas_core::project::session::Session;
     let (mut session,mut project,pixels)=support::synthetic();
     let gs=project.extra["grainatlas_ui"]["grains"].to_string();
-    let params=SheetParams {packing:Packing::Packed,um_per_mm:8.0,enhance:Default::default(),..Default::default()};let params_json=serde_json::to_string(&params).unwrap();
+    let params=SheetParams { planner_version: 0,packing:Packing::Packed,um_per_mm:8.0,enhance:Default::default(),..Default::default()};let params_json=serde_json::to_string(&params).unwrap();
     let automatic:serde_json::Value=serde_json::from_str(&session.print_sheets(&params_json,&gs,"{}").unwrap()).unwrap();
     let plan:SheetPlan=serde_json::from_value(automatic["plan"].clone()).unwrap();
-    project.print_sheets=Some(PrintEdits {version:1,params:plan.params.clone(),um_per_mm:plan.um_per_mm,edits:vec![StripEdit::AddSheet {at:1},StripEdit::Move {strip:plan.strips[0].key.clone(),sheet:1,origin_mm:Some([20.0,90.0])}]}.into());
+    project.print_sheets=Some(PrintEdits {base_plan:None,anchors:vec![],version:1,params:plan.params.clone(),um_per_mm:plan.um_per_mm,edits:vec![StripEdit::AddSheet {at:1},StripEdit::Move {strip:plan.strips[0].key.clone(),sheet:1,origin_mm:Some([20.0,90.0])}]}.into());
     let edits=serde_json::to_string(project.print_sheets.as_ref().unwrap()).unwrap();
     let before:serde_json::Value=serde_json::from_str(&session.print_plan_render(&automatic["plan"].to_string(),&edits,&gs,"{}").unwrap()).unwrap();assert!(before.get("dropped").is_none_or(|d|d.as_array().unwrap().is_empty()));assert_eq!(before["registration"]["bands"][0]["sheet"],2);
     let saved=project.to_json();
@@ -181,7 +182,7 @@ fn overlap_bounds_and_header_problems_agree_with_audit() {
 #[test]
 fn replay_reports_parameter_and_missing_key_changes() {
     let f=Fixture::new();let p=f.plan();let (strip,_)=keys(&p);let edits=vec![StripEdit::Hide {strip}];
-    let mut stored=PrintEdits {version:1,um_per_mm:p.um_per_mm,params:p.params.clone(),edits:edits.clone()};stored.params.um_per_mm=16.0;
+    let mut stored=PrintEdits {base_plan:None,anchors:vec![],version:1,um_per_mm:p.um_per_mm,params:p.params.clone(),edits:edits.clone()};stored.params.um_per_mm=16.0;
     let r=replay(&p,&stored,&f.areas(),&f.gs);assert_eq!(r.applied,0);assert_eq!(r.dropped[0].reason,"parameters changed (um_per_mm)");
     let mut changed=p.clone();changed.strips[0].key.grains_hash="removed".into();
     let r=f.apply(&changed,&edits);assert_eq!(r.dropped[0].reason,"strip no longer exists (grains or context changed)");
@@ -210,8 +211,8 @@ fn lines_drop_separators_keep_dividers_and_label_independent_strips() {
 }
 #[test]
 fn sheet_operations_require_empty_removal_and_preserve_positions() {
-    let f=Fixture::new();let p=f.plan();let bad=f.apply(&p,&[StripEdit::RemoveSheet {sheet:0}]);assert_eq!(bad.dropped[0].reason,"sheet is not empty");
-    let r=f.apply(&p,&[StripEdit::AddSheet {at:0},StripEdit::MoveSheet {from:1,to:0},StripEdit::RemoveSheet {sheet:1}]);assert_eq!(r.applied,3);assert_eq!(r.plan.strips[0].origin_mm,p.strips[0].origin_mm);assert_eq!(r.plan.sheet_bodies,p.sheet_bodies);f.check(&r.plan);
+    let f=Fixture::new();let p=f.plan();let bad=f.apply(&p,&[StripEdit::RemoveSheet {sheet:0,move_content:false}]);assert_eq!(bad.dropped[0].reason,"sheet is not empty");
+    let r=f.apply(&p,&[StripEdit::AddSheet {at:0},StripEdit::MoveSheet {from:1,to:0},StripEdit::RemoveSheet {sheet:1,move_content:false}]);assert_eq!(r.applied,3);assert_eq!(r.plan.strips[0].origin_mm,p.strips[0].origin_mm);assert_eq!(r.plan.sheet_bodies,p.sheet_bodies);f.check(&r.plan);
 }
 #[test]
 fn fixed_seed_edit_sequences_keep_exact_ownership_and_mapping() {
@@ -227,7 +228,7 @@ fn fixed_seed_edit_sequences_keep_exact_ownership_and_mapping() {
 }
 #[test]
 fn session_renders_edits_and_band_endpoint_returns_embedded_pixels() {
-    let (session,project,_)=support::synthetic();let gs=serde_json::to_string(&project.extra["grainatlas_ui"]["grains"]).unwrap();let p=SheetParams {packing:Packing::Packed,um_per_mm:8.0,enhance:Default::default(),..Default::default()};
+    let (session,project,_)=support::synthetic();let gs=serde_json::to_string(&project.extra["grainatlas_ui"]["grains"]).unwrap();let p=SheetParams { planner_version: 0,packing:Packing::Packed,um_per_mm:8.0,enhance:Default::default(),..Default::default()};
     let automatic:serde_json::Value=serde_json::from_str(&session.print_sheets(&serde_json::to_string(&p).unwrap(),&gs,"{}").unwrap()).unwrap();
     let plan:SheetPlan=serde_json::from_value(automatic["plan"].clone()).unwrap();let key=plan.strips[0].key.clone();let rect=plan.strips[0].bands[0].mosaic_rect_um;
     let edits=vec![StripEdit::Move {strip:key,sheet:0,origin_mm:Some([20.0,90.0])}];
@@ -263,7 +264,7 @@ fn cached_session_move_on_three_hundred_bands() {
         g.bbox_um=[x-4.0,y-4.0,x+4.0,y+4.0];g.centroid_um=[x,y];g.polygon_um=vec![[x-4.0,y-4.0],[x+4.0,y-4.0],[x+4.0,y+4.0],[x-4.0,y+4.0]];g
     }).collect();
     let grains=serde_json::to_string(&BTreeMap::from([("a",gs)])).unwrap();
-    let p=SheetParams {packing:Packing::Packed,um_per_mm:8.0,context_um:1.0,pad_um:0.0,min_group:1,min_cluster_grains:0,enhance:grainatlas_core::photometric::enhance::EnhanceParams {denoise:true,sharpen:true,..Default::default()},..Default::default()};
+    let p=SheetParams { planner_version: 0,packing:Packing::Packed,um_per_mm:8.0,context_um:1.0,pad_um:0.0,min_group:1,min_cluster_grains:0,enhance:grainatlas_core::photometric::enhance::EnhanceParams {denoise:true,sharpen:true,..Default::default()},..Default::default()};
     let r:SheetResult=serde_json::from_str(&session.print_sheets(&serde_json::to_string(&p).unwrap(),&grains,"{}").unwrap()).unwrap();assert_eq!(r.stats.bands,300);
     let s=&r.plan.strips[0];let edits=vec![StripEdit::Move {strip:s.key.clone(),sheet:s.sheet,origin_mm:Some([s.origin_mm[0]+0.5,s.origin_mm[1]])}];
     let start=std::time::Instant::now();let output:SheetResult=serde_json::from_str(&session.print_plan_render(&serde_json::to_string(&r.plan).unwrap(),&serde_json::to_string(&edits).unwrap(),&grains,"{}").unwrap()).unwrap();
@@ -273,7 +274,7 @@ fn cached_session_move_on_three_hundred_bands() {
 #[test]
 fn replay_detects_resolved_auto_scale_drift_and_accepts_unknown_or_roundoff() {
     let mut f=Fixture::new();f.params.um_per_mm=0.0;let p=f.plan();let (strip,band)=keys(&p);
-    let stored=PrintEdits {version:1,params:p.params.clone(),um_per_mm:p.um_per_mm,edits:vec![StripEdit::Hide {strip},StripEdit::Label {strip:p.strips[0].key.clone(),text:"area A1".into()}]};
+    let stored=PrintEdits {base_plan:None,anchors:vec![],version:1,params:p.params.clone(),um_per_mm:p.um_per_mm,edits:vec![StripEdit::Hide {strip},StripEdit::Label {strip:p.strips[0].key.clone(),text:"area A1".into()}]};
     for g in f.gs.get_mut("A1").unwrap() { g.eq_diameter_um*=2.0; }
     let changed=f.plan();assert_ne!(changed.um_per_mm,p.um_per_mm);assert_eq!(changed.params,p.params);assert_eq!(changed.strips[0].bands[0].key,band);
     let r=replay(&changed,&stored,&f.areas(),&f.gs);assert_eq!(r.applied,0);assert_eq!(r.plan,changed);assert_eq!(r.dropped.len(),2);
@@ -444,7 +445,7 @@ fn version_two_arrangement_survives_save_mirror_and_staged_pdf_geometry() {
     let params=json!({"packing":"packed","um_per_mm":8,"enhance":{"denoise":false,"sharpen":false}}).to_string();
     let initial:serde_json::Value=serde_json::from_str(&session.print_sheets(&params,&grains,"{}").unwrap()).unwrap();
     let plan:SheetPlan=serde_json::from_value(initial["plan"].clone()).unwrap();
-    let edits=PrintEdits{version:2,params:plan.params.clone(),um_per_mm:plan.um_per_mm,edits:vec![StripEdit::Arrange{},StripEdit::AddSheet{at:1},StripEdit::Transform{pieces:vec![sheets::arrange::PiecePlacement{strip:plan.strips[0].key.clone(),sheet:1,origin_mm:[20.0,80.0],scale:0.6,rotation_deg:17.5}]}]};
+    let edits=PrintEdits{base_plan:None,anchors:vec![],version:2,params:plan.params.clone(),um_per_mm:plan.um_per_mm,edits:vec![StripEdit::Arrange{},StripEdit::AddSheet{at:1},StripEdit::Transform{pieces:vec![sheets::arrange::PiecePlacement{strip:plan.strips[0].key.clone(),sheet:1,origin_mm:[20.0,80.0],scale:0.6,rotation_deg:17.5}]}]};
     let baseline=project.clone();project.print_sheets=Some(edits.clone().into());
     let reopened=Project::from_json(&project.to_json()).unwrap();assert_eq!(reopened.print_sheets,project.print_sheets);
     let mut without=reopened.clone();without.print_sheets=None;assert_eq!(without,baseline);
@@ -499,4 +500,364 @@ fn enlarged_shared_scale_key_is_measured_before_header_clamping() {
     assert!(enlarged.plan.sheet_bodies[0].header_mm>arranged.plan.sheet_bodies[0].header_mm);
     assert!(enlarged.plan.strips[0].origin_mm[1]>=enlarged.plan.sheet_bodies[0].body_rect_mm[1]);
     assert!(f.render(&enlarged.plan).problems.is_empty());
+}
+
+// Version 3 operations use only synthetic grains and immutable spot coordinates.
+use sheets::edit::{GrainDestination, LockTarget, StripAnchor};
+fn assert_v3(f: &Fixture, p: &SheetPlan) {
+    let r = f.render(p);
+    assert_eq!(r.audit, sheets::Audit{unplaced:p.unplaced.len(),..Default::default()}, "{:?}", r.problems);
+    assert!(p.left_off.is_empty());
+    let mut counts = BTreeMap::new();
+    for b in &r.registration.bands {
+        let source = p.strips.iter().find(|s| s.sheet + 1 == b.sheet && s.area == b.area && s.bands.iter().any(|band| band.grains.iter().any(|id| b.grains.iter().any(|g| g.id == *id)))).unwrap();
+        let k = sheets::sample_k(p, source);
+        for d in 0..2 { assert!(((b.sheet_rect_mm[d+2]-b.sheet_rect_mm[d])*k-(b.mosaic_rect_um[d+2]-b.mosaic_rect_um[d])).abs()<1e-7); }
+        for g in &b.grains {
+            *counts.entry((b.area.clone(),g.id)).or_insert(0) += 1;
+            // A registered spot at the source grain's centre must round-trip
+            // through the exported mapping, on its one owning band.
+            let spot = f.gs[&b.area].iter().find(|v| v.id == g.id).unwrap().centroid_um;
+            let paper = [b.sheet_rect_mm[0]+(spot[0]-b.mosaic_rect_um[0])/k,b.sheet_rect_mm[1]+(spot[1]-b.mosaic_rect_um[1])/k];
+            assert!(paper[0]>b.sheet_rect_mm[0] && paper[0]<b.sheet_rect_mm[2] && paper[1]>b.sheet_rect_mm[1] && paper[1]<b.sheet_rect_mm[3]);
+            let mount = if let Some(t) = &b.transform { sheets::arrange::point(t.paper_to_mount,paper) }
+                else { [b.mosaic_rect_um[0]+(paper[0]-b.sheet_rect_mm[0])*k,b.mosaic_rect_um[1]+(paper[1]-b.sheet_rect_mm[1])*k] };
+            for d in 0..2 { assert!((spot[d]-mount[d]).abs()<1e-8); }
+        }
+    }
+    for (area, ids) in &p.targets { for id in ids { assert_eq!(counts.get(&(area.clone(),*id)).copied().unwrap_or(0)+p.unplaced.iter().filter(|g|g.area==*area && g.grain==*id).count(),1); } }
+}
+fn pieces(f: &Fixture) -> SheetPlan {
+    let p=f.plan();let (s,b)=keys(&p);
+    let r=f.apply(&p,&[split_edit(&b),StripEdit::Separate{strip:s}]); assert!(r.dropped.is_empty()); r.plan
+}
+#[test]
+fn v3_grain_moves_own_once_merge_and_create_without_source_mutation() {
+    let f=Fixture::new();let p=pieces(&f);let source=f.gs.clone();let id=p.strips[0].bands[0].grains[1];
+    let edits=[StripEdit::MoveGrains{area:"A1".into(),grains:vec![id,id],to:GrainDestination::Strip{strip:p.strips[1].key.clone()}}];
+    let merged=f.apply(&p,&edits);assert!(merged.dropped.is_empty());assert_eq!(merged.summary.grain_moves,1);assert_v3(&f,&merged.plan);
+    assert!(merged.plan.strips[1].bands[0].grains.contains(&id));assert!(!merged.plan.strips[0].bands[0].grains.contains(&id));
+    let moved=f.apply(&merged.plan,&[StripEdit::AddSheet{at:1},StripEdit::MoveGrains{area:"A1".into(),grains:merged.plan.strips[0].bands[0].grains.clone(),to:GrainDestination::Sheet{sheet:1,origin_mm:Some([20.0,80.0])}}]);
+    assert!(moved.dropped.is_empty());assert_v3(&f,&moved.plan);assert_eq!(f.gs,source);
+    let dest=moved.plan.strips.iter().find(|s| s.sheet==1).unwrap();assert_eq!(dest.origin_mm,[20.0,80.0]);
+    assert!(!moved.plan.strips.iter().any(|s| s.key==merged.plan.strips[0].key));
+}
+#[test]
+fn v3_place_reorders_rows_and_sheets_atomically() {
+    let f=Fixture::new();let p=pieces(&f);let a=p.strips[0].key.clone();let b=p.strips[1].key.clone();
+    let edits=[StripEdit::Place{strip:a.clone(),sheet:0,row:0,index:1},StripEdit::Place{strip:b.clone(),sheet:0,row:1,index:0},StripEdit::AddSheet{at:1},StripEdit::Place{strip:a.clone(),sheet:1,row:0,index:0}];
+    for n in 1..=edits.len() { let r=f.apply(&p,&edits[..n]);assert!(r.dropped.is_empty(),"{:?}",r.dropped);assert_v3(&f,&r.plan); }
+    for (sheet,row,index) in [(9,0,0),(0,99,0),(0,0,99)] { let r=f.apply(&p,&[StripEdit::Place{strip:a.clone(),sheet,row,index}]);assert_eq!(r.plan,p);assert_eq!(r.applied,0);assert_eq!(r.summary.placements,0); }
+}
+#[test]
+fn v3_sample_scale_is_shared_and_null_restores_automatic() {
+    let f=Fixture::new();let p=pieces(&f);let sample=p.strips[0].sample.clone();
+    let r=f.apply(&p,&[StripEdit::ScaleSample{sample:sample.clone(),um_per_mm:Some(16.0)}]);assert!(r.dropped.is_empty());assert_v3(&f,&r.plan);
+    for s in &r.plan.strips { assert_eq!(sheets::sample_k(&r.plan,s),16.0); }
+    let reset=f.apply(&p,&[StripEdit::ScaleSample{sample:sample.clone(),um_per_mm:Some(16.0)},StripEdit::ScaleSample{sample:sample.clone(),um_per_mm:None}]);assert_v3(&f,&reset.plan);
+    for s in &reset.plan.strips { assert_eq!(sheets::sample_k(&reset.plan,s),8.0); }
+    for k in [0.0,-1.0,f64::NAN,f64::INFINITY] { let r=f.apply(&p,&[StripEdit::ScaleSample{sample:sample.clone(),um_per_mm:Some(k)}]);assert_eq!(r.plan,p);assert_eq!(r.dropped.len(),1); }
+}
+#[test]
+fn v3_locks_refuse_old_and_new_edits_and_rerun_is_exact() {
+    let f=Fixture::new();let p=pieces(&f);let key=p.strips[0].key.clone();
+    let locked=f.apply(&p,&[StripEdit::Lock{target:LockTarget::Strips{strips:vec![key.clone()]},locked:true}]);assert!(locked.dropped.is_empty());
+    let snapshot=serde_json::to_vec(&locked.plan.strips).unwrap();
+    let r=f.apply(&locked.plan,&[StripEdit::Rerun{}]);assert!(r.dropped.is_empty());assert_eq!(serde_json::to_vec(&r.plan.strips).unwrap(),snapshot);assert_v3(&f,&r.plan);
+    for edit in [StripEdit::Move{strip:key.clone(),sheet:0,origin_mm:Some([20.0,80.0])},StripEdit::Hide{strip:key.clone()},StripEdit::ScaleSample{sample:p.strips[0].sample.clone(),um_per_mm:Some(16.0)},StripEdit::Crop{band:p.strips[0].bands[0].key.clone(),mosaic_rect_um:p.strips[0].bands[0].mosaic_rect_um}] {
+        let r=f.apply(&locked.plan,&[edit]);assert_eq!(r.plan,locked.plan);assert_eq!(r.dropped[0].reason,"Row is locked");
+    }
+    let unlocked=f.apply(&locked.plan,&[StripEdit::Lock{target:LockTarget::Strips{strips:vec![key]},locked:false},StripEdit::Rerun{}]);assert!(unlocked.dropped.is_empty());assert_v3(&f,&unlocked.plan);
+}
+#[test]
+fn v3_sheet_lock_reserves_empty_space_and_tracks_insert_remove() {
+    let f=Fixture::new();let p=pieces(&f);let key=p.strips[1].key.clone();
+    let setup=[StripEdit::AddSheet{at:1},StripEdit::Place{strip:key.clone(),sheet:1,row:0,index:0},StripEdit::Lock{target:LockTarget::Sheet{sheet:1},locked:true}];
+    let locked=f.apply(&p,&setup);let snapshot=locked.plan.strips.iter().find(|s|s.key==key).unwrap().clone();
+    let rerun=f.apply(&locked.plan,&[StripEdit::Rerun{}]);assert_eq!(rerun.plan.strips.iter().find(|s|s.key==key),Some(&snapshot));assert_v3(&f,&rerun.plan);
+    let shifted=f.apply(&locked.plan,&[StripEdit::AddSheet{at:0}]);assert_eq!(shifted.plan.locked_sheets,vec![2]);assert_eq!(shifted.plan.strips.iter().find(|s|s.key==key).unwrap().sheet,2);
+    let removed=f.apply(&shifted.plan,&[StripEdit::RemoveSheet{sheet:0,move_content:false}]);assert_eq!(removed.plan.locked_sheets,vec![1]);assert_v3(&f,&removed.plan);
+    let refused=f.apply(&locked.plan,&[StripEdit::Place{strip:p.strips[0].key.clone(),sheet:1,row:1,index:0}]);assert_eq!(refused.dropped[0].reason,"Sheet is locked");
+}
+#[test]
+fn v3_anchors_follow_added_deleted_grains_and_reject_zero_survivors() {
+    let mut f=Fixture::new();let old=f.plan();let anchor=StripAnchor{key:old.strips[0].key.clone(),grains:old.strips[0].bands.iter().flat_map(|b|b.grains.clone()).collect()};
+    let stored=PrintEdits{base_plan:None,version:3,params:old.params.clone(),um_per_mm:old.um_per_mm,anchors:vec![anchor.clone()],edits:vec![StripEdit::Lock{target:LockTarget::Strips{strips:vec![anchor.key.clone()]},locked:true}]};
+    f.gs.get_mut("A1").unwrap().pop();let mut new=f.gs["A1"][6].clone();new.id=uuid::Uuid::from_u128(500);new.centroid_um[1]+=1.0;f.gs.get_mut("A1").unwrap().push(new);
+    let p=f.plan();assert_ne!(p.strips[0].key,anchor.key);let r=replay(&p,&stored,&f.areas(),&f.gs);assert!(r.dropped.is_empty());assert!(r.plan.strips[0].locked);assert_v3(&f,&r.plan);
+    let mut gone=stored.clone();gone.anchors[0].grains=vec![uuid::Uuid::from_u128(900)];let r=replay(&p,&gone,&f.areas(),&f.gs);assert_eq!(r.applied,0);assert!(r.dropped[0].reason.contains("no surviving"));assert_eq!(r.plan,p);
+}
+#[test]
+fn v3_serialization_promotes_only_new_ops_and_empty_reset_is_exact() {
+    let f=Fixture::new();let p=f.plan();
+    for version in [1,2] { let list=PrintEdits{base_plan:None,version,params:p.params.clone(),um_per_mm:p.um_per_mm,anchors:vec![],edits:vec![StripEdit::Label{strip:p.strips[0].key.clone(),text:"A1".into()}]};let value=serde_json::to_value(&list).unwrap();if version==1 { assert!(value.get("version").is_none()); } else { assert_eq!(value["version"],2); } }
+    let edits=vec![StripEdit::OrderSamples{samples:vec!["zr-1".into()]},StripEdit::ScaleSample{sample:"zr-1".into(),um_per_mm:Some(12.5)},StripEdit::Rerun{}];
+    let stored=PrintEdits{base_plan:None,version:1,params:p.params.clone(),um_per_mm:p.um_per_mm,anchors:vec![],edits:edits.clone()};let value=serde_json::to_value(&stored).unwrap();assert_eq!(value["version"],3);
+    let roundtrip:PrintEdits=serde_json::from_value(value).unwrap();assert_eq!(roundtrip.edits,edits);assert_eq!(f.apply(&p,&[]).plan,p);
+    assert_eq!(f.apply(&p,&edits[..2]),f.apply(&p,&roundtrip.edits[..2]));
+    let mut future=roundtrip;future.version=4;let r=replay(&p,&future,&f.areas(),&f.gs);assert_eq!(r.applied,0);assert_eq!(r.dropped.len(),3);
+}
+#[test]
+fn v3_random_edit_sequences_keep_registered_grains_and_source_coordinates() {
+    let f=Fixture::new();let p=pieces(&f);let source=serde_json::to_vec(&f.gs).unwrap();let mut edits=vec![];let mut seed=9237u64;
+    for _ in 0..36 {
+        let current=f.apply(&p,&edits);assert!(current.dropped.is_empty(),"{:?}",current.dropped);assert_v3(&f,&current.plan);
+        seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let visible:Vec<_>=current.plan.strips.iter().filter(|s| !s.hidden).collect();let s=visible[seed as usize%visible.len()];
+        let edit=match seed%5 {
+            0=>StripEdit::MoveGrains{area:s.area.clone(),grains:vec![s.bands[0].grains[0]],to:GrainDestination::Sheet{sheet:0,origin_mm:None}},
+            1=>StripEdit::ScaleSample{sample:s.sample.clone(),um_per_mm:Some(if seed&8==0 {16.0}else{8.0})},
+            2=>StripEdit::Place{strip:s.key.clone(),sheet:0,row:0,index:0},
+            3=>StripEdit::OrderSamples{samples:vec![s.sample.clone()]},
+            _=>StripEdit::Rerun{},
+        };edits.push(edit);
+    }
+    let r=f.apply(&p,&edits);assert!(r.dropped.is_empty(),"{:?}",r.dropped);assert_v3(&f,&r.plan);assert_eq!(serde_json::to_vec(&f.gs).unwrap(),source);
+}
+
+#[test]
+fn v3_multi_sample_order_scale_and_cross_sample_move_keep_one_scale_each() {
+    let mut f=Fixture::new();
+    for (i,g) in f.gs.get_mut("A1").unwrap().iter_mut().enumerate() { g.sample=Some(if i<4 {"S1"}else{"S2"}.into()); }
+    let p=f.plan();assert_eq!(p.strips.len(),2);let source=serde_json::to_vec(&f.gs).unwrap();
+    let edits=[StripEdit::OrderSamples{samples:vec!["S2".into(),"S2".into(),"unknown".into()]},StripEdit::ScaleSample{sample:"S1".into(),um_per_mm:Some(16.0)},StripEdit::MoveGrains{area:"A1".into(),grains:vec![f.gs["A1"][0].id],to:GrainDestination::Sheet{sheet:0,origin_mm:Some([20.0,140.0])}}];
+    for n in 1..=edits.len() { let r=f.apply(&p,&edits[..n]);assert!(r.dropped.is_empty(),"{:?}",r.dropped);assert_v3(&f,&r.plan);if n>1 { for s in &r.plan.strips { assert_eq!(sheets::sample_k(&r.plan,s),if s.sample=="S1" {16.0}else{8.0}); } } }
+    let reordered=f.apply(&p,&edits[..1]);assert_eq!(reordered.plan.strips.iter().find(|s|s.sample=="S2").unwrap().sheet,0);
+    let r=f.apply(&p,&[StripEdit::MoveGrains{area:"A1".into(),grains:vec![f.gs["A1"][0].id],to:GrainDestination::Strip{strip:p.strips[1].key.clone()}}]);assert_eq!(r.applied,0);assert_eq!(r.plan,p);
+    assert_eq!(source,serde_json::to_vec(&f.gs).unwrap());
+}
+#[test]
+fn v3_automatic_balanced_rerun_and_anchors_keep_locked_sample_scale() {
+    let mut f=Fixture::new();f.params.um_per_mm=0.0;
+    for (i,g) in f.gs.get_mut("A1").unwrap().iter_mut().enumerate() { g.sample=Some(if i<4 {"S1"}else{"S2"}.into()); }
+    let p=f.plan();let key=p.strips[0].key.clone();let oldk=sheets::sample_k(&p,&p.strips[0]);
+    let locked=f.apply(&p,&[StripEdit::Lock{target:LockTarget::Strips{strips:vec![key.clone()]},locked:true}]);
+    let r=f.apply(&locked.plan,&[StripEdit::OrderSamples{samples:vec!["S2".into()]},StripEdit::Rerun{}]);assert!(r.dropped.is_empty());assert_v3(&f,&r.plan);
+    let s=r.plan.strips.iter().find(|s|s.key==key).unwrap();assert_eq!(sheets::sample_k(&r.plan,s),oldk);assert_eq!(s,&locked.plan.strips[0]);
+    let stored=PrintEdits{base_plan:None,version:3,params:p.params.clone(),um_per_mm:p.um_per_mm,anchors:vec![StripAnchor{key:key.clone(),grains:p.strips[0].bands.iter().flat_map(|b|b.grains.clone()).collect()}],edits:vec![StripEdit::Lock{target:LockTarget::Strips{strips:vec![key]},locked:true}]};
+    f.gs.get_mut("A1").unwrap().remove(0);let changed=f.plan();let replayed=replay(&changed,&stored,&f.areas(),&f.gs);assert!(replayed.dropped.is_empty());assert!(replayed.plan.strips.iter().any(|s|s.locked));assert_v3(&f,&replayed.plan);
+}
+fn row_fixture() -> (Fixture,SheetPlan) {
+    let mut f=Fixture::new();f.params.paper="letter".into();f.params.spot_sizes_um=vec![5.0,10.0];f.params.context_um=1.0;f.params.min_group=0;
+    let p=f.plan();let mut p=f.apply(&p,&[StripEdit::Arrange{},StripEdit::AddSheet{at:1}]).plan;
+    assert_eq!(p.strips.len(),8);
+    for (i,s) in p.strips.iter_mut().enumerate() { s.transform=None;s.sheet=i/4;s.origin_mm=[8.0,55.0+(i%4) as f64*20.0]; }
+    (f,p)
+}
+#[test]
+fn v3_overflow_cascades_multiple_pages_and_oversized_rows_terminate() {
+    let (f,p)=row_fixture();
+    let r=f.apply(&p,&[StripEdit::ScaleSample{sample:"zr-1".into(),um_per_mm:Some(1.1)}]);
+    assert!(r.dropped.is_empty());assert!(r.plan.sheet_bodies.len()>=4,"sheets={} {:?}",r.plan.sheet_bodies.len(),r.plan.strips.iter().map(|s|(s.sheet,s.origin_mm,s.size_mm)).collect::<Vec<_>>());assert_v3(&f,&r.plan);
+    let big=f.apply(&p,&[StripEdit::ScaleSample{sample:"zr-1".into(),um_per_mm:Some(0.1)}]);
+    assert_eq!(big.plan.sheet_bodies.len(),2);assert!(big.problems.iter().any(|p|p.kind==ProblemKind::OutsideBody));assert_eq!(big.plan.targets,p.targets);
+}
+#[test]
+fn v3_overflow_skips_sheet_locks_and_locked_overflow_is_reported() {
+    let (f,p)=row_fixture();
+    // Put two rows near the footer, then enlarge only a separate, unlocked row.
+    let mut p=p;let key=p.strips[0].key.clone();let bottom=p.sheet_bodies[0].body_rect_mm[3];
+    p.strips[0].origin_mm[1]=bottom+2.0;
+    let locked=f.apply(&p,&[StripEdit::Lock{target:LockTarget::Sheet{sheet:0},locked:true}]);
+    let r=f.apply(&locked.plan,&[StripEdit::Rerun{}]);assert_eq!(r.plan.locked_sheets,vec![0]);assert_eq!(r.plan.strips.iter().find(|s|s.key==key),locked.plan.strips.iter().find(|s|s.key==key));assert!(r.problems.iter().any(|p|p.kind==ProblemKind::OutsideBody));
+}
+#[test]
+fn v3_anchor_half_overlap_boundary_and_nested_destination_are_deterministic() {
+    let mut f=Fixture::new();f.params.context_um=1.0;f.params.min_group=0;
+    let p=f.plan();let p=f.apply(&p,&[StripEdit::Arrange{}]).plan;
+    let old=StripKey{area:"A1".into(),grains_hash:"previous".into(),split:0};
+    let ids:Vec<_>=f.gs["A1"].iter().map(|g|g.id).collect();
+    let list=|seeds:Vec<uuid::Uuid>, edit:StripEdit| PrintEdits{base_plan:None,version:3,params:p.params.clone(),um_per_mm:p.um_per_mm,anchors:vec![StripAnchor{key:old.clone(),grains:seeds}],edits:vec![edit]};
+    let tied=list(ids[..2].to_vec(),StripEdit::Lock{target:LockTarget::Strips{strips:vec![old.clone()]},locked:true});let a=replay(&p,&tied,&f.areas(),&f.gs);let b=replay(&p,&tied,&f.areas(),&f.gs);assert_eq!(a,b);assert_eq!(a.applied,1);
+    let below=list(ids[..3].to_vec(),StripEdit::Lock{target:LockTarget::Strips{strips:vec![old.clone()]},locked:true});let r=replay(&p,&below,&f.areas(),&f.gs);assert_eq!(r.applied,0);assert!(r.dropped[0].reason.contains("half"));assert_eq!(r.plan,p);
+    let nested=list(ids[..1].to_vec(),StripEdit::MoveGrains{area:"A1".into(),grains:vec![ids[1]],to:GrainDestination::Strip{strip:old.clone()}});let r=replay(&p,&nested,&f.areas(),&f.gs);assert_eq!(r.applied,1);assert_v3(&f,&r.plan);
+}
+#[test]
+fn v3_row_and_sheet_locks_are_independent_and_locked_rows_refuse_destinations() {
+    let f=Fixture::new();let p=pieces(&f);let a=p.strips[0].key.clone();let b=p.strips[1].key.clone();
+    let setup=[StripEdit::Place{strip:b.clone(),sheet:0,row:1,index:0},StripEdit::Lock{target:LockTarget::Strips{strips:vec![a.clone()]},locked:true},StripEdit::Lock{target:LockTarget::Sheet{sheet:0},locked:true}];
+    let locked=f.apply(&p,&setup);assert!(locked.dropped.is_empty());
+    let row=f.apply(&locked.plan,&[StripEdit::Lock{target:LockTarget::Strips{strips:vec![a.clone()]},locked:false},StripEdit::Place{strip:a.clone(),sheet:0,row:1,index:0}]);assert_eq!(row.plan.locked_sheets,vec![0]);assert!(!row.plan.strips[0].locked);assert_eq!(row.dropped[0].reason,"Sheet is locked");
+    let sheet=f.apply(&locked.plan,&[StripEdit::Lock{target:LockTarget::Sheet{sheet:0},locked:false}]);assert!(sheet.plan.locked_sheets.is_empty());assert!(sheet.plan.strips[0].locked);
+    let blocked=f.apply(&sheet.plan,&[StripEdit::Place{strip:b.clone(),sheet:0,row:0,index:0}]);assert_eq!(blocked.dropped[0].reason,"Row is locked");assert_eq!(blocked.plan,sheet.plan);
+    let free=f.apply(&sheet.plan,&[StripEdit::Place{strip:b,sheet:0,row:2,index:0},StripEdit::Rerun{}]);assert!(free.dropped.is_empty());assert_v3(&f,&free.plan);
+}
+
+#[test]
+fn v3_rotated_flipped_area_registered_spots_survive_every_operation() {
+    use grainatlas_core::project::{AreaImageEdits,ImageEdits};
+    let (mut session,mut project)=support::print_edit();
+    let registered=project.extra["grainatlas_ui"].clone();
+    project.image_edits=Some(ImageEdits{areas:BTreeMap::from([("a".into(),AreaImageEdits{rotate_deg:90.0,flip_h:true,..Default::default()})]),..Default::default()});
+    session.load_project(&project.to_json()).unwrap();
+    let grain_json=registered["grains"].to_string();
+    let params=json!({"packing":"packed","um_per_mm":8.0,"min_cluster_grains":0,"enhance":{"denoise":false,"sharpen":false}}).to_string();
+    let output:SheetResult=serde_json::from_str(&session.print_sheets(&params,&grain_json,"{}").unwrap()).unwrap();
+    let mut p=output.plan;p.print_spots=Some(serde_json::from_value(registered["spots"].clone()).unwrap());p.print_labels=Some(Default::default());
+    let spots=p.print_spots.clone().unwrap();let key=p.strips[0].key.clone();let sample=p.strips[0].sample.clone();let area=p.strips[0].area.clone();let id=p.strips[0].bands[0].grains[0];
+    let mut edits=vec![];
+    for edit in [StripEdit::ScaleSection{strips:vec![key.clone()],um_per_mm:Some(12.5)},StripEdit::ScaleSample{sample:sample.clone(),um_per_mm:Some(10.0)},StripEdit::OrderSamples{samples:vec![sample]},StripEdit::AddSheet{at:p.sheet_bodies.len()},StripEdit::Place{strip:key.clone(),sheet:p.sheet_bodies.len(),row:0,index:0},StripEdit::MoveGrains{area,grains:vec![id],to:GrainDestination::Sheet{sheet:0,origin_mm:None}},StripEdit::Rerun{}] {
+        edits.push(edit);
+        let r:SheetResult=serde_json::from_str(&session.print_plan_render(&serde_json::to_string(&p).unwrap(),&serde_json::to_string(&edits).unwrap(),&grain_json,"{}").unwrap()).unwrap();
+        assert!(r.dropped.is_empty(),"{:?}",r.dropped);assert_eq!(r.audit,sheets::Audit::default(),"{:?}",r.problems);assert_eq!(r.plan.print_spots.as_ref(),Some(&spots));
+        for spot in &spots {
+            let owners:Vec<_>=r.registration.bands.iter().filter(|b| b.area==spot.area_id).filter(|b| {
+                let t=b.transform.as_ref().unwrap();let q=sheets::arrange::point(t.mount_to_paper,[spot.x_um,spot.y_um]);
+                q[0]>b.sheet_rect_mm[0] && q[0]<b.sheet_rect_mm[2] && q[1]>b.sheet_rect_mm[1] && q[1]<b.sheet_rect_mm[3]
+            }).collect();
+            assert!(!owners.is_empty(),"spot {} has a paper band",spot.name);
+            for b in owners { let t=b.transform.as_ref().unwrap();let paper=sheets::arrange::point(t.mount_to_paper,[spot.x_um,spot.y_um]);let mount=sheets::arrange::point(t.paper_to_mount,paper);assert!((mount[0]-spot.x_um).abs()<1e-8 && (mount[1]-spot.y_um).abs()<1e-8); }
+        }
+        assert_eq!(session.project.as_ref().unwrap().extra["grainatlas_ui"],registered);
+    }
+}
+
+#[test]
+fn v3_rerun_preserves_hand_scaled_pages_and_reports_oversize() {
+    let mut f=Fixture::new();f.params.spot_sizes_um=vec![5.0,10.0];
+    let p=f.plan();
+    let edits=[StripEdit::ScaleSample{sample:"zr-1".into(),um_per_mm:Some(1.0)},StripEdit::Rerun{}];
+    let enlarged=f.apply(&p,&edits[..1]);assert!(enlarged.problems.iter().any(|p|p.kind==ProblemKind::OutsideBody));
+    let r=f.apply(&p,&edits);assert!(r.dropped.is_empty());assert_eq!(r.plan.targets,p.targets);
+    // CONTRACT-3 protects hand-edited pages even when the explicit scale is too large.
+    assert_eq!(r.plan.strips,enlarged.plan.strips);assert_eq!(r.plan.sheet_bodies,enlarged.plan.sheet_bodies);
+    assert!(r.problems.iter().any(|p|p.kind==ProblemKind::OutsideBody));
+    let audit=f.render(&r.plan).audit;assert_eq!(audit.cut,0);assert_eq!(audit.twice,0);assert_eq!(audit.unmarked,0);for s in &r.plan.strips {assert_eq!(sheets::sample_k(&r.plan,s),1.0);}
+}
+
+/// Integration regressions use complete saved lists on the automatic plan,
+/// rather than applying a second action to an already edited preview.
+#[test]
+fn int_legacy_saved_lists_with_anchors_replay_exactly() {
+    let mut f = Fixture::new();
+    f.params.um_per_mm = 4.0;
+    let p = f.plan();
+    let anchors = p.strips.iter().map(|s| StripAnchor {
+        key: s.key.clone(), grains: s.bands.iter().flat_map(|b| b.grains.clone()).collect(),
+    }).collect::<Vec<_>>();
+    let lists = [
+        (1, vec![StripEdit::Move { strip: p.strips[0].key.clone(), sheet: 0, origin_mm: Some([20.0, 80.0]) }]),
+        (2, vec![StripEdit::Arrange {}, StripEdit::Transform { pieces: vec![arrange::PiecePlacement {
+            strip: p.strips[0].key.clone(), sheet: 0, origin_mm: [20.0, 80.0], scale: 0.5, rotation_deg: 17.5,
+        }] }]),
+    ];
+    for (version, edits) in lists {
+        let expected = f.apply(&p, &edits);
+        assert!(expected.dropped.is_empty(), "{:?}", expected.dropped);
+        let stored = PrintEdits { version, params: p.params.clone(), um_per_mm: p.um_per_mm, edits, anchors: anchors.clone(), base_plan: None };
+        let reopened: PrintEdits = serde_json::from_slice(&serde_json::to_vec(&stored).unwrap()).unwrap();
+        let actual = replay(&p, &reopened, &f.areas(), &f.gs);
+        assert!(actual.dropped.is_empty(), "{:?}", actual.dropped);
+        assert_eq!(actual.plan, expected.plan);
+        assert_eq!(f.render(&actual.plan).registration, f.render(&expected.plan).registration);
+        if version == 2 {
+            let rendered = f.render(&actual.plan);
+            let transform = rendered.registration.bands[0].transform.as_ref().unwrap();
+            assert_eq!(transform.rotation_deg, 17.5);
+            assert_eq!(transform.um_per_mm, 8.0);
+        }
+    }
+}
+
+#[test]
+fn int_v3_complete_lists_keep_both_placements_crop_scale_and_locked_rerun() {
+    let f = Fixture::new();
+    let p = f.plan();
+    let (key, band) = keys(&p);
+    let setup = vec![split_edit(&band), StripEdit::Separate { strip: key }];
+    let pieces = f.apply(&p, &setup).plan;
+    let key = pieces.strips[0].key.clone();
+    let mut crop = pieces.strips[0].bands[0].mosaic_rect_um;
+    crop[1] -= 1.0;
+    crop[2] = 640.0; // Empty gap between whole grains, outside repeated context.
+    let mut edits = setup;
+    edits.extend([
+        StripEdit::Place { strip: key.clone(), sheet: 0, row: 1, index: 0 },
+        StripEdit::Place { strip: key.clone(), sheet: 0, row: 0, index: 0 },
+        StripEdit::Crop { band: pieces.strips[0].bands[0].key.clone(), mosaic_rect_um: crop },
+        StripEdit::ScaleSample { sample: pieces.strips[0].sample.clone(), um_per_mm: Some(5.0) },
+        StripEdit::Lock { target: LockTarget::Strips { strips: vec![key.clone()] }, locked: true },
+        StripEdit::Rerun {},
+    ]);
+    let anchors = p.strips.iter().chain(&pieces.strips).flat_map(|s| {
+        std::iter::once(StripAnchor { key: s.key.clone(), grains: s.bands.iter().flat_map(|b| b.grains.clone()).collect() })
+            .chain(s.bands.iter().map(|b| StripAnchor { key: b.key.clone(), grains: b.grains.clone() }))
+    }).collect::<Vec<_>>();
+    let mut locked = None;
+    for n in 1..=edits.len() {
+        let stored = PrintEdits { version: 3, params: p.params.clone(), um_per_mm: p.um_per_mm, edits: edits[..n].to_vec(), anchors: anchors.clone(), base_plan: None };
+        let actual = replay(&p, &stored, &f.areas(), &f.gs);
+        assert!(actual.dropped.is_empty(), "prefix {n}: {:?}", actual.dropped);
+        assert_eq!(actual.applied, n);
+        assert_v3(&f, &actual.plan);
+        if n == edits.len() - 1 { locked = actual.plan.strips.iter().find(|s| s.key == key).cloned(); }
+        if n == edits.len() { assert_eq!(actual.plan.strips.iter().find(|s| s.key == key), locked.as_ref()); }
+    }
+}
+
+#[test]
+fn int_v3_grain_move_list_replays_to_zero_based_second_sheet() {
+    let f = Fixture::new();
+    let p = f.plan();
+    let (key, band) = keys(&p);
+    let mut edits = vec![split_edit(&band), StripEdit::Separate { strip: key }, StripEdit::AddSheet { at: 1 }];
+    let pieces = f.apply(&p, &edits).plan;
+    let grain = pieces.strips[0].bands[0].grains[0];
+    edits.push(StripEdit::MoveGrains { area: "A1".into(), grains: vec![grain], to: GrainDestination::Strip { strip: pieces.strips[1].key.clone() } });
+    edits.push(StripEdit::MoveGrains { area: "A1".into(), grains: vec![grain], to: GrainDestination::Sheet { sheet: 1, origin_mm: None } });
+    let stored = PrintEdits { version: 3, params: p.params.clone(), um_per_mm: p.um_per_mm, edits, anchors: vec![], base_plan: None };
+    let actual = replay(&p, &stored, &f.areas(), &f.gs);
+    assert!(actual.dropped.is_empty(), "{:?}", actual.dropped);
+    let owners = actual.plan.strips.iter().filter(|s| s.bands.iter().any(|b| b.grains.contains(&grain))).collect::<Vec<_>>();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(owners[0].sheet, 1);
+    assert_v3(&f, &actual.plan);
+}
+
+#[path = "sheet_edits/contract23.rs"]
+mod contract23;
+
+#[test]
+fn int_v3_lines_group_translation_keeps_geometry_without_arrange_references() {
+    let (_, project) = support::print_edit();
+    let gs: BTreeMap<String, Vec<Grain>> = serde_json::from_value(project.extra["grainatlas_ui"]["grains"].clone()).unwrap();
+    let px = vec![110; 1600 * 2400];
+    let areas = vec![SheetArea { rec: &project.areas[0], img: AreaImage { source_size_um: None, edits: None, id: "a", name: "A1", sample: "A1", w: 1600, h: 2400, px: &px, lut: std::array::from_fn(|i| i as u8), um_per_px: 1.0 } }];
+    let params: SheetParams = serde_json::from_value(json!({"paper":"tabloid","landscape":true,"um_per_mm":4.0,"packing":"lines","min_grain_um":0,"enhance":{"denoise":false,"sharpen":false}})).unwrap();
+    let plan = plan_sheets(&params, &areas, &gs, &Ownership::default(), &SheetMeta::default());
+    let edit = StripEdit::Transform { pieces: plan.strips.iter().take(2).map(|s| arrange::PiecePlacement {strip:s.key.clone(), sheet:s.sheet, origin_mm:[s.origin_mm[0]+0.5,s.origin_mm[1]], scale:1.0, rotation_deg:0.0}).collect() };
+    let saved = PrintEdits {version:3,params:plan.params.clone(),um_per_mm:plan.um_per_mm,edits:vec![edit],anchors:vec![],base_plan:Some(Box::new(plan.clone()))};
+    let result = sheets::replay(&plan,&saved,&areas,&gs);
+    assert!(result.dropped.is_empty(),"{:?}",result.dropped);
+    for (old, moved) in plan.strips.iter().zip(&result.plan.strips).take(2) {
+        assert!(moved.transform.is_none());
+        assert_eq!(moved.origin_mm[0],old.origin_mm[0]+0.5);
+    }
+    assert!(result.problems.is_empty(),"{:?}",result.problems);
+    // Legacy version 2 still takes the original arranged-piece path.
+    let mut legacy=saved;legacy.version=2;legacy.base_plan=None;
+    assert_eq!(sheets::replay(&plan,&legacy,&areas,&gs).dropped[0].reason,"Pieces overlap; drop refused");
+}
+
+#[test]
+fn int_38_grain_lines_plan_is_valid_at_the_session_boundary() {
+    let (mut session, mut project)=support::print_edit();
+    let template=project.extra["grainatlas_ui"]["grains"]["a"][0].clone();
+    let grains: Vec<serde_json::Value>=(0..38).map(|i| {
+        let x=100.0+(i%19) as f64*35.0;let y=160.0+(i/19) as f64*800.0;
+        let mut g=template.clone();g["id"]=json!(format!("40000000-0000-4000-8000-{:012}",i+1));g["number"]=json!(i+1);g["sample"]=json!("A1");
+        g["bbox_um"]=json!([x,y,x+20.0,y+40.0]);g["polygon_um"]=json!([[x,y],[x+20.0,y],[x+20.0,y+40.0],[x,y+40.0]]);g["centroid_um"]=json!([x+10.0,y+20.0]);g["area_um2"]=json!(800.0);g["eq_diameter_um"]=json!(32.0);g["major_um"]=json!(40.0);g["minor_um"]=json!(20.0);g
+    }).collect();
+    project.extra.get_mut("grainatlas_ui").unwrap()["grains"]["a"]=json!(grains);
+    let gs: BTreeMap<String, Vec<Grain>>=serde_json::from_value(project.extra["grainatlas_ui"]["grains"].clone()).unwrap();
+    let px=vec![110;1600*2400];
+    let areas=vec![SheetArea {rec:&project.areas[0],img:AreaImage {source_size_um:None,edits:None,id:"a",name:"A1",sample:"A1",w:1600,h:2400,px:&px,lut:std::array::from_fn(|i|i as u8),um_per_px:1.0}}];
+    let params:SheetParams=serde_json::from_value(json!({"paper":"tabloid","landscape":true,"um_per_mm":4.0,"packing":"lines","min_grain_um":0,"enhance":{"denoise":false,"sharpen":false}})).unwrap();
+    let plan=plan_sheets(&params,&areas,&gs,&Ownership::default(),&SheetMeta::default());
+    assert_eq!(plan.strips.len(),2);
+    assert!(plan.lines.as_ref().unwrap().iter().all(|l|l.strips.iter().all(|i|*i<plan.strips.len())),"{:?}",plan.lines);
+    session.load_project(&project.to_json()).unwrap();
+    let output=session.print_sheets(&serde_json::to_string(&params).unwrap(),&serde_json::to_string(&gs).unwrap(),"{}").unwrap();
+    let rendered:serde_json::Value=serde_json::from_str(&output).unwrap();
+    assert_eq!(rendered["stats"]["grains"],38);
 }

@@ -217,3 +217,112 @@ pub(super) fn step(
 
     Ok(())
 }
+
+/// Whole bright components on sparse black mounts belong to the tile that contains them
+/// furthest from its borders. Extend ownership into epoxy so a seam does not cross a grain.
+/// Both the resident and reloadable blenders consume these same compact coarse regions.
+pub(super) struct GrainRegion {
+    pub owner: i32,
+    pub depth: usize,
+    pub pixels: Vec<usize>,
+}
+pub(super) fn whole_grain_regions(grid: &Grid, owner: usize) -> Vec<GrainRegion> {
+    if grid.px.is_empty() || grid.px.iter().filter(|&&v| v < 0.08).count() * 2 < grid.px.len() {
+        return vec![];
+    }
+    let (w, h) = (grid.w, grid.h);
+    let mut seen = vec![false; w * h];
+    let mut regions = Vec::new();
+    for start in 0..w * h {
+        if seen[start] || grid.px[start] < 0.08 {
+            continue;
+        }
+        seen[start] = true;
+        let mut cells = vec![start];
+        let mut at = 0;
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        while at < cells.len() {
+            let k = cells[at];
+            at += 1;
+            let (x, y) = (k % w, k / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+            for next in [
+                x.checked_sub(1).map(|_| k - 1),
+                (x + 1 < w).then_some(k + 1),
+                y.checked_sub(1).map(|_| k - w),
+                (y + 1 < h).then_some(k + w),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !seen[next] && grid.px[next] >= 0.08 {
+                    seen[next] = true;
+                    cells.push(next);
+                }
+            }
+        }
+        let depth = x0.min(y0).min(w - 1 - x1).min(h - 1 - y1);
+        if depth == 0 || cells.len() < 4 {
+            continue;
+        }
+        let halo = depth.min(3);
+        // A rectangle also protects the grain's low-frequency pyramid support; all of it
+        // lies inside its owning tile. Tie order is stable for identical captures.
+        let pixels = (y0 - halo..=y1 + halo)
+            .flat_map(|y| {
+                (x0 - halo..=x1 + halo).map(move |x| (grid.y + y) * grid.stride + grid.x + x)
+            })
+            .collect();
+        regions.push(GrainRegion {
+            owner: owner as i32,
+            depth,
+            pixels,
+        });
+    }
+    regions
+}
+pub(super) fn order_grain_regions(regions: &mut [GrainRegion]) {
+    regions.sort_by_key(|r| (r.depth, std::cmp::Reverse(r.owner)));
+}
+
+#[cfg(test)]
+mod grain_tests {
+    use super::*;
+    #[test]
+    fn whole_grain_ownership_keeps_both_row_and_column_seams_in_epoxy() {
+        for vertical in [false, true] {
+            let (w, h) = (32, 24);
+            let mut grid = Grid {
+                x: 0,
+                y: 0,
+                w,
+                h,
+                stride: 64,
+                px: vec![0.0; w * h],
+            };
+            for y in 8..16 {
+                for x in 10..22 {
+                    grid.px[y * w + x] = 0.6;
+                }
+            }
+            let regions = whole_grain_regions(&grid, 0);
+            assert_eq!(regions.len(), 1);
+            let mut labels = vec![1i32; 64 * 32];
+            for r in regions {
+                for k in r.pixels {
+                    labels[k] = r.owner;
+                }
+            }
+            let line = if vertical { 16 } else { 12 };
+            let values: Vec<_> = if vertical {
+                (8..16).map(|y| labels[y * 64 + line]).collect()
+            } else {
+                (10..22).map(|x| labels[line * 64 + x]).collect()
+            };
+            assert!(values.iter().all(|&v| v == 0));
+        }
+    }
+}

@@ -54,13 +54,13 @@ export class PrintQuality {
     try { report(); await this.start(); if (cancelled() || !this.ready) throw new Error('cancelled'); }
     finally { unsubscribe(); }
   }
-  async pdf(progress: (p: Progress) => void, cancelled: () => boolean): Promise<Uint8Array> {
+  async pdf(progress: (p: Progress) => void, cancelled: () => boolean, paper?: import('./paper-brightness').PaperBrightness): Promise<Uint8Array> {
     await this.wait(progress, cancelled);
     if (cancelled()) throw new Error('cancelled');
     progress({ stage: 'Starting PDF', fraction: 0 });
     let finished = false;
     try {
-      await this.core.printTask(this.job, 'pdf_begin');
+      await this.core.printTask(this.job, 'pdf_begin', 0, paper);
       for (const action of ['pdf_prepare', 'pdf_page']) {
         for (let page = 0; page < this.total; page++) {
           if (cancelled()) throw new Error('cancelled');

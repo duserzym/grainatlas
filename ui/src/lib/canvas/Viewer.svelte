@@ -72,7 +72,7 @@
     extent?: { w: number; h: number };
     lut: Uint8Array;
     version?: number;
-    /** Live preview: the whole mosaic at pyramid `level`; drawn instead of the tiles while `over === version`. */
+    /** Live preview; used only as a backdrop when its pixels meet screen resolution. */
     preview?: { level: number; img: RawImage; over: number } | null;
     /** The pyramid level drawn (on change). */
     onlevel?: (level: number) => void;
@@ -137,6 +137,9 @@
   });
   let previewBmp: ImageBitmap | null = null;
   let previewFor: unknown = null;
+  let toneQuietUntil = 0;
+  let toneNotify: ReturnType<typeof setTimeout> | null = null;
+  let drawnLut: Uint8Array | null = null;
   let lastLevel = -1;
 
   // The preview as a bitmap through the display LUT (rebuilt when either changes).
@@ -152,19 +155,20 @@
     const tag = {};
     previewFor = tag;
     if(gpu){schedule();return;}
-    tileBitmap(p.img,l).then((b) => {
-      if (previewFor !== tag) {
-        b.close();
-        return;
-      }
-      previewBmp?.close();
-      previewBmp = b;
-      schedule();
-    });
+    // Preview mapping is ancillary: collapse slider bursts and let tile work win.
+    const timer = setTimeout(() => {
+      if (previewFor !== tag || (host?.checkVisibility?.() === false) ||
+        (2 ** p.level) * v.zoom * (window.devicePixelRatio || 1) > 1) return;
+      void tileBitmap(p.img,l).then((b) => {
+        if (previewFor !== tag) { b.close(); return; }
+        previewBmp?.close(); previewBmp = b; schedule();
+      });
+    }, 120);
+    return () => { clearTimeout(timer); if (previewFor === tag) previewFor = null; };
   });
   const rendered = $derived(overlayView ?? v);
-  // Keep tile detail with the frozen paint, then select final detail at settle.
-  const lodZoom = $derived(composite ? rendered.zoom : v.zoom);
+  // Image LOD and filtering follow the live camera both during and after input.
+  const lodZoom = $derived(v.zoom);
   const m = $derived(matrix(rendered));
   const delta = $derived(overlayDelta(v, rendered));
   const toolTransform = screenTransform(() => {
@@ -215,13 +219,22 @@
   function schedule() { untrack(() => imageFrame.schedule()); }
 
   function draw() {
-    if (!canvas || !cache) return;
+    if (!canvas || !cache || (host?.checkVisibility?.() === false)) return;
+    // Apply only the latest curve, once in the frame that draws it.
+    if (drawnLut !== lut) {
+      drawnLut = lut;
+      gpu?.setLut(lut); cache.setLut(lut);
+      toneQuietUntil = performance.now() + 120;
+    }
     try {
       timed('drag.image-draw', () => drawImage(cache!));
     } finally {
       ringPixels.clear();
-      ondraw?.();
-      // Deferred GPU tiles remain visible through the cached coarse fallback.
+      if (performance.now() < toneQuietUntil) {
+        if (toneNotify !== null) clearTimeout(toneNotify);
+        toneNotify = setTimeout(() => { toneNotify = null; ondraw?.(); }, 120);
+      } else ondraw?.();
+      // Only newly arriving raw tiles need additional upload frames.
       // Drain at most one preparation on each subsequent paint, even at rest.
       if (gpu?.pending) { tileScene++; schedule(); }
     }
@@ -250,22 +263,20 @@
       onlevel?.(L);
     }
     ctx.setTransform(...matrix(vv, dpr));
-    ctx.imageSmoothingEnabled = vv.zoom * dpr < 1;
+    const smooth = (level: number) => vv.zoom * dpr * 2 ** level < 1;
+    ctx.imageSmoothingEnabled = smooth(L);
     ctx.imageSmoothingQuality = 'high';
-    // Live preview: alone while it is newer than the tiles, else as a backdrop while they load.
+    // A preview may fill missing pixels only if it meets screen resolution.
     const drawPreview = () => {
-      if ((!previewBmp && !gpu) || !preview) return;
+      if ((!previewBmp && !gpu) || !preview || cache.hasPrevious ||
+        (2 ** preview.level) * vv.zoom * dpr > 1) return;
       const pic = gpu ? preview.img as RawTile : previewBmp!;
       if ('data' in pic) { pic.width = pic.w; pic.height = pic.h; }
       const f = 1 << preview.level;
-      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingEnabled = smooth(preview.level);
       ctx.drawImage(pic as ImageBitmap, 0, 0, pic.width * f, pic.height * f);
-      ctx.imageSmoothingEnabled = vv.zoom * dpr < 1;
+      ctx.imageSmoothingEnabled = smooth(L);
     };
-    if ((previewBmp || gpu) && preview && preview.over === version) {
-      drawPreview();
-      return;
-    }
     // Visible mosaic bounds.
     const corners = [toMosaic(vv, 0, 0), toMosaic(vv, size.w, 0), toMosaic(vv, 0, size.h), toMosaic(vv, size.w, size.h)];
     const x0 = Math.max(0, Math.min(...corners.map((c) => c[0])));
@@ -276,7 +287,7 @@
     const T = mosaic.tile_size;
     const span = T * (1 << L);
     const info = levels[L];
-    const eps = 0.5 / (vv.zoom * dpr); // hide hairline gaps between tiles
+    const eps = gpu ? 0 : 0.5 / (vv.zoom * dpr); // Canvas2D antialias seam coverage
     const r0 = Math.floor(y0 / span), r1 = Math.min(info.rows - 1, Math.floor(y1 / span));
     const c0 = Math.floor(x0 / span), c1 = Math.min(info.cols - 1, Math.floor(x1 / span));
     const visible: Tile[] = [];
@@ -301,6 +312,11 @@
     for (const t of coarse) get(t.area, t.level, t.col, t.row);
     const got = new Map<string, ImageBitmap | RawTile | null>();
     for (const t of visible) got.set(`${t.col}/${t.row}`, get(t.area, t.level, t.col, t.row));
+    // Both bitmap re-toning and real pixel revisions publish the whole visible
+    // set together. Until then every visible tile comes from the retained set.
+    cache.commitDisplay([...got.values()].every(Boolean));
+    if (cache.hasPrevious) for (const t of visible)
+      got.set(`${t.col}/${t.row}`, cache.peekPrevious(t.area, t.level, t.col, t.row));
     // The backdrop only while some visible tile is still loading.
     if ([...got.values()].some((b) => !b)) drawPreview();
     for (let r = r0; r <= r1; r++) {
@@ -313,12 +329,17 @@
           for (let k = L + 1; k <= maxL; k++) {
             const f = 1 << (k - L);
             const pc = Math.floor(c / f), pr = Math.floor(r / f);
-            const pb = gpu?cache.peekRaw(areaId,k,pc,pr):cache.peek(areaId, k, pc, pr);
+            const pb = cache.hasPrevious ? cache.peekPrevious(areaId,k,pc,pr)
+              : gpu ? cache.peekRaw(areaId,k,pc,pr) : cache.peek(areaId,k,pc,pr);
             if (!pb || gpu && !gpu.prepare(pb as RawTile)) continue;
             const sub = T / f;
             const sx = (c % f) * sub, sy = (r % f) * sub;
             const sw = Math.min(sub, pb.width - sx), sh = Math.min(sub, pb.height - sy);
-            if (sw > 0 && sh > 0) ctx.drawImage(pb as ImageBitmap, sx, sy, sw, sh, c * span, r * span, sw * (1 << k) + eps, sh * (1 << k) + eps);
+            if (sw > 0 && sh > 0) {
+              ctx.imageSmoothingEnabled = smooth(k);
+              ctx.drawImage(pb as ImageBitmap, sx, sy, sw, sh, c * span, r * span, sw * (1 << k) + eps, sh * (1 << k) + eps);
+              ctx.imageSmoothingEnabled = smooth(L);
+            }
             break;
           }
         }
@@ -331,23 +352,27 @@
     cache?.clear();
     untrack(()=>gpu?.clear());
     cache = new TileCache(core);
+    cache.atomic = true;
+    drawnLut = null;
     cache.rawOnly=!!untrack(()=>gpu);
     cache.onLoad = () => { tileScene++; schedule(); };
-    cache.setLut(untrack(() => lut));
     schedule();
   });
   $effect(() => {
-    if(cache)cache.rawOnly=!!gpu;
-    gpu?.setLut(lut);
-    cache?.setLut(lut);
+    if (cache) cache.rawOnly = !!gpu;
+    gpu; lut; drawnLut = null;
     schedule();
   });
   let seen = '';
+  let seenArea = '';
   $effect(() => {
     const key = `${version}/${areaId}`;
     if (key !== seen) {
-      if (seen) {cache?.clear();gpu?.clear();}
-      seen = key;
+      if (seen) {
+        if (seenArea === areaId) cache?.invalidatePixels();
+        else { cache?.clear(); gpu?.clear(); }
+      }
+      seen = key; seenArea = areaId;
     }
     schedule();
   });
@@ -369,6 +394,7 @@
     const lost = (e: Event) => {
       e.preventDefault();
       gpu = null;
+      drawnLut = null;
       fallback = true;
       if (cache) { cache.rawOnly = false; cache.clear(); }
       onrenderer?.(false);
@@ -432,6 +458,7 @@
       ringPixels.clear();
       cache?.clear();
       previewFor = null;
+      if (toneNotify !== null) clearTimeout(toneNotify);
       previewBmp?.close();
     };
   });
@@ -439,7 +466,7 @@
   // Public helpers for toolbars.
   /** Screen CSS pixels relative to the Viewer, sampling the displayed ring. */
   export function luminanceAt(sx: number, sy: number, r: number): number | null {
-    return canvas && !navigating && !cameraMoving ? timed('contrast.readback', () => ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1, ringPixels, gpu ? (x,y,w,h)=>gpu!.read(x,y,w,h) : undefined)) : null;
+    return canvas && performance.now() >= toneQuietUntil && !navigating && !cameraMoving ? timed('contrast.readback', () => ringLuminance(canvas, sx, sy, r, window.devicePixelRatio || 1, ringPixels, gpu ? (x,y,w,h)=>gpu!.read(x,y,w,h) : undefined)) : null;
   }
   export function settleOverlay() {
     navigation.cancelZoom();

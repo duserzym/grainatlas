@@ -237,7 +237,7 @@ pub fn inputs_owned(rec: &AreaRecord, tiles: Vec<Tile>) -> Inputs {
 /// Everything after the stitch, on a solved placement: photometric correction, blend, tone,
 /// pyramid. A change of correction, blending or tone re-runs only this (no re-stitch).
 #[allow(clippy::too_many_arguments)]
-pub fn finish(rec: &mut AreaRecord, imgs: Vec<Gray>, placement: Placement, params: &AreaParams, grains: &[Grain], ctl: &Ctl, clock: Clock, timings: &mut Timings,
+pub fn finish(rec: &mut AreaRecord, mut imgs: Vec<Gray>, placement: Placement, params: &AreaParams, grains: &[Grain], ctl: &Ctl, clock: Clock, timings: &mut Timings,
 ) -> crate::Result<AreaOutput> {
     let mut t0 = clock();
     let mut lap = |name: &str, timings: &mut Timings| {
@@ -246,21 +246,47 @@ pub fn finish(rec: &mut AreaRecord, imgs: Vec<Gray>, placement: Placement, param
         t0 = t;
     };
     ctl.report("photometric", 0.0);
-    let (corrected, photo) = crate::photometric::correct_ctl(&placement, &imgs, &params.photometric, ctl)?;
-    drop(imgs);
+    let (corrected, mut photo) = crate::photometric::correct_ctl(&placement, &imgs, &params.photometric, ctl)?;
     ctl.report("photometric", 1.0);
     lap("photometric", timings);
     ctl.check()?;
-    let fill = if params.photometric.background { photo.background_median } else { median_of(&corrected) };
-
-    let (linear, coverage) = crate::blend::blend(&placement, corrected, &params.blend, fill, ctl)?;
+    let fill = if params.photometric.background && !photo.plain_stitching { photo.background_median } else { median_of(&corrected) };
+    let epoxy_requested=params.photometric.epoxy_level && params.photometric.background && !params.tone.clahe;
+    let changed = corrected.iter().zip(&imgs).any(|(a,b)|a.px!=b.px);
+    let mut seam_windows = Vec::new();
+    if changed && params.photometric.grain_guard {
+        seam_windows = crate::blend::seam_windows(&placement, &corrected, &params.blend, ctl)?;
+        seam_windows.extend(crate::blend::seam_windows(&placement, &imgs, &params.blend, ctl)?);
+    }
+    let (mut linear, coverage) = crate::blend::blend(&placement, corrected, &params.blend, fill, ctl)?;
+    if changed && params.photometric.grain_guard {
+        let plain_fill = median_of(&imgs);
+        let plain_tiles=if epoxy_requested {imgs.clone()} else {std::mem::take(&mut imgs)};
+        let (plain, _) = crate::blend::blend(&placement, plain_tiles, &params.blend, plain_fill, ctl)?;
+        if crate::photometric::mosaic_grain_seam_steps_at(&placement,&plain,&linear,&seam_windows).iter()
+            .any(|e|e.corrected>e.plain+0.0001) {
+            linear=plain;
+            photo.plain_stitching=true;
+            photo.fallback=Some("Plain stitching: a grain edge was stronger after blending.".into());
+            photo.gain.fill(1.0);photo.offset.fill(0.0);photo.background_range.clear();
+            photo.overlap_rms_after=photo.overlap_rms_before;
+        }
+    }
+    if epoxy_requested && (photo.plain_stitching || photo.plain_background) {
+        let load=|i:usize|Ok(imgs[i].clone());
+        if let Some(level)=crate::photometric::epoxy::Level::fit(&placement,&load,ctl)? {
+            photo.epoxy_hist=crate::photometric::tone::histogram(&linear,Some(&coverage),4096);
+            level.apply(&mut linear,&coverage,0,&placement,&load,grains,rec.um_per_px(),ctl)?;
+        }
+    }
+    drop(imgs);
     lap("blend", timings);
     ctl.check()?;
 
     ctl.report("tone", 0.0);
     let auto_tone =
         crate::photometric::tone::auto(&linear, Some(&coverage), rec.um_per_px(), &params.tone);
-    let base = tone_base_with(&linear, &coverage, &params.tone, grains, rec.um_per_px());
+    let base = tone_base_with_hist(&linear, &coverage, &params.tone, grains, rec.um_per_px(), Some(&photo.epoxy_hist));
     let histogram = base_histogram(&base, &coverage);
     ctl.report("tone", 1.0);
     lap("tone", timings);
@@ -274,7 +300,7 @@ pub fn finish(rec: &mut AreaRecord, imgs: Vec<Gray>, placement: Placement, param
         w: linear.w,
         h: linear.h,
         um_per_px: rec.um_per_px(),
-        origin_um: [0.0, 0.0],
+        origin_um: if rec.placement.as_ref() == Some(&placement) { rec.mosaic.as_ref().map_or([0.0,0.0], |m|m.origin_um) } else { [0.0,0.0] },
         tile_size: TILE,
         format: "png".into(),
         levels: pyramid.infos(),
@@ -298,6 +324,7 @@ pub fn rebuild_heavy(
     rec: &AreaRecord,
     tiles: Vec<Tile>,
     placement: &Placement,
+    grains: &[Grain],
     ctl: &Ctl,
 ) -> crate::Result<(Gray, Vec<f32>)> {
     ctl.report("rebuilding mosaic", 0.0);
@@ -314,21 +341,31 @@ pub fn rebuild_heavy(
         progress: &progress,
     };
     let ctl = &inner;
-    let Inputs { imgs, failed, .. } = inputs_owned(rec, tiles);
+    let Inputs { mut imgs, failed, .. } = inputs_owned(rec, tiles);
     let mut placement = placement.clone();
     for (t, failed) in placement.tiles.iter_mut().zip(failed) { t.failed = failed; }
     let placement = &placement;
     ctl.check()?;
     ctl.report("photometric", 0.0);
-    let (corrected, photo) = crate::photometric::correct_ctl(placement, &imgs, &rec.params.photometric, ctl)?;
+    let (corrected, photo) = if let Some(photo) = rec.photometric.as_ref().filter(|r|r.plain_stitching) {
+        (imgs.clone(), photo.clone())
+    } else { crate::photometric::correct_ctl(placement, &imgs, &rec.params.photometric, ctl)? };
     ctl.report("photometric", 1.0);
-    drop(imgs);
-    let fill = if rec.params.photometric.background {
+    let fill = if rec.params.photometric.background && !photo.plain_stitching {
         photo.background_median
     } else {
         median_of(&corrected)
     };
-    crate::blend::blend(placement, corrected, &rec.params.blend, fill, ctl)
+    let epoxy_requested=rec.params.photometric.epoxy_level && rec.params.photometric.background && !rec.params.tone.clahe;
+    if !epoxy_requested {imgs.clear();}
+    let (mut linear,coverage)=crate::blend::blend(placement, corrected, &rec.params.blend, fill, ctl)?;
+    if epoxy_requested && (photo.plain_stitching || photo.plain_background) {
+        let load=|i:usize|Ok(imgs[i].clone());
+        if let Some(level)=crate::photometric::epoxy::Level::fit(placement,&load,ctl)? {
+            level.apply(&mut linear,&coverage,0,placement,&load,grains,rec.um_per_px(),ctl)?;
+        }
+    }
+    Ok((linear,coverage))
 }
 
 /// The 8-bit base mosaic: percentile stretch over covered pixels, then CLAHE if enabled.
@@ -340,13 +377,23 @@ pub fn tone_base(linear: &Gray, coverage: &[f32], p: &crate::photometric::TonePa
 /// (`um_per_px` of `linear`).
 pub fn tone_base_with(linear: &Gray, coverage: &[f32], p: &crate::photometric::ToneParams, grains: &[Grain], um_per_px: f64,
 ) -> Vec<u8> {
+    tone_base_with_hist(linear,coverage,p,grains,um_per_px,None)
+}
+
+/// An epoxy-only edit retains the plain histogram as its stretch reference.
+pub fn tone_base_with_hist(linear: &Gray, coverage: &[f32], p: &crate::photometric::ToneParams, grains: &[Grain], um_per_px: f64, hist:Option<&[u64]>) -> Vec<u8> {
+    let (lo,hi)=if let Some(hist)=hist.filter(|h|!h.is_empty()) {
+        let lo=crate::photometric::tone::percentile(hist,p.low_pct);
+        let hi=crate::photometric::tone::percentile(hist,p.high_pct).max(lo+1e-4);
+        (lo,hi)
+    } else {crate::photometric::tone::stretch_levels(linear,Some(coverage),p)};
     if !p.clahe && !p.grain_norm.enabled {
-        let (lo, hi) = crate::photometric::tone::stretch_levels(linear, Some(coverage), p);
         let k = 1.0 / (hi - lo);
         return linear.px.iter().map(|&v| crate::util::to_u8(((v - lo) * k).clamp(0.0, 1.0))).collect();
     }
     let mut g = linear.clone();
-    crate::photometric::tone::stretch(&mut g, Some(coverage), p);
+    let k=1.0/(hi-lo);
+    for v in &mut g.px {*v=((*v-lo)*k).clamp(0.0,1.0);}
     if p.clahe {
         crate::photometric::tone::clahe(&mut g, p.clahe_tile, p.clahe_clip);
     }
@@ -367,22 +414,30 @@ pub fn preview(small: &[Gray], placement: &Placement, params: &AreaParams, facto
     p.blend.seam_factor = (p.blend.seam_factor / k).max(1);
     p.tone.clahe_tile = (p.tone.clahe_tile / k).max(8);
     let (corrected, photo) = crate::photometric::correct(&pl, small, &p.photometric);
-    let fill = if p.photometric.background { photo.background_median } else { median_of(&corrected) };
-    let Ok((linear, coverage)) = crate::blend::blend(&pl, corrected, &p.blend, fill, &Ctl::NONE) else {
+    let fill = if p.photometric.background && !photo.plain_stitching { photo.background_median } else { median_of(&corrected) };
+    let Ok((mut linear, coverage)) = crate::blend::blend(&pl, corrected, &p.blend, fill, &Ctl::NONE) else {
         return (0, 0, Vec::new());
     };
-    let base = tone_base_with(&linear, &coverage, &p.tone, grains, um_per_px * k as f64);
+    let mut hist=Vec::new();
+    if p.photometric.epoxy_level && p.photometric.background && (photo.plain_stitching || photo.plain_background) && !p.tone.clahe {
+        let load=|i:usize|Ok(small[i].clone());
+        if let Ok(Some(level))=crate::photometric::epoxy::Level::fit(&pl,&load,&Ctl::NONE) {
+            hist=crate::photometric::tone::histogram(&linear,Some(&coverage),4096);
+            let _=level.apply(&mut linear,&coverage,0,&pl,&load,grains,um_per_px*k as f64,&Ctl::NONE);
+        }
+    }
+    let base = tone_base_with_hist(&linear, &coverage, &p.tone, grains, um_per_px * k as f64,Some(&hist));
     (linear.w, linear.h, base)
 }
 
 /// Tone-only preview from an existing output: the linear mosaic downsampled, then tone.
-pub fn preview_tone(out: &AreaOutput, tone: &crate::photometric::ToneParams, factor: usize, grains: &[Grain], um_per_px: f64) -> (usize, usize, Vec<u8>) {
+pub fn preview_tone(out: &AreaOutput, tone: &crate::photometric::ToneParams, factor: usize, grains: &[Grain], um_per_px: f64, hist:Option<&[u64]>) -> (usize, usize, Vec<u8>) {
     let k = factor.max(1);
     let lin = out.linear.downsample(k);
     let cov = Gray { w: out.linear.w, h: out.linear.h, px: out.coverage.clone() }.downsample(k).px;
     let mut t = tone.clone();
     t.clahe_tile = (t.clahe_tile / k).max(8);
-    (lin.w, lin.h, tone_base_with(&lin, &cov, &t, grains, um_per_px * k as f64))
+    (lin.w, lin.h, tone_base_with_hist(&lin, &cov, &t, grains, um_per_px * k as f64,hist))
 }
 
 /// The placement of `pl` for inputs downsampled `k` times (sizes from the small images).
@@ -405,7 +460,7 @@ pub fn scale_placement(pl: &Placement, small: &[Gray], k: usize) -> Placement {
 /// Rebuilds base, pyramid and mosaic.json after a tone change (no re-stitch).
 pub fn retone(rec: &mut AreaRecord, out: &mut AreaOutput, tone: &crate::photometric::ToneParams, grains: &[Grain],
 ) {
-    let base = tone_base_with(&out.linear, &out.coverage, tone, grains, rec.um_per_px());
+    let base = tone_base_with_hist(&out.linear, &out.coverage, tone, grains, rec.um_per_px(),rec.photometric.as_ref().map(|p|p.epoxy_hist.as_slice()));
     out.pyramid = Pyramid::build(out.linear.w, out.linear.h, base);
     out.base = out.pyramid.levels[0].1.clone();
     out.histogram = base_histogram(&out.base, &out.coverage);

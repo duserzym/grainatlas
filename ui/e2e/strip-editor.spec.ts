@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './mock-session';
-import { firstFreePlace, LABEL_MM } from '../src/lib/strip-edit';
+import { firstFreePlace } from '../src/lib/strip-edit';
 import { execFileSync } from 'node:child_process';
 import { mockServer, problems, server, projectId, mountId } from './print-fixture';
 import { readFile } from 'node:fs/promises';
@@ -24,7 +24,7 @@ async function openEditor(page: Page, packing = 'lines', fixture: SavedFixture =
   await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
   await page.getByTestId('edit-copy').click();
   await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
-  await page.getByTestId('sheet-scale').fill('4');
+  await page.getByTestId('sheet-scale').fill('3');
   await page.getByTestId('sheet-packing').selectOption(packing);
   await page.getByLabel('denoise (NLM)').uncheck();
   await page.getByLabel('sharpen', { exact: true }).uncheck();
@@ -133,7 +133,7 @@ test('a downloaded project reopens with its strip move and generating parameters
   await expect.poll(() => recoveryPrintEdits(page)).toEqual([expect.objectContaining({ edits: [expect.objectContaining({ op: 'move', sheet: 1 })] })]);
   fixture.saved = await saveProject(page);
   const saved = JSON.parse(fixture.saved);
-  expect(saved.print_sheets).toMatchObject({ params: { packing: 'packed', um_per_mm: 4 }, um_per_mm: 4, edits: [{ op: 'move', sheet: 1 }] });
+  expect(saved.print_sheets).toMatchObject({ params: { packing: 'packed', um_per_mm: 3 }, um_per_mm: 3, edits: [{ op: 'move', sheet: 1 }] });
   for (const field of ['grains', 'spots', 'labels']) expect(saved.grainatlas_ui[field]).toMatchObject(original.grainatlas_ui[field]);
   expect(saved.grainatlas_ui.grains.a).toHaveLength(original.grainatlas_ui.grains.a.length);
   expect(saved.upbdb).toEqual(original.upbdb);
@@ -141,7 +141,7 @@ test('a downloaded project reopens with its strip move and generating parameters
   await expect(page.getByTestId('edit-copy')).toHaveText('Edit');
   await page.getByTestId('edit-copy').click();
   await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
-  await expect(page.getByTestId('sheet-scale')).toHaveValue('4');
+  await expect(page.getByTestId('sheet-scale')).toHaveValue('3');
   await expect(page.getByTestId('sheet-packing')).toHaveValue('packed');
   await page.getByTestId('sheets').click();
   await renderFinished(page);
@@ -154,7 +154,7 @@ test('a downloaded project reopens with its strip move and generating parameters
   await expect(page.getByTestId('dropped-edits')).toContainText('parameters changed');
   expect(JSON.parse(await saveProject(page)).print_sheets).toEqual(saved.print_sheets);
   // Returning to the saved scale can still replay the original list before any edit.
-  await page.getByTestId('sheet-scale').fill('4'); await remakeSheets(page);
+  await page.getByTestId('sheet-scale').fill('3'); await remakeSheets(page);
   expect((await registration(page)).bands).toEqual(edited.bands);
   await page.getByTestId('sheet-scale').fill('5'); await remakeSheets(page);
   await page.getByTestId('edit-strips').check();
@@ -180,7 +180,7 @@ test('unreadable strip edits show a notice and survive saving until a new edit',
   expect(saved.print_sheets).toEqual(raw);
   expect(saved.upbdb).toEqual(original.upbdb);
   for (const field of ['grains', 'spots', 'labels']) expect(saved.grainatlas_ui[field]).toMatchObject(original.grainatlas_ui[field]);
-  await drag(page, 10, 0);
+  await drag(page, 0, 10);
   await expect(page.getByTestId('unreadable-print-edits')).toHaveCount(0);
   expect(JSON.parse(await saveProject(page)).print_sheets.edits).toEqual([expect.objectContaining({ op: 'move' })]);
   expect(unexpected).toEqual([]);
@@ -188,6 +188,10 @@ test('unreadable strip edits show a notice and survive saving until a new edit',
 
 test('drag changes only paper position; arrow keys nudge exactly and remaking replays edits', async ({ page }) => {
   await openEditor(page, 'packed');
+  // Modern frames fill the paper width. Leave room for the horizontal move.
+  await selectFirst(page);
+  await page.getByTestId('section-scale').fill('6');
+  await page.getByTestId('section-scale').press('Tab'); await renderFinished(page);
   const before = await registration(page), band = before.bands[0];
   await drag(page, 10, 0);
   const moved = sameBand(await registration(page), band);
@@ -202,9 +206,18 @@ test('drag changes only paper position; arrow keys nudge exactly and remaking re
   expect(shifted.sheet_rect_mm[0] - nudged.sheet_rect_mm[0]).toBeCloseTo(5, 6);
   await remakeSheets(page);
   expect(sameBand(await registration(page), band).sheet_rect_mm).toEqual(shifted.sheet_rect_mm);
+  const savedEdits = JSON.parse(await saveProject(page)).print_sheets;
+  // Saving also offers the database; decline it to reach the page again.
+  const offer = page.getByRole('dialog', { name: 'Sync to database' });
+  await offer.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(offer).toHaveCount(0);
   await page.getByTestId('sheet-scale').fill('5');
-  await remakeSheets(page);
-  await expect(page.getByTestId('dropped-edits')).toContainText('parameters changed');
+  // Hand-edited pages keep their scale, so the picture itself may stay the same.
+  await page.getByTestId('sheets').click(); await renderFinished(page);
+  await expect(page.getByTestId('retained-edits')).toContainText('Parameters changed (scale)');
+  await expect(page.getByTestId('dropped-edits')).toHaveCount(0);
+  expect(sameBand(await registration(page), band)).toEqual(shifted);
+  expect(JSON.parse(await saveProject(page)).print_sheets).toEqual(savedEdits);
 });
 
 test('a strip drops on another page thumbnail at the first free place', async ({ page }) => {
@@ -224,8 +237,13 @@ test('a strip drops on another page thumbnail at the first free place', async ({
   const block = before.strip_blocks[0].rect_mm;
   const expected = firstFreePlace(before.sheet_bodies[1].body_rect_mm, [block[2] - block[0], block[3] - block[1]], before.strip_blocks.filter((b: any) => b.sheet === 2).map((b: any) => b.rect_mm));
   expect(expected).not.toBeNull();
-  expect(after.sheet_rect_mm[0]).toBeCloseTo(expected![0], 5);
-  expect(after.sheet_rect_mm[1] - LABEL_MM).toBeCloseTo(expected![1], 5);
+  // Frames contain centred image crops; compare block placement and preserve
+  // the crop's measured offset rather than assuming a legacy label row.
+  const placedBlock = after.frame_rect_mm ?? after.sheet_rect_mm;
+  expect(placedBlock[0]).toBeCloseTo(expected![0], 5);
+  expect(placedBlock[1]).toBeCloseTo(expected![1], 5);
+  expect(after.sheet_rect_mm[0] - placedBlock[0]).toBeCloseTo(band.sheet_rect_mm[0] - (band.frame_rect_mm ?? block)[0], 5);
+  expect(after.sheet_rect_mm[1] - placedBlock[1]).toBeCloseTo(band.sheet_rect_mm[1] - (band.frame_rect_mm ?? block)[1], 5);
 });
 
 test('crop previews grains in red and counts exactly those left off', async ({ page }) => {

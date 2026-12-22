@@ -48,6 +48,8 @@ const ops: Record<string, Handler> = {
     JSON.parse(s().stitch(areaId, JSON.stringify(params), (stage: string, fraction: number) => post({ id, progress: { stage, fraction } }), () => false)),
   recompute: ({ areaId, params }, id) =>
     JSON.parse(s().recompute(areaId, JSON.stringify(params), (stage: string, fraction: number) => post({ id, progress: { stage, fraction } }), () => false)),
+  renderSaved: ({ areaId, params }, id) =>
+    JSON.parse(s().render_saved(areaId, JSON.stringify(params), (stage: string, fraction: number) => post({ id, progress: { stage, fraction } }), () => false)),
   preview: ({ areaId, params, level }) => img(s().preview(areaId, JSON.stringify(params), level)),
   autoParams: ({ areaId, params }) => JSON.parse(s().auto_params(areaId, JSON.stringify(params))),
   setGrains: ({ areaId, grains }) => s().set_grains(areaId, JSON.stringify(grains)),
@@ -87,7 +89,8 @@ const ops: Record<string, Handler> = {
   layout: ({ params, grains, spots, labels, tone }) =>
     JSON.parse(s().layout(JSON.stringify(params), JSON.stringify(grains), JSON.stringify(spots), JSON.stringify(labels), JSON.stringify(tone))),
   printPages: ({ job }) => JSON.parse(new TextDecoder().decode(s().print_task(job, 'full', 0))).pages,
-  printTask: ({ job, action, page }) => s().print_task(job, action, page),
+  printTask: ({ job, action, page, paper }) => s().print_task_with_paper(job, action, page, JSON.stringify(paper ?? null)),
+  paperOutput: ({ pages, settings }) => JSON.parse(wasm.paper_output(JSON.stringify(pages), JSON.stringify(settings))),
   pdf: ({ pages }) => wasm.pdf_from_svgs(JSON.stringify(pages)),
   register: ({ pairs }) => JSON.parse(wasm.register(JSON.stringify(pairs))),
   atlasZip: ({ project, options }) => s().atlas_zip(JSON.stringify(project), JSON.stringify(options)),

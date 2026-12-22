@@ -102,7 +102,22 @@ it('uses physical paper dimensions and releases viewport clipping only for print
   const print = css.slice(css.indexOf('@media print'));
   for (const rule of ['height: auto !important', 'min-height: 0 !important', 'max-height: none !important',
     'overflow: visible !important', 'body > :not(#ga-print-root) { display: none !important; }',
-    '#ga-print-root { display: block !important; }', 'width: 431.8mm', 'height: 279.4mm', 'break-after: page']) {
+    '#ga-print-root { display: block !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }', 'width: 431.8mm', 'height: 279.4mm', 'break-after: page']) {
     expect(print).toContain(rule);
   }
+});
+
+it('submits one native job with one SVG per input page and no blank or facing-page insertion', async () => {
+  const { root, win } = printEnvironment();
+  const pages = ['<svg id="p1"/>', '<svg id="p2"/>', '<svg id="p3"/>'];
+  const doc = createPrintDocument(pages, [210, 297]);
+  const submit = vi.fn(async () => {});
+  await doc.print('Synthetic sheets', submit);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(win.print).not.toHaveBeenCalled();
+  expect(root.innerHTML.match(/<svg\b/g)).toHaveLength(3);
+  const css = printDocumentCss([210, 297]);
+  expect(css).not.toMatch(/(?:break-(?:before|after)|page-break-(?:before|after)):\s*(?:left|right|recto|verso)/);
+  expect(css).toContain('svg:last-child { break-after: auto; page-break-after: auto; }');
+  doc.cleanup();
 });
