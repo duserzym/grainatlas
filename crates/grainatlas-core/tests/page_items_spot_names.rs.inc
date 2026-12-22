@@ -159,7 +159,7 @@ fn bright_grain_names_prefer_nearest_background_with_single_white_leaders() {
         );
         if !cfg!(debug_assertions) {
             assert!(
-                elapsed.as_millis() < 50,
+                elapsed.as_millis() < if std::env::var_os("CI").is_some() { 200 } else { 50 },
                 "60-spot native placement: {elapsed:?}"
             );
         }

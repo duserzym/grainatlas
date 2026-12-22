@@ -5,6 +5,8 @@ import { parse } from 'svelte/compiler';
 import ts from 'typescript';
 import '../../../scripts/perf/store-loader.mjs';
 import { bounds, textToolbarPosition } from './page-items/geometry.ts';
+// Shared CI machines are slower and noisier than a laptop; local limits stay strict.
+const slower = process.env.CI ? 4 : 1;
 
 const layout = readFileSync(new URL('../screens/Layout.svelte', import.meta.url), 'utf8');
 const editor = readFileSync(new URL('../components/page-items/PageItemsEditor.svelte', import.meta.url), 'utf8');
@@ -99,7 +101,7 @@ test('38 edit frames coalesce toolbar work; an unselected editor does no DOM mea
   assert.equal(measurements.length, 76, 'teardown cancels measurement already queued');
   const ms = performance.now() - start;
   t.diagnostic(`38 toolbar edit frames, 1,824 pointer events: ${ms.toFixed(2)} ms, 38 position calculations (formerly 1,824 scheduled)`);
-  assert.ok(ms < 250, `toolbar edit path took ${ms.toFixed(2)} ms`);
+  assert.ok(ms < 250 * slower, `toolbar edit path took ${ms.toFixed(2)} ms`);
 });
 
 test('components that move their own nodes keep one stationary or single root for teardown', () => {

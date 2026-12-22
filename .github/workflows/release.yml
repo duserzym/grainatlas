@@ -64,7 +64,7 @@ jobs:
       - name: Desktop system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf poppler-utils
       - uses: ./grainatlas/.github/actions/release-setup
       - name: All required checks
         env:
