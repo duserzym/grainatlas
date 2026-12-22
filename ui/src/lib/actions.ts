@@ -1,3 +1,5 @@
+import { appStorage } from './app-storage';
+import { readDefault } from './page-items/model';
 import { baseTone } from './tone-controls';
 import { printCache } from './print-cache';
 import { flushWrites } from './deferred-writes';
@@ -311,6 +313,7 @@ async function adoptPackageState(app: AppState, info: PackageInfo, fromFolder: P
     }
   }
   app.project = JSON.parse(await core.projectJson());
+  if (!saved && app.project && !app.readOnly) { const design=readDefault(appStorage); if(design) app.project.print_items=design; }
   if (saved) {
     app.adopt(saved);
     app.settings = { ...app.settings, ...(saved.settings ?? {}), area_patterns: app.project!.settings.area_patterns ?? {}, spot_cursor_colour: app.project!.settings.spot_cursor_colour, outline_margin_um: app.project!.settings.outline_margin_um, outline_smooth: app.project!.settings.outline_smooth };

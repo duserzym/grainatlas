@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { compileModule } from 'svelte/compiler';
+import ts from 'typescript';
+import '../../../scripts/perf/store-loader.mjs';
+import { syncFixture } from '../../../scripts/perf/sync-fixture.ts';
+import { emptyItems, patchItems } from './page-items/model.ts';
+const { current } = await import('./store.svelte.ts');
+const source = readFileSync(new URL('../components/StripEditor.svelte', import.meta.url), 'utf8');
+const section = (start, end) => {
+  const a=source.indexOf(start),b=source.indexOf(end,a);
+  assert.ok(a>=0&&b>a,start);return source.slice(a,b);
+};
+const harness = `
+import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
+import { withItems } from '${new URL('./page-items/adapter.ts',import.meta.url).href}';
+import { StripHistory, proposeLayoutEdits, readPrintEdits, makePrintEdits, storePrintEdits } from '${new URL('./strip-edit.ts',import.meta.url).href}';
+export function createTransactions(app,base,renderer){
+ let result={plan:base,pages:['page']},disposed=false,busy=false,revision=0;
+ const unsupportedDesign=false;
+ const history=new StripHistory(),placement=true,editorState={arrange:false};
+ const onpending=()=>{},announce=()=>{},onrefused=reason=>refusals.push(reason),refusals=[];
+ const onresult=r=>result=r,onchange=()=>{storePrintEdits(app,base,history.edits,result.plan,true);app.persist();};
+ app.core=Promise.resolve({printPlanRender:renderer,printSheets:(params)=>renderer({...base,params},[])});
+ app.run=async(_label,fn)=>fn();
+ ${section('  let queue:', '  function edit(')}
+ ${section('  export function setPageDesign(', '  function selectMany(').replaceAll('export function','function')}
+ ${section('  function commitItems(', '  async function replay(')}
+ ${section('  async function replay(', '  async function restore(')}
+ return {commitItems,setPageDesign,setPrintDisplay,replay,settled:()=>queue,get refusals(){return refusals;}};
+}`;
+const js=ts.transpileModule(harness,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText;
+const compiled=compileModule(js,{filename:'page-items-transactions.svelte.ts',generate:'client'}).js.code.replaceAll("'svelte/internal/client'",JSON.stringify(import.meta.resolve('svelte/internal/client')));
+const {createTransactions}=await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const strip={area:'a',grains_hash:'synthetic-band',split:0};
+const base=()=>({params:{planner_version:3,margin_mm:8},um_per_mm:8,paper_mm:[210,297],sheet_bodies:[{body_rect_mm:[8,40,202,285]}],strips:[{key:strip,area:'a',sample:'A',sheet:0,row:0,labelled:true,origin_mm:[8,40],size_mm:[50,20],bands:[]}]});
+const json=v=>JSON.parse(JSON.stringify(v));
+function setup(renderer,plan=base()){
+ const app=current(),project=syncFixture();app.loadingProject=true;app.project=project;app.adopt(project);app.clearHistory();app.viewMode=false;app.persist=()=>{};
+ const registered=json({grains:app.grains,spots:app.spots,labels:app.labels});
+ return {app,registered,editor:createTransactions(app,plan,renderer)};
+}
+const design=()=>patchItems(emptyItems(),['title'],{runs:[{text:'Print words'}]},'a:1','all');
+const move={op:'move',strip,sheet:0,origin_mm:[20,40]};
+test('text is durable before redraw and the eventual render shares a single project undo step',async()=>{
+ let finish,started;const began=new Promise(resolve=>started=resolve);
+ const {app,editor,registered}=setup((plan)=>new Promise(resolve=>{finish=()=>resolve({plan,pages:['new'],dropped:[]});started();}));
+ const pending=editor.commitItems(design());await began;
+ assert.deepEqual(json(app.project.print_items),design());assert.equal(app.dirty,true);assert.equal(app.canUndo,true);
+ finish();await pending;app.undo();assert.equal(app.project.print_items,undefined);assert.equal(app.canUndo,false);
+ assert.deepEqual(json({grains:app.grains,spots:app.spots,labels:app.labels}),registered);
+});
+test('an accepted mixed move commits the band recipe and item design as one undo step',async()=>{
+ const {app,editor}=setup(async(plan,input)=>{const next=structuredClone(plan);for(const op of input.edits??input)if(op.op==='move')next.strips[0].origin_mm=op.origin_mm;return {plan:next,pages:['new'],dropped:[]};});
+ await editor.commitItems(design(),[move]);assert.deepEqual(json(app.project.print_items),design());assert.equal(app.project.print_sheets.edits[0].op,'move');
+ app.undo();assert.equal(app.project.print_items,undefined);assert.equal(app.project.print_sheets,undefined);assert.equal(app.canUndo,false);
+});
+test('a refused mixed move restores the accepted export job and never checkpoints item changes',async()=>{
+ const calls=[];const {app,editor}=setup(async(plan,input)=>{const edits=input.edits??input;calls.push({plan:json(plan),edits:json(edits)});return {plan,pages:['page'],dropped:edits.length?[{index:0,reason:'Synthetic refusal'}]:[]};});
+ await editor.commitItems(design(),[move]);assert.equal(calls.length,2);assert.equal(calls[1].plan.params.print_items,undefined);assert.deepEqual(calls[1].edits,[]);
+ assert.equal(app.project.print_items,undefined);assert.equal(app.canUndo,false);assert.deepEqual(editor.refusals,['Synthetic refusal']);
+});
+test('locked mixed selections never render or change the project',async()=>{
+ let calls=0;const plan=base();plan.locked_sheets=[0];const {app,editor}=setup(async()=>{calls++;throw new Error('Should not render');},plan);
+ await editor.commitItems(design(),[move]);assert.equal(calls,0);assert.equal(app.project.print_items,undefined);assert.equal(app.canUndo,false);assert.deepEqual(editor.refusals,['Sheet is locked']);
+});
+
+test('spots and grain-number switches persist as one undoable print-only transaction',async()=>{
+ const plan=base();plan.params.template='strip';plan.params.spots='placed';plan.params.grain_labels=false;
+ const {app,editor,registered}=setup(async()=>{throw new Error('No rendering in a settings transaction');},plan);
+ await editor.setPrintDisplay({spots:'none',grain_labels:true});
+ assert.equal(app.project.print_sheets.params.spots,'none');assert.equal(app.project.print_sheets.params.grain_labels,true);
+ assert.deepEqual(json({grains:app.grains,spots:app.spots,labels:app.labels}),registered);
+ app.undo();assert.equal(app.project.print_sheets,undefined);assert.equal(app.canUndo,false);
+ app.redo();assert.equal(app.project.print_sheets.params.spots,'none');assert.equal(app.project.print_sheets.params.grain_labels,true);
+});
+
+test('undoing the first display change redraws fresh defaults even after the automatic base was refreshed',async()=>{
+ const plan=base();plan.params.template='strip';plan.params.spots='none';plan.params.grain_labels=true;
+ const {app,editor}=setup(async(plan)=>({plan,pages:['restored'],dropped:[]}),plan);
+ await editor.setPrintDisplay({spots:'none',grain_labels:true});app.undo();
+ const restored=await editor.replay([]);
+ assert.equal(restored.plan.params.spots,'placed');assert.equal(restored.plan.params.grain_labels,false);
+});
+test('legacy replay defaults keep its original spots and grain-number output',async()=>{
+ const plan=base();plan.params.planner_version=0;delete plan.params.template;
+ const {editor}=setup(async(plan)=>({plan,pages:['legacy'],dropped:[]}),plan);
+ const restored=await editor.replay([]);
+ assert.equal(restored.plan.params.spots,'none');assert.equal(restored.plan.params.grain_labels,true);
+});
+
+test('Full / Short names survive project save, reopen, undo and redraw without touching registered names',async()=>{
+ const plan=base();plan.params.template='strip';
+ const {app,editor,registered}=setup(async(plan)=>({plan,pages:['redrawn'],dropped:[]}),plan);
+ await editor.setPrintDisplay({spots:'placed',spot_names:'short',grain_labels:false});
+ const saved=JSON.parse(JSON.stringify(app.project));
+ assert.equal(saved.print_sheets.params.spot_names,'short');
+ assert.deepEqual(json({grains:app.grains,spots:app.spots,labels:app.labels}),registered);
+ assert.equal((await editor.replay([])).plan.params.spot_names,'short');
+ app.undo();assert.equal((await editor.replay([])).plan.params.spot_names,'full');
+ app.redo();assert.equal((await editor.replay([])).plan.params.spot_names,'short');
+ app.loadingProject=true;app.project=saved;app.adopt(saved);app.clearHistory();
+ assert.equal((await editor.replay([])).plan.params.spot_names,'short');
+ await editor.setPrintDisplay({spot_names:'full'});
+ assert.equal((await editor.replay([])).plan.params.spot_names,'full');
+ assert.deepEqual(json({grains:app.grains,spots:app.spots,labels:app.labels}),registered);
+});
+
+test('replay refreshes live saved-project spots and respects a later authoritative empty list',async()=>{
+ const plan=base();plan.params.template='strip';plan.print_spots=[];
+ const {app,editor,registered}=setup(async(plan)=>({plan,pages:['spots'],dropped:[]}),plan);
+ assert.ok(registered.spots.length>0);
+ const restored=await editor.replay([]);
+ assert.deepEqual(structuredClone(restored.plan.print_spots),registered.spots);
+ assert.deepEqual(structuredClone(restored.plan.print_labels),json(app.printLabels));
+ app.spots=[];
+ assert.deepEqual((await editor.replay([])).plan.print_spots,[]);
+ assert.equal(restored.plan.params.spots,'placed');
+});

@@ -1,3 +1,4 @@
+import { transportSnapshot } from './core/transport.ts';
 import type { Grain, PrintEdits, Project, SheetBand, SheetPlan, SheetRect, SheetStrip, StripEdit, StripKey } from './core/types.ts';
 import { keepProjectPrint } from './project-print.ts';
 import { bounds as affineBounds, pieceMatrix, pieceRect } from './arrange.ts';
@@ -167,7 +168,17 @@ export function retainedSheetParameters(rendered: SheetPlan, automatic: SheetPla
 export function storePrintEdits(app: { project: Project | null; readOnly: boolean; dirty: boolean }, plan: SheetPlan, edits: StripEdit[], current: SheetPlan = plan, modern = false) {
   if (!app.project || app.readOnly) return;
   if (edits.length) app.project.print_sheets = makePrintEdits(plan, edits, current, readPrintEdits(app.project.print_sheets)?.anchors, modern);
-  else delete app.project.print_sheets;
+  else {
+    const previous = readPrintEdits(app.project.print_sheets);
+    const template = !!plan.params.template;
+    const defaults = {spots:template?'placed':'none', spot_names:'full', grain_labels:!template};
+    const display = Object.fromEntries(Object.entries(defaults).flatMap(([key, value]) => {
+      const saved = previous?.params[key as keyof typeof defaults];
+      return saved !== undefined && saved !== value ? [[key, saved]] : [];
+    }));
+    if (Object.keys(display).length) app.project.print_sheets = {version:3, params:{...transportSnapshot(plan.params), ...display}, um_per_mm:plan.um_per_mm, edits:[]};
+    else delete app.project.print_sheets;
+  }
   app.dirty = true;
 }
 
@@ -189,7 +200,7 @@ export class StripHistory {
   get count() { return this.edits.length; }
   load(edits: StripEdit[]) {
     if (JSON.stringify(this.edits) === JSON.stringify(edits)) return;
-    this.edits = structuredClone(edits); this.past = []; this.future = [];
+    this.edits = transportSnapshot(edits); this.past = []; this.future = [];
   }
   push(edit: StripEdit) { this.past.push(this.edits); this.edits = [...this.edits, edit]; this.future = []; }
   undo() { const next = this.past.pop(); if (next) { this.future.push(this.edits); this.edits = next; } }
@@ -355,7 +366,7 @@ export async function proposeLayoutEdits<T extends { dropped?: { index: number; 
 ): Promise<{ refused: string; result?: T } | { edits: StripEdit[]; result: T } | null> {
   if (!actions.length) return null;
   for (const action of actions) { const refused = editRefusal(plan, action); if (refused) return { refused }; }
-  const next = [...edits, ...structuredClone(actions)];
+  const next = [...edits, ...transportSnapshot(actions)];
   const result = await replay(next);
   if (!result) return null;
   // A new operation must not silently invalidate an earlier accepted action.

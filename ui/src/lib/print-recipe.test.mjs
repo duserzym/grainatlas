@@ -18,6 +18,7 @@ const recipes=[
   {version:2,params:{packing:'packed'},um_per_mm:8,edits:[{op:'arrange'},{op:'transform',pieces:[{strip:key,sheet:0,origin_mm:[20,80],scale:0.6,rotation_deg:17.5}]}]},
   {version:99,edits:[{op:'future',keep:true}]},null,
   {params:{packing:'packed'},um_per_mm:4,edits:[{op:'future_edit',value:['zr-1',42]}]},
+  {version:3,params:{template:'strip',spots:'placed',spot_names:'short',grain_labels:false},um_per_mm:8,edits:[]},
 ];
 const project=recipe=>({uuid:'synthetic',package:{name:'mount A'},areas:[],print_sheets:structuredClone(recipe),grainatlas_ui:{grains:{},spots:[],labels:[]}});
 const draft=()=>({uuid:'synthetic',name:'mount A',server:'https://recipe.test',mount:'mount',base_revision:1,base:emptyElements(),changes:{spots:0,grains:0,labels:0},pending:null,pixels_base:null,source_keys:[]});
@@ -100,6 +101,7 @@ test('print settings and project header details survive reset, core refresh and 
     const s=storage(),p=proxy(project(recipes[2]));
     storePaperBrightness(p,{enabled,gamma:1.6});
     p.print_settings.future_option={value:42};
+    p.print_items={version:99,opaque:'keep'};
     p.sample_metadata={synthetic:{header:'Synthetic detail'}};
     const d={...draft(),...draftPrintRecipe(p,draft())};
     assert.deepEqual(Object.keys(d.print_recipe).sort(),[...PROJECT_PRINT_KEYS].sort(),'one list captures all project print keys');
@@ -111,8 +113,9 @@ test('print settings and project header details survive reset, core refresh and 
     const refreshed=keepPrintEdits({uuid:p.uuid},reopened);
     for(const key of PROJECT_PRINT_KEYS)assert.deepEqual(refreshed[key],reopened[key]);
     delete reopened.print_sheets;
+    delete reopened.print_items;
     const reset={...d,...draftPrintRecipe(reopened,d)};
-    assert.deepEqual(reset.print_recipe,{print_settings:d.print_recipe.print_settings,sample_metadata:d.print_recipe.sample_metadata});
+    assert.deepEqual(reset.print_recipe,{print_items_reset:true,print_settings:d.print_recipe.print_settings,sample_metadata:d.print_recipe.sample_metadata});
     assert.deepEqual(draftPrintRecipe({uuid:p.uuid},d).print_recipe,reset.print_recipe,'missing additive fields cannot turn a page reset into a settings reset');
     writeDraft(reset,s);
     const afterReset=keepDraftPrintRecipe(project(recipes[2]),readDraft(p.uuid,s),s);

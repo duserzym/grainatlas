@@ -197,6 +197,7 @@ pub(super) fn admit_new(
         s.hidden = false;
         s.neighbours.clear();
         s.bands = vec![SheetBand {
+            item_id: None,
             key,
             offset_mm: 0.0,
             grains: vec![item.grain],

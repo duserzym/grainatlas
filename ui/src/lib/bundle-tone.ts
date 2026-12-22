@@ -1,3 +1,4 @@
+import { transportSnapshot } from './core/transport.ts';
 import { DISPLAY_DEFAULTS } from './tone-controls.ts';
 import { displayTone } from './project-tone.ts';
 import type { AreaParams, Project, ToneParams } from './core/types.ts';
@@ -34,7 +35,7 @@ export function overlayFor(project: Project, id: string, sha256: string): { curv
   const overlay = storedBundleTones(project)[id];
   const state = (project.grainatlas_ui as { tone_defaults?: { own: string[]; default: ToneParams | null } } | undefined)?.tone_defaults;
   const inherited = state?.default && !state.own.includes(id) ? state.default : neutralTone();
-  const current = structuredClone(overlay?.on_sha256 === sha256 ? overlay : { curve: neutralTone(), display: inherited });
+  const current = transportSnapshot(overlay?.on_sha256 === sha256 ? overlay : { curve: neutralTone(), display: inherited });
   if (state && !state.own.includes(id)) current.display = { ...current.display, ...displayTone(inherited) };
   return current;
 }
@@ -43,17 +44,17 @@ export function overlayFor(project: Project, id: string, sha256: string): { curv
 export function saveBundleTones(project: Project, bundle: BundleSources | null, params: Record<string, AreaParams>, tone: Record<string, ToneParams>, adopted: Project): void {
   const ui = project.grainatlas_ui as { tone: Record<string, ToneParams>; bundle_tone?: BundleTones };
   const rawDisplays = (adopted.grainatlas_ui as { tone?: Record<string, ToneParams> } | undefined)?.tone ?? {};
-  ui.tone = { ...structuredClone(rawDisplays), ...ui.tone };
-  const overlays = structuredClone(storedBundleTones(adopted));
+  ui.tone = { ...transportSnapshot(rawDisplays), ...ui.tone };
+  const overlays = transportSnapshot(storedBundleTones(adopted));
   if (bundle) for (const a of project.areas) {
     const source = bundle[a.id];
     if (!source) continue;
-    a.params.tone = structuredClone(source.rawCurve);
-    ui.tone[a.id] = structuredClone(source.rawDisplay);
+    a.params.tone = transportSnapshot(source.rawCurve);
+    ui.tone[a.id] = transportSnapshot(source.rawDisplay);
     const curve = params[a.id].tone;
     const display = tone[a.id] ?? curve;
     if (isNeutral(curve) && isNeutral(display)) delete overlays[a.id];
-    else overlays[a.id] = { curve: structuredClone(curve), display: structuredClone(display), on_sha256: source.sha256 };
+    else overlays[a.id] = { curve: transportSnapshot(curve), display: transportSnapshot(display), on_sha256: source.sha256 };
   }
   if (Object.keys(overlays).length) ui.bundle_tone = overlays;
   else delete ui.bundle_tone;

@@ -6,6 +6,8 @@
 import type { Core, PackageFile, RawImage } from './core';
 import type { AreaParams, EditOp, AreaRegistration, BundleOptions, Fiducial, Grain, LaserAdapterInfo, LaserFit, Published, LayoutParams, LayoutResult, LooseSpec, MosaicJson, OpenResult, Ownership, PackageInfo, Progress, Project, SegmentParams, OutlinePad, WholeParams, WholeResult, SheetParams, SheetResult, SheetPlan, StripEdit, PrintEdits, SheetRect, Spot, Label, StitchSummary, ToneParams } from './types';
 
+import { transportSnapshot } from './transport';
+
 import wasmUrl from './pkg/grainatlas_bg.wasm?url';
 
 // Structured cloning a Module shares the compiled code with every tab and respawn.
@@ -75,7 +77,8 @@ export class WasmCore implements Core {
     const id = ++this.seq;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject, onProgress });
-      this.worker.postMessage({ id, op, args }, transfer);
+      try { this.worker.postMessage({ id, op, args: transportSnapshot(args) }, transfer); }
+      catch (error) { this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
     });
   }
 
@@ -473,6 +476,8 @@ export class WasmCore implements Core {
     return this.call('printWhole', { params, tone });
   }
 
+  async printPageItems(plan: SheetPlan, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); return this.call('printPageItems', { plan, data, sheet }); }
+  async printFonts(): Promise<import('../page-items/types').FontData[]> { await this.ready(); return this.call('printFonts'); }
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult> {
     await this.ready();
     return this.call('printPlanRender', { plan, edits, grains, tone });

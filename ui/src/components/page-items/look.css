@@ -1,0 +1,534 @@
+/* Shared styling for print page-item controls (QuickLayouts, TextToolbar,
+   FieldMenu, ItemInspector). Built strictly on GrainAtlas design tokens from
+   ui/src/app.css so light and dark themes stay one family. No :root or global
+   element rules so the module stays safe when hosted inside UPb Studio. */
+
+.pi-ui {
+  --pi-gap: 6px;
+  --pi-control-h: 26px;
+  --pi-radius: calc(var(--radius-sm, 8px) - 2px);
+  --pi-toolbar-gap: 10px;
+  --pi-thumb-paper: var(--panel-opaque, #ffffff);
+  --pi-thumb-paper-edge: color-mix(in srgb, var(--text, #17202e) 18%, transparent);
+  --pi-thumb-band: #181e28;
+  --pi-thumb-band-edge: rgba(23, 32, 46, 0.25);
+  --pi-thumb-grain: rgba(203, 213, 225, 0.72);
+  --pi-thumb-grain-alt: rgba(148, 163, 184, 0.56);
+  --pi-thumb-scale: rgba(255, 255, 255, 0.85);
+  --pi-thumb-zone: color-mix(in srgb, var(--accent, #2f6fde) 15%, transparent);
+  --pi-thumb-zone-strong: color-mix(in srgb, var(--accent, #2f6fde) 68%, transparent);
+  --pi-thumb-zone-line: color-mix(in srgb, var(--accent, #2f6fde) 38%, transparent);
+  --pi-thumb-zone-edge: color-mix(in srgb, var(--accent, #2f6fde) 30%, transparent);
+  --pi-thumb-muted: color-mix(in srgb, var(--text-muted, #556172) 45%, transparent);
+
+  color: var(--text, #17202e);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, -apple-system, sans-serif);
+  font-size: 12.5px;
+  line-height: 1.35;
+  box-sizing: border-box;
+}
+
+.ga-root[data-theme='dark'] .pi-ui {
+  --pi-thumb-paper: color-mix(in srgb, var(--text, #e7ecf4) 11%, var(--panel-opaque, #161d2b));
+  --pi-thumb-paper-edge: rgba(255, 255, 255, 0.16);
+  --pi-thumb-band: #06090f;
+  --pi-thumb-band-edge: rgba(255, 255, 255, 0.12);
+  --pi-thumb-grain: rgba(215, 224, 238, 0.48);
+  --pi-thumb-grain-alt: rgba(163, 174, 192, 0.34);
+  --pi-thumb-scale: rgba(231, 236, 244, 0.75);
+  --pi-thumb-zone: color-mix(in srgb, var(--accent, #7aa7ff) 20%, transparent);
+  --pi-thumb-zone-strong: color-mix(in srgb, var(--accent, #7aa7ff) 78%, transparent);
+  --pi-thumb-zone-line: color-mix(in srgb, var(--accent, #7aa7ff) 46%, transparent);
+  --pi-thumb-zone-edge: color-mix(in srgb, var(--accent, #7aa7ff) 38%, transparent);
+}
+
+.pi-ui *,
+.pi-ui *::before,
+.pi-ui *::after {
+  box-sizing: border-box;
+}
+
+/* ---- Focus and reduced motion ------------------------------------------- */
+
+.pi-ui :focus-visible {
+  outline: 2px solid var(--accent, #2f6fde);
+  outline-offset: 2px;
+}
+
+.pi-ui .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- Shared control primitives ------------------------------------------ */
+
+.pi-ui button.pi-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: var(--pi-control-h);
+  padding: 0 8px;
+  border: 1px solid var(--hairline, rgba(23, 32, 46, 0.1));
+  border-radius: var(--pi-radius);
+  background: var(--glass-strong, rgba(255, 255, 255, 0.72));
+  color: var(--text, #17202e);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion, 180ms), border-color var(--motion, 180ms), color var(--motion, 180ms);
+}
+
+.pi-ui button.pi-btn:hover:not(:disabled) {
+  background: var(--row-hover, rgba(47, 111, 222, 0.07));
+  border-color: color-mix(in srgb, var(--accent, #2f6fde) 45%, var(--hairline, rgba(23, 32, 46, 0.1)));
+}
+
+.pi-ui button.pi-btn:active:not(:disabled) {
+  background: var(--hairline, rgba(23, 32, 46, 0.1));
+  transition: none;
+}
+
+.pi-ui button.pi-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pi-ui button.pi-btn.pi-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted, #556172);
+}
+
+.pi-ui button.pi-btn.pi-ghost:hover:not(:disabled) {
+  background: var(--row-hover, rgba(47, 111, 222, 0.07));
+  border-color: var(--hairline, rgba(23, 32, 46, 0.1));
+  color: var(--text, #17202e);
+}
+
+.pi-ui button.pi-btn.pi-danger {
+  color: var(--danger, #c2413b);
+  border-color: color-mix(in srgb, var(--danger, #c2413b) 32%, var(--hairline, rgba(23, 32, 46, 0.1)));
+}
+
+.pi-ui button.pi-btn.pi-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger, #c2413b) 12%, transparent);
+  border-color: var(--danger, #c2413b);
+}
+
+.pi-ui button.pi-btn.pi-link {
+  height: auto;
+  padding: 2px 5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent, #2f6fde);
+  font-size: 11.5px;
+}
+
+.pi-ui button.pi-btn.pi-link:hover:not(:disabled) {
+  background: var(--accent-soft, rgba(47, 111, 222, 0.12));
+  border-color: transparent;
+}
+
+.pi-ui button.pi-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--pi-control-h);
+  min-width: var(--pi-control-h);
+  height: var(--pi-control-h);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--pi-radius);
+  background: transparent;
+  color: var(--text, #17202e);
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--motion, 180ms), border-color var(--motion, 180ms), color var(--motion, 180ms);
+}
+
+.pi-ui button.pi-icon-btn.pi-bordered {
+  border-color: var(--hairline, rgba(23, 32, 46, 0.1));
+  background: var(--glass-strong, rgba(255, 255, 255, 0.72));
+}
+
+.pi-ui button.pi-icon-btn:hover:not(:disabled) {
+  background: var(--row-hover, rgba(47, 111, 222, 0.07));
+  border-color: var(--hairline, rgba(23, 32, 46, 0.1));
+}
+
+.pi-ui button.pi-icon-btn:active:not(:disabled) {
+  background: var(--hairline, rgba(23, 32, 46, 0.1));
+  transition: none;
+}
+
+.pi-ui button.pi-icon-btn[aria-pressed='true'],
+.pi-ui button.pi-icon-btn[aria-checked='true'],
+.pi-ui button.pi-btn[aria-pressed='true'],
+.pi-ui button.pi-btn[aria-checked='true'] {
+  background: var(--accent-soft, rgba(47, 111, 222, 0.12));
+  border-color: var(--accent, #2f6fde);
+  color: var(--accent, #2f6fde);
+  transition: none;
+}
+
+.pi-ui button.pi-icon-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.pi-ui button.pi-btn svg,
+.pi-ui button.pi-icon-btn svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  display: block;
+}
+
+/* ---- Segmented compact groups ------------------------------------------- */
+
+.pi-ui .pi-seg {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+  border: 1px solid var(--hairline, rgba(23, 32, 46, 0.1));
+  border-radius: var(--pi-radius);
+  background: var(--glass-strong, rgba(255, 255, 255, 0.72));
+}
+
+.pi-ui .pi-seg button.pi-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--pi-control-h);
+  height: calc(var(--pi-control-h) - 2px);
+  padding: 0 7px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text, #17202e);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: none;
+}
+
+.pi-ui .pi-seg button.pi-seg-btn.pi-seg-icon {
+  width: calc(var(--pi-control-h) - 2px);
+  padding: 0;
+}
+
+.pi-ui .pi-seg button.pi-seg-btn + button.pi-seg-btn {
+  border-left: 1px solid var(--hairline, rgba(23, 32, 46, 0.1));
+}
+
+.pi-ui .pi-seg button.pi-seg-btn:first-child {
+  border-radius: calc(var(--pi-radius) - 1px) 0 0 calc(var(--pi-radius) - 1px);
+}
+
+.pi-ui .pi-seg button.pi-seg-btn:last-child {
+  border-radius: 0 calc(var(--pi-radius) - 1px) calc(var(--pi-radius) - 1px) 0;
+}
+
+.pi-ui .pi-seg button.pi-seg-btn:hover:not(:disabled) {
+  background: var(--row-hover, rgba(47, 111, 222, 0.07));
+}
+
+.pi-ui .pi-seg button.pi-seg-btn[aria-checked='true'],
+.pi-ui .pi-seg button.pi-seg-btn[aria-pressed='true'] {
+  background: var(--accent-soft, rgba(47, 111, 222, 0.12));
+  color: var(--accent, #2f6fde);
+  box-shadow: inset 0 0 0 1px var(--accent, #2f6fde);
+}
+
+.pi-ui .pi-seg button.pi-seg-btn[aria-pressed='mixed'] {
+  background: color-mix(in srgb, var(--accent, #2f6fde) 7%, transparent);
+  color: var(--text, #17202e);
+  box-shadow: inset 0 -2px 0 0 var(--accent, #2f6fde);
+}
+
+.pi-ui .pi-seg button.pi-seg-btn:focus-visible {
+  position: relative;
+  z-index: 2;
+}
+
+.pi-ui .pi-seg button.pi-seg-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.pi-ui .pi-seg button.pi-seg-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: block;
+}
+
+/* ---- Compact numeric stepper -------------------------------------------- */
+
+.pi-ui .pi-stepper {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--pi-control-h);
+  border: 1px solid var(--hairline, rgba(23, 32, 46, 0.1));
+  border-radius: var(--pi-radius);
+  background: var(--glass-strong, rgba(255, 255, 255, 0.72));
+  overflow: hidden;
+}
+
+.pi-ui .pi-stepper:focus-within {
+  border-color: var(--accent, #2f6fde);
+  box-shadow: 0 0 0 1px var(--accent, #2f6fde);
+}
+
+.pi-ui .pi-stepper.pi-stepper-disabled {
+  opacity: 0.5;
+}
+
+.pi-ui .pi-stepper button.pi-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  min-width: 20px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted, #556172);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--motion, 180ms), color var(--motion, 180ms);
+}
+
+.pi-ui .pi-stepper button.pi-step-btn:hover:not(:disabled) {
+  background: var(--row-hover, rgba(47, 111, 222, 0.07));
+  color: var(--text, #17202e);
+}
+
+.pi-ui .pi-stepper button.pi-step-btn:active:not(:disabled) {
+  background: var(--hairline, rgba(23, 32, 46, 0.1));
+  transition: none;
+}
+
+.pi-ui .pi-stepper button.pi-step-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pi-ui .pi-stepper input.pi-step-input {
+  flex: 1 1 0;
+  min-width: 2.8ch;
+  width: 100%;
+  height: 100%;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text, #17202e);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+}
+
+.pi-ui .pi-stepper input.pi-step-input:focus-visible {
+  outline: none;
+}
+
+.pi-ui .pi-stepper .pi-step-unit {
+  flex: none;
+  padding-right: 4px;
+  color: var(--text-faint, #7d8899);
+  font-size: 10.5px;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* ---- Compact select & inputs -------------------------------------------- */
+
+.pi-ui select.pi-select {
+  height: var(--pi-control-h);
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--hairline, rgba(23, 32, 46, 0.1));
+  border-radius: var(--pi-radius);
+  background: var(--glass-strong, rgba(255, 255, 255, 0.72));
+  color: var(--text, #17202e);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pi-ui select.pi-select:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent, #2f6fde) 45%, var(--hairline, rgba(23, 32, 46, 0.1)));
+}
+
+.pi-ui select.pi-select:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- Colour palette swatches -------------------------------------------- */
+
+.pi-ui .pi-swatches {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.pi-ui button.pi-swatch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 22px;
+  min-width: 0;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--text, #17202e) 22%, transparent);
+  background: var(--swatch-color, transparent);
+  cursor: pointer;
+  transition: none;
+}
+
+.pi-ui button.pi-swatch.pi-swatch-none {
+  background:
+    linear-gradient(
+      -45deg,
+      transparent 44%,
+      var(--danger, #c2413b) 44%,
+      var(--danger, #c2413b) 56%,
+      transparent 56%
+    ),
+    var(--panel-opaque, #ffffff);
+}
+
+.ga-root .pi-ui button.pi-swatch[aria-checked='true']:not(.pi-swatch-none),
+.ga-root .pi-ui button.pi-swatch[aria-pressed='true']:not(.pi-swatch-none) {
+  /* The app's pressed-button style would hide the chosen colour. */
+  background: var(--swatch-color, transparent);
+}
+.pi-ui button.pi-swatch[aria-checked='true'],
+.pi-ui button.pi-swatch[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--panel-opaque, #ffffff), 0 0 0 3.5px var(--accent, #2f6fde);
+  border-color: color-mix(in srgb, var(--text, #17202e) 35%, transparent);
+  z-index: 1;
+}
+
+.pi-ui button.pi-swatch:hover:not(:disabled) {
+  border-color: var(--accent, #2f6fde);
+}
+
+.pi-ui .pi-custom-color {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pi-ui input.pi-color-native {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 1px;
+  border: 1px solid var(--hairline, rgba(23, 32, 46, 0.1));
+  border-radius: 4px;
+  background: var(--panel-opaque, #ffffff);
+  cursor: pointer;
+}
+
+.pi-ui input.pi-hex-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline, rgba(23, 32, 46, 0.1));
+  border-radius: 4px;
+  background: var(--glass-strong, rgba(255, 255, 255, 0.72));
+  color: var(--text, #17202e);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+/* ---- Floating popover & toolbar placement helpers ----------------------- */
+
+.pi-ui.pi-popover,
+.pi-ui .pi-popover {
+  position: absolute;
+  z-index: 40;
+  border: 1px solid var(--hairline, rgba(23, 32, 46, 0.12));
+  border-radius: var(--radius-sm, 8px);
+  background: var(--panel-opaque, #ffffff);
+  box-shadow: var(--glass-shadow, 0 10px 30px rgba(31, 45, 80, 0.12));
+  color: var(--text, #17202e);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Host wrappers can apply these classes when floating TextToolbar over an item
+   so the bar always keeps a clear gap and never overlaps the item box. */
+.pi-float-above {
+  transform: translateY(calc(-100% - var(--pi-toolbar-gap, 10px)));
+}
+
+.pi-float-below {
+  transform: translateY(var(--pi-toolbar-gap, 10px));
+}
+
+/* ---- Quiet notes and dividers ------------------------------------------- */
+
+.pi-ui .pi-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--hairline, rgba(23, 32, 46, 0.1));
+  flex: none;
+}
+
+.pi-ui .pi-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-muted, #556172);
+  overflow-wrap: anywhere;
+}
+
+.pi-ui .pi-warn-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: var(--pi-radius);
+  border: 1px solid color-mix(in srgb, var(--warning, #a96800) 35%, var(--hairline, rgba(23, 32, 46, 0.1)));
+  background: color-mix(in srgb, var(--warning, #a96800) 10%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-ui button.pi-btn,
+  .pi-ui button.pi-icon-btn,
+  .pi-ui .pi-stepper button.pi-step-btn {
+    transition: none;
+  }
+}
+
+.ga-root[data-theme='dark'] .pi-ui button.pi-swatch,
+.ga-root[data-theme='dark'] .pi-ui .pi-tb-color-bar {border:1px solid rgba(255,255,255,0.35);}

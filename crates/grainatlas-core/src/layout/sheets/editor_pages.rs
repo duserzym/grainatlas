@@ -38,6 +38,11 @@ pub(in super::super) fn prepare_page(
     Ok(())
 }
 pub(in super::super) fn shift_page_metadata(plan: &mut SheetPlan, at: usize, insert: bool) {
+    if !plan.sheet_keys.is_empty() {
+        if insert {
+            let key=items::new_page_key(plan);plan.sheet_keys.insert(at,key);
+        } else if at<plan.sheet_keys.len() {plan.sheet_keys.remove(at);}
+    }
     if insert {
         for s in &mut plan.edited_sheets {
             if *s >= at {
@@ -54,6 +59,7 @@ pub(in super::super) fn shift_page_metadata(plan: &mut SheetPlan, at: usize, ins
     }
 }
 pub(in super::super) fn move_page_metadata(plan: &mut SheetPlan, from: usize, to: usize) {
+    if from<plan.sheet_keys.len() && to<plan.sheet_keys.len() {let key=plan.sheet_keys.remove(from);plan.sheet_keys.insert(to,key);}
     let remap = |sheet: usize| {
         if sheet == from {
             to

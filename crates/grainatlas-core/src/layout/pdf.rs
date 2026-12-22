@@ -17,7 +17,11 @@ use crate::{Error, Result};
 
 static FONT: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
 
-fn options() -> &'static usvg::Options<'static> {
+fn options(extended:bool) -> &'static usvg::Options<'static> {
+    if extended {
+        static EXTENDED:OnceLock<usvg::Options<'static>>=OnceLock::new();
+        return EXTENDED.get_or_init(|| {let mut db=(*options(false).fontdb).clone();for font in super::sheets::item_fonts::fonts(){if font.info.id!="dejavu"{db.load_font_data(font.bytes.to_vec());}}usvg::Options {font_family:"DejaVu Sans".into(),fontdb:Arc::new(db),..Default::default()}});
+    }
     static OPT: OnceLock<usvg::Options<'static>> = OnceLock::new();
     OPT.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
@@ -39,6 +43,7 @@ fn options() -> &'static usvg::Options<'static> {
 /// Generated root-level grayscale PNG images reuse their IDAT streams: no pixel
 /// decode, RGB expansion or second compression. Vector layers preserve SVG order.
 pub struct PdfBuilder {
+    item_fonts: bool,
     alloc: Ref,
     catalog: Ref,
     tree: Ref,
@@ -71,6 +76,7 @@ impl PdfBuilder {
         let mut icc=pdf.icc_profile(display_gray,&profile);
         icc.n(1);icc.alternate().device_gray();icc.finish();
         Self {
+            item_fonts: false,
             alloc,
             catalog,
             tree,
@@ -98,10 +104,11 @@ impl PdfBuilder {
     /// Preflight all pages before push: every layer uses the same glyph subset
     /// and CID assignment, so its font objects can be shared across the document.
     pub fn prepare(&mut self, svg: &str) -> Result<()> {
+        self.item_fonts|=svg.contains("data-page-items=");
         let doc = roxmltree::Document::parse(svg).map_err(|e| Error::Invalid(e.to_string()))?;
         let opening = &svg[..svg.find('>').unwrap() + 1];
         let vector = without_images(svg, doc.root_element());
-        let tree = usvg::Tree::from_str(&format!("{opening}{vector}</svg>"), options())
+        let tree = usvg::Tree::from_str(&format!("{opening}{vector}</svg>"), options(self.item_fonts))
             .map_err(|e| Error::Invalid(e.to_string()))?;
         self.font_samples(tree.root());
         self.prepared += 1;
@@ -133,13 +140,14 @@ impl PdfBuilder {
                                 .replace('&', "&amp;")
                                 .replace('<', "&lt;")
                                 .replace('>', "&gt;");
-                            let families: std::collections::BTreeSet<_> = glyphs
-                                .iter()
-                                .filter_map(|(id, _)| options().fontdb.face(*id))
-                                .flat_map(|f| f.families.iter().map(|(name, _)| name.as_str()))
-                                .collect();
-                            for family in families {
-                                self.seed.push_str(&format!("<text font-family=\"{family}\" font-weight=\"500\" font-size=\"1\">{text}</text>"));
+                            if self.item_fonts {
+                            let faces: std::collections::BTreeSet<_> = glyphs.iter().filter_map(|(id,_)|options(self.item_fonts).fontdb.face(*id)).map(|f|(f.families[0].0.as_str(),f.weight.0,match f.style {usvg::fontdb::Style::Italic=>"italic",usvg::fontdb::Style::Oblique=>"oblique",_=>"normal"})).collect();
+                            for (family,weight,style) in faces {
+                                self.seed.push_str(&format!("<text font-family=\"{family}\" font-weight=\"{weight}\" font-style=\"{style}\" font-size=\"1\">{text}</text>"));
+                            }
+                            }else{
+                            let families: std::collections::BTreeSet<_> = glyphs.iter().filter_map(|(id,_)|options(false).fontdb.face(*id)).flat_map(|f|f.families.iter().map(|(name,_)|name.as_str())).collect();
+                            for family in families {self.seed.push_str(&format!("<text font-family=\"{family}\" font-weight=\"500\" font-size=\"1\">{text}</text>"));}
                             }
                         }
                         self.glyphs.extend(glyphs);
@@ -166,7 +174,7 @@ impl PdfBuilder {
             .replace('>', "&gt;");
         let mut seed = format!("<text font-size=\"1\">{text}</text>");
         if self.glyphs.iter().any(|(id, _)| {
-            options().fontdb.face(*id).is_some_and(|f| {
+            options(self.item_fonts).fontdb.face(*id).is_some_and(|f| {
                 f.families
                     .iter()
                     .any(|(name, _)| name == "IBM Plex Sans Condensed")
@@ -178,7 +186,7 @@ impl PdfBuilder {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{seed}</svg>"#
         );
         let tree =
-            usvg::Tree::from_str(&svg, options()).map_err(|e| Error::Invalid(e.to_string()))?;
+            usvg::Tree::from_str(&svg, options(self.item_fonts)).map_err(|e| Error::Invalid(e.to_string()))?;
         fn glyphs(group: &usvg::Group, out: &mut HashSet<(usvg::fontdb::ID, u16)>) {
             for node in group.children() {
                 match node {
@@ -357,11 +365,11 @@ impl PdfBuilder {
             "</svg>"
         );
         let tree =
-            usvg::Tree::from_str(&svg, options()).map_err(|e| Error::Invalid(e.to_string()))?;
+            usvg::Tree::from_str(&svg, options(self.item_fonts)).map_err(|e| Error::Invalid(e.to_string()))?;
         let (chunk, id) = svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default())
             .map_err(|e| Error::Invalid(e.to_string()))?;
         self.objects
-            .import(&mut self.pdf, &mut self.alloc, &chunk, id)
+            .import(&mut self.pdf, &mut self.alloc, &chunk, id, self.item_fonts)
     }
     pub fn finish(mut self) -> Vec<u8> {
         let attachment = self.attachment.take().map(|(name, bytes)| {

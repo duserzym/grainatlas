@@ -368,6 +368,11 @@ test('split and join restore the original mosaic and Back to automatic defaults 
   await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
   await renderFinished(page);
   await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeEnabled();
+  // Splitting closes and reopens the page-item editor; no old copy may stay on the page.
+  await expect(page.locator('[data-page-items-overlay]')).toHaveCount(1);
+  const ids = await page.getByTestId('page-item').evaluateAll(items => items.map(item => item.getAttribute('data-item-id')));
+  expect(ids.length).toBeGreaterThan(0);
+  expect(new Set(ids).size).toBe(ids.length);
   await page.getByRole('button', { name: 'Join', exact: true }).click();
   const joined = await registration(page);
   expect(joined.bands.map((b: any) => b.mosaic_rect_um)).toEqual(before.bands.map((b: any) => b.mosaic_rect_um));

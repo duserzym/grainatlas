@@ -20,6 +20,8 @@ const RAIL_GAP: f64 = 1.5;
 const RAIL_EXIT: f64 = 0.2;
 const IN_IMAGE_HEIGHTS: f64 = 2.0;
 const ASTAR_DIR: usize = 12;
+// Straight connectors for template names may exit a large owning grain.
+const BACKGROUND_DIR: usize = 13;
 const GROUP_ROUTE_LIMIT: usize = 512;
 const PAGE_ROUTE_LIMIT: usize = 1_024;
 const PAGE_ASTAR_VISITS: usize = 32_000;
@@ -158,6 +160,8 @@ pub struct Report {
 
 #[derive(Clone)]
 pub struct Page {
+    /// Optional metrics for new PageItem sheets; historical callers keep their font.
+    pub measure_text: Option<fn(&str, f64) -> Point>,
     pub body: Rect,
     pub images: Vec<Vec<Point>>,
     pub hard: Vec<Rect>,
@@ -718,7 +722,7 @@ impl Search<'_> {
         }
         // Automatic in-image plates must have a short, straight, grain-clear
         // connection. Only the explicitly bounded A* last resort may bend.
-        if !c.path.is_empty() && !self.pinned[i] && c.dir != ASTAR_DIR {
+        if !c.path.is_empty() && !self.pinned[i] && c.dir != ASTAR_DIR && c.dir != BACKGROUND_DIR {
             let image = &self.page.images[a.image];
             if polygon_rect(image, c.rect) {
                 n += usize::from(
@@ -3406,6 +3410,178 @@ fn in_image_leaders(page: &Page, report: &Report) -> usize {
         })
         .count()
 }
+/// Template-only placement: nearest clear epoxy first, with a bounded straight
+/// connector. Historical Grains with spots and whole-area printing keep place().
+/// Reuses the polygon, marker, decoration and leader collision checks below.
+pub fn place_background(page: Page, options: &Options) -> (Page, Report) {
+    let size = options.size();
+    let sizes: Vec<_> = page
+        .anchors
+        .iter()
+        .map(|a| page.measure_text.unwrap_or(text_size)(&a.name, size))
+        .collect();
+    let mut search = new_search(&page);
+    // Stable identity order makes equal-distance choices independent of input order.
+    let mut order: Vec<_> = (0..page.anchors.len()).collect();
+    order.sort_by(|&a, &b| page.anchors[a].key().cmp(&page.anchors[b].key()));
+    let mut unresolved = !options.pins.is_empty();
+    for &i in order.iter().filter(|_| options.pins.is_empty()) {
+        let candidates = background_candidates(&search, i, sizes[i]);
+        if let Some(c) = candidates.into_iter().find(|c| search.conflicts(i, c) == 0) {
+            search.set(i, c);
+        } else {
+            unresolved = true;
+            break;
+        }
+    }
+    if unresolved {
+        // Dense components retain the established repair/rail fallback. Improve
+        // its result with the same background-first candidates, keeping every
+        // other name and its connector as a hard obstacle.
+        let report = place_size(&mut search, options, size, false);
+        debug_assert_eq!(report.counts.occurrences, page.anchors.len());
+        for &i in &order {
+            if search.pinned[i] {
+                continue;
+            }
+            let old = search.current[i].clone().unwrap();
+            search.remove(i);
+            let next = background_candidates(&search, i, sizes[i])
+                .into_iter()
+                .find(|c| search.conflicts(i, c) == 0);
+            search.set(i, next.unwrap_or(old));
+        }
+    }
+    let report = placement_report(&mut search, size);
+    (page, report)
+}
+
+fn background_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Candidate> {
+    let a = &search.page.anchors[i];
+    let p = a.centre();
+    // A sensible reach includes an exit from a large owning grain, plus 6 mm
+    // for the name; it never sends a name more than 40 mm from its circle.
+    let exit = search
+        .grains
+        .query(bounds(&[p]))
+        .into_iter()
+        .filter(|&j| in_polygon(p, &search.page.grains[j]))
+        .map(|j| {
+            search.page.grains[j]
+                .iter()
+                .zip(search.page.grains[j].iter().cycle().skip(1))
+                .take(search.page.grains[j].len())
+                .map(|(&u, &v)| distance(p, nearest_on_segment(p, u, v)))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0, f64::max);
+    let reach = (exit + 6.0).clamp(12.0, 40.0);
+    let mut rects = Vec::new();
+    let b = a.marker.bounds();
+    for ring in 0..=(reach * 2.0).ceil() as usize {
+        let gap = 0.45 + ring as f64 * 0.5;
+        for d in DIRECTIONS {
+            let x = if d[0] > 0.0 {
+                b[2] + gap
+            } else if d[0] < 0.0 {
+                b[0] - gap - size[0]
+            } else {
+                p[0] - size[0] / 2.0
+            };
+            let y = if d[1] > 0.0 {
+                b[3] + gap
+            } else if d[1] < 0.0 {
+                b[1] - gap - size[1]
+            } else {
+                p[1] - size[1] / 2.0
+            };
+            rects.push([x, y, x + size[0], y + size[1]]);
+        }
+    }
+    // Exact outline/decorative edges expose narrow corridors and sloping
+    // boundaries that the half-mm radial sweep could step over.
+    let region = expand(bounds(&[p]), reach + size[0]);
+    let mut edges: Vec<Rect> = search
+        .grains
+        .query(region)
+        .into_iter()
+        .map(|j| bounds(&search.page.grains[j]))
+        .collect();
+    for j in search.grains.query(region) {
+        let poly = &search.page.grains[j];
+        for (&u, &v) in poly
+            .iter()
+            .zip(poly.iter().cycle().skip(1))
+            .take(poly.len())
+        {
+            for q in [u, nearest_on_segment(p, u, v)] {
+                for x in [q[0] - 0.4 - size[0], q[0] + 0.4, p[0] - size[0] / 2.0] {
+                    for y in [q[1] - 0.4 - size[1], q[1] + 0.4, p[1] - size[1] / 2.0] {
+                        rects.push([x, y, x + size[0], y + size[1]]);
+                    }
+                }
+            }
+        }
+    }
+    edges.extend(
+        search
+            .fixed
+            .query(region)
+            .into_iter()
+            .map(|j| search.page.hard[j]),
+    );
+    edges.extend(
+        search
+            .placed
+            .query(region)
+            .into_iter()
+            .filter_map(|j| search.current[j].as_ref().map(|c| c.rect)),
+    );
+    for r in edges {
+        for shift in -4..=4 {
+            let x = p[0] - size[0] / 2.0 + shift as f64 * size[0] / 4.0;
+            let y = p[1] - size[1] / 2.0 + shift as f64 * size[1] / 2.0;
+            for edge in [r[0] - 0.4 - size[0], r[2] + 0.4] {
+                rects.push([edge, y, edge + size[0], y + size[1]]);
+            }
+            for edge in [r[1] - 0.4 - size[1], r[3] + 0.4] {
+                rects.push([x, edge, x + size[0], edge + size[1]]);
+            }
+        }
+    }
+    let mut out: Vec<_> = rects
+        .into_iter()
+        .filter(|&r| a.marker.box_distance(r) <= reach && search.plate_possible(r))
+        .map(|rect| {
+            let path = a.marker.box_connection(rect).to_vec();
+            let on_grain = search
+                .grains
+                .query(expand(rect, 0.25))
+                .into_iter()
+                .any(|j| polygon_rect(&search.page.grains[j], expand(rect, 0.25)));
+            // Lexicographic preference: any nearby free epoxy beats an on-grain
+            // fallback. Within each tier choose the shortest circle-to-name gap.
+            let cost = if on_grain { 10000.0 } else { 0.0 }
+                + distance(path[0], path[1])
+                + distance(p, centre_of(rect)) * 0.001;
+            Candidate {
+                rect,
+                path,
+                dir: BACKGROUND_DIR,
+                cost,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.cost
+            .total_cmp(&b.cost)
+            .then(a.rect[0].total_cmp(&b.rect[0]))
+            .then(a.rect[1].total_cmp(&b.rect[1]))
+    });
+    out.dedup_by(|a, b| a.rect == b.rect);
+    out
+}
+
 fn new_search(page: &Page) -> Search<'_> {
     let n = page.anchors.len();
     let mut search = Search {
@@ -3457,7 +3633,7 @@ fn place_size(search: &mut Search<'_>, options: &Options, size: f64, probe: bool
     let sizes: Vec<_> = page
         .anchors
         .iter()
-        .map(|a| text_size(&a.name, size))
+        .map(|a| page.measure_text.unwrap_or(text_size)(&a.name, size))
         .collect();
     let mut pinned = vec![false; n];
     for (i, a) in page.anchors.iter().enumerate() {
@@ -3953,6 +4129,7 @@ impl Page {
     pub fn new(body: Rect) -> Self {
         Self {
             body,
+            measure_text: None,
             images: vec![],
             hard: vec![],
             rail_gaps: vec![],
@@ -5249,3 +5426,7 @@ mod tests {
         assert!(elapsed.as_secs_f64() < 0.300, "{elapsed:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "labels_background_tests.rs"]
+mod background_tests;

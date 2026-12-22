@@ -10,17 +10,19 @@ test.beforeAll(() => {
   execFileSync('cargo', ['run', '-p', 'grainatlas-core', '--example', 'print_edit_bundle'], { cwd: root, stdio: 'pipe' });
 });
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }]) {
-  test(`compact defaults and sample details fit ${viewport.width} x ${viewport.height}`, async ({ page }) => {
+  test(`quick layout defaults and sample details fit ${viewport.width} x ${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const unexpected = await mockServer(page);
     await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
     await page.getByTestId('edit-copy').click();
     await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
-    await expect(page.getByLabel('Header', { exact: true })).toHaveValue('compact');
+    await expect(page.getByRole('radiogroup',{name:'Quick page layouts',exact:true})).toBeVisible();
+    await expect(page.getByTestId('quick-layout-strip')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByLabel('Spots', { exact: true })).toHaveValue('placed');
     await expect(page.getByLabel('Margin (mm)', { exact: true })).toHaveValue('8');
     await expect(page.getByLabel('Writing space between rows (mm)', { exact: true })).toHaveValue('9');
     await expect(page.getByLabel('Largest grain on paper (mm)', { exact: true })).toHaveValue('60');
-    await expect(page.getByLabel('Grain labels', { exact: true })).toBeChecked();
+    await expect(page.getByLabel('Grain numbers', { exact: true })).not.toBeChecked();
     await expect(page.getByLabel('Repeated context strip', { exact: true })).not.toBeChecked();
     await page.getByTestId('sample-details').click();
     await page.getByTestId('sample-detail-lab_number').fill('LAB-001');

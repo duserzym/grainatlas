@@ -381,6 +381,7 @@ pub(super) fn apply(
             plan.strips.retain(|s| !s.bands.is_empty());
             let moved_ids: Vec<_> = selected.into_iter().collect();
             if let Some(dest) = destination.filter(|s| s.area == *area) {
+                let destination_id = dest.bands.first().map(|b| items::band_id(&dest, b));
                 let i = if let Some(i) = plan.strips.iter().position(|s| s.key == dest.key) {
                     i
                 } else {
@@ -399,6 +400,7 @@ pub(super) fn apply(
                 all.dedup();
                 let rect = bounds(&all, gs, plan.params.pad_um, limit);
                 let mut band = template.bands[0].clone();
+                band.item_id = destination_id;
                 band.key = plan.strips[i]
                     .bands
                     .first()
@@ -431,6 +433,7 @@ pub(super) fn apply(
                 }
                 let rect = bounds(&moved_ids, gs, plan.params.pad_um, limit);
                 let band = SheetBand {
+                    item_id: None,
                     key: key.clone(),
                     offset_mm: 0.0,
                     grains: moved_ids,

@@ -35,6 +35,26 @@ export function printBrowserFixture() {
   }
   return { project: structuredClone(record), pixels: decodeGray(readFileSync(new URL('target/print-edit-bundle/source.png', root))) };
 }
+/** Seven distinct sample areas reuse only the invented source mosaic bytes. */
+export function sevenSamplePrintFixture(source) {
+  const record = structuredClone(source), area = source.areas[0];
+  const grains = source.grainatlas_ui.grains[area.id];
+  const areaSources = {};
+  record.areas = [];
+  record.grainatlas_ui.grains = {};
+  record.grainatlas_ui.tone = {};
+  record.grainatlas_ui.spots = [];
+  record.grainatlas_ui.labels = [];
+  for (let i = 0; i < 7; i++) {
+    const id = String.fromCharCode(97 + i), sample = `Invented sample ${i + 1}`;
+    record.areas.push({ ...structuredClone(area), id, uuid: `30000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, name: sample, sample });
+    record.grainatlas_ui.grains[id] = grains.map((grain, j) => ({ ...structuredClone(grain),
+      id: `40000000-0000-4000-8000-${String(i * grains.length + j + 1).padStart(12, '0')}`, sample, label: `${sample}/${grain.number}` }));
+    record.grainatlas_ui.tone[id] = structuredClone(source.grainatlas_ui.tone[area.id] ?? {});
+    areaSources[id] = area.id;
+  }
+  return { record, areaSources };
+}
 export function decodeGray(bytes) {
   const png=Buffer.from(bytes),w=png.readUInt32BE(16),h=png.readUInt32BE(20);
   const channels=({0:1,2:3,6:4})[png[25]],parts=[];

@@ -1,5 +1,9 @@
 <script lang="ts">
-  import type { StripEdit, SheetPlan, SheetStrip } from '../lib/core/types';
+  import { onDestroy, tick } from 'svelte';
+  import PageItemsEditor from './page-items/PageItemsEditor.svelte';
+  import type { Box } from '../lib/page-items/geometry';
+  import type { PrintItems } from '../lib/page-items/types';
+  import type { StripEdit, SheetPlan, SheetStrip, SheetResult } from '../lib/core/types';
   import type { LayoutAction, GrainSelection } from '../lib/strip-edit';
   import type { BandSlot, LayoutGuide } from '../lib/strip-edit';
   import DropMarker from './layout-edit/DropMarker.svelte';
@@ -10,13 +14,21 @@
   import { CLICK_SLOP, type ViewPoint } from '../lib/canvas/gestures';
   import type { Grain, SheetBand, SheetRect, StripKey } from '../lib/core/types';
   import { bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM } from '../lib/strip-edit';
-  let { placement = true, selectionMode = 'bands', announce = () => {}, edits = [], grainSelection = $bindable([]), onremove = () => {}, plan, urls, page = $bindable(0), selected, select, edit, images, grains, bounds, split, axis, cancelSplit, arrange = false, pages = [], selections = [], selectMany, snap = true, setSnap = () => {}, undo = () => {}, redo = () => {}, canUndo = false, canRedo = false, automatic = () => {} }: {
+  let { itemResult, itemControls, commitItems, itemBusy=false, placement = true, selectionMode = 'bands', announce = () => {}, edits = [], grainSelection = $bindable([]), onremove = () => {}, plan, urls, page = $bindable(0), selected, select, edit, images, grains, bounds, split, axis, cancelSplit, arrange = false, pages = [], selections = [], selectMany, snap = true, setSnap = () => {}, undo = () => {}, redo = () => {}, canUndo = false, canRedo = false, automatic = () => {} }: {
+    itemResult?: SheetResult; itemControls?: HTMLElement; commitItems?:(data:PrintItems,actions?:StripEdit[])=>Promise<void>; itemBusy?:boolean;
     placement?: boolean; selectionMode?: 'grains' | 'bands'; announce?: (message: string) => void; edits?: StripEdit[]; grainSelection?: GrainSelection[]; onremove?: (sheet: number) => void;
     arrange?: boolean; pages?: string[]; selections?: StripKey[]; selectMany?: (keys: StripKey[]) => void; snap?: boolean; setSnap?: (v: boolean) => void;
     undo?: () => void; redo?: () => void; canUndo?: boolean; canRedo?: boolean; automatic?: () => void;
     plan: SheetPlan; urls: string[]; page?: number; selected: StripKey | null; select: (key: StripKey | null) => void; edit: (e: LayoutAction, destination?: number, group?: string, delta?: [number, number]) => void;
     images: Record<string, string>; grains: Record<string, Grain[]>; bounds: Record<string, SheetRect>; split: boolean; axis: 'x' | 'y'; cancelSplit: () => void;
   } = $props();
+  export function pageItemStatus() { return itemEditor?.status() ?? ''; }
+  let itemEditor = $state<ReturnType<typeof PageItemsEditor>>();
+  let itemBandPreview=$state<{keys:StripKey[];delta:[number,number];boxes?:Record<string,Box>}>({keys:[],delta:[0,0]});
+  let itemBackground=$state<{source:string;url:string}|null>(null);
+  function background(svg:string|null,source:string){if(itemBackground?.source===source&&svg===lastBackground)return;lastBackground=svg;const old=itemBackground?.url;itemBackground=svg?{source,url:URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}))}:null;if(old)void tick().then(()=>URL.revokeObjectURL(old));}
+  let lastBackground:string|null=null;
+  onDestroy(()=>{if(itemBackground)URL.revokeObjectURL(itemBackground.url);});
   const PX = 6;
   let panzoom = $state<ReturnType<typeof PanZoom>>();
   type Drag = { strip: SheetStrip; keys: StripKey[]; band?: SheetBand; edge?: number; corner?: number; previewScale?: number; start: [number, number]; screen: [number, number]; origin: [number, number]; delta: [number, number]; rect?: SheetRect; splitAt?: number | null; moved: boolean; selectedGrains?: GrainSelection[]; slot?: BandSlot; target?: StripKey; onBand?: boolean; onSheet?: boolean; refused?: string; pointer?: [number, number]; guides?: LayoutGuide[] };
@@ -32,6 +44,7 @@
   const activeKeys = () => selections.length ? selections : selected ? [selected] : [];
   const grainChosen = (area: string, id: string) => grainSelection.some(g => g.area === area && g.grain === id);
   let arrangeView = $state<ReturnType<typeof ArrangePage>>();
+  export function itemsSelected() { return itemEditor?.hasSelection() ?? false; }
   export function cancel() { drag = null; box = null; pickup = null; keyboardCrop = null; arrangeView?.cancel(); }
   export function zoomBy(value: number) { panzoom?.zoomBy(value); }
   export function fitAll() { panzoom?.fitAll(); }
@@ -44,6 +57,7 @@
   }
   function setBands(keys: StripKey[]) { if (selectMany) selectMany(keys); else select(keys[0] ?? null); }
   function startBox(p: ViewPoint) { box = { start: [p.x / PX, p.y / PX], end: [p.x / PX, p.y / PX], additive: p.ev.shiftKey || p.ev.metaKey || p.ev.ctrlKey }; return true; }
+  function pressPage(p: ViewPoint) { const el = p.ev.target as Element; if (split || el.closest('[data-grain], [data-edge], [data-corner]')) { itemEditor?.clearSelection(); return press(p); } return itemEditor?.press(p) || press(p); }
   function press(p: ViewPoint) {
     const el = (p.ev.target as Element).closest('[data-strip]');
     const s = strips.find(s => keyId(s.key) === el?.getAttribute('data-strip'));
@@ -226,8 +240,8 @@
       <DragGhost label={drag.refused ?? `${drag.selectedGrains ? `${drag.selectedGrains.length} grains` : 'Band'} · sheet ${(drag.slot?.sheet ?? page) + 1}`} x={drag.pointer[0]} y={drag.pointer[1]} />
       <div class="drop-feedback"><DropMarker kind={drag.slot?.sheet !== page ? 'sheet' : drag.target ? 'band' : 'row'} refused={drag.refused} /></div>
     {/if}
-    <PanZoom bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={String(page)} label="Strip editor" gestures={{ onpress: press, ondrag: update, onrelease: release, oncancel: cancel, canNudge: () => !selected, ondblclick: p => !!(p.ev.target as Element).closest('[data-strip]') }}>
-      <img class="page" src={urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
+    <PanZoom bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={String(page)} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: p => itemEditor?.active() ? itemEditor.release(p) : release(p), oncancel: () => { itemEditor?.cancel(); cancel(); }, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]') }}>
+      <img class="page" src={itemBackground?.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
       {#if drag?.moved && !drag.selectedGrains && !split}
         {@const old = stripBlock(drag.strip)}
         <div class="erase" style={rectStyle(old)}></div>
@@ -240,11 +254,24 @@
           </div>
         {/each}
       {/if}
+      {#each strips.filter(s=>itemBandPreview.keys.some(k=>sameKey(k,s.key))) as s (keyId(s.key))}
+        <div class="erase" style={rectStyle(stripBlock(s))}></div>
+        {#each s.bands as band}
+          {@const original=stripBlock(s)}
+          {@const target=itemBandPreview.boxes?.[`band:${keyId(s.key)}`]}
+          {@const ratio=target?target.w/(original[2]-original[0]):1}
+          {@const br=bandRect(s,band,scale(s))}
+          {@const r:[number,number,number,number]=target?[target.x+(br[0]-original[0])*ratio,target.y+(br[1]-original[1])*ratio,target.x+(br[2]-original[0])*ratio,target.y+(br[3]-original[1])*ratio]:[br[0]+itemBandPreview.delta[0],br[1]+itemBandPreview.delta[1],br[2]+itemBandPreview.delta[0],br[3]+itemBandPreview.delta[1]]}
+          <div class="band-preview" style={rectStyle(r)}><img src={images[bandImageKey(band)]} alt="" style="width:100%;height:100%"/></div>
+        {/each}
+      {/each}
       <svg class="overlay" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} viewBox={`0 0 ${plan.paper_mm.join(' ')}`} aria-label="Strip boxes">
         <rect class="body" x={plan.sheet_bodies[page]?.body_rect_mm[0]} y={plan.sheet_bodies[page]?.body_rect_mm[1]} width={(plan.sheet_bodies[page]?.body_rect_mm[2] ?? 0) - (plan.sheet_bodies[page]?.body_rect_mm[0] ?? 0)} height={(plan.sheet_bodies[page]?.body_rect_mm[3] ?? 0) - (plan.sheet_bodies[page]?.body_rect_mm[1] ?? 0)} />
         {#each strips as s (keyId(s.key))}
           {@const moving = drag?.moved && !drag.selectedGrains && sameKey(drag.strip.key, s.key) && drag.edge === undefined && !split}
-          {@const r = stripBlock(previewStrip(s), drag?.moved && drag.keys.some(k => sameKey(k, s.key)) && !drag.selectedGrains && drag.edge === undefined && drag.corner === undefined ? [s.origin_mm[0] + drag.delta[0], s.origin_mm[1] + drag.delta[1]] : s.origin_mm)}
+          {@const movedRect = stripBlock(previewStrip(s), drag?.moved && drag.keys.some(k => sameKey(k, s.key)) && !drag.selectedGrains && drag.edge === undefined && drag.corner === undefined ? [s.origin_mm[0] + drag.delta[0], s.origin_mm[1] + drag.delta[1]] : itemBandPreview.keys.some(k=>sameKey(k,s.key)) ? [s.origin_mm[0]+itemBandPreview.delta[0],s.origin_mm[1]+itemBandPreview.delta[1]] : s.origin_mm)}
+          {@const itemBox=itemBandPreview.boxes?.[`band:${keyId(s.key)}`]}
+          {@const r=itemBox?[itemBox.x,itemBox.y,itemBox.x+itemBox.w,itemBox.y+itemBox.h]:movedRect}
           {#if drag?.moved && !drag.selectedGrains && sameKey(drag.strip.key, s.key) && !split}<text class="moving-label" x={drag!.origin[0]} y={drag!.origin[1] + 3.1}>{s.sample} · {s.label}</text>{/if}
           <g data-strip={keyId(s.key)}>
             <rect data-testid="strip-block" data-grain-count={s.bands.reduce((n, b) => n + b.grains.length, 0)} data-section-scale={scale(s)} class="block" class:selected={activeKeys().some(k => sameKey(k, s.key))} aria-pressed={activeKeys().some(k => sameKey(k, s.key))} class:locked={!!stripRefusal(plan, s)} role="button" tabindex="0" aria-label={`Band ${s.label || s.area}, row ${bandSlot(plan, s).row + 1}`} aria-roledescription="movable band" aria-describedby="layout-move-instructions" data-layout-keyboard onkeydown={e => itemKey(e, s)} x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} />
@@ -261,17 +288,7 @@
                 {@const br = visibleBand(s, b)}
                 <g data-band={keyId(b.key)}>
                   <rect class="band" class:splitting={split} class:grain-mode={selectionMode === 'grains'} data-testid="strip-band" x={br[0]} y={br[1]} width={br[2] - br[0]} height={br[3] - br[1]} />
-                  {#if !split && !moving}
-                    {#each [0, 1, 2, 3] as edge}
-                      <rect class="handle" data-testid={`crop-edge-${edge}`} data-edge={edge} data-layout-keyboard role="button" tabindex="0" aria-label={`Crop edge ${edge + 1} of ${s.label || s.area}`} aria-describedby="layout-move-instructions" onkeydown={e => cropKey(e, s, b, edge)} x={(edge % 2 === 0 ? br[edge] : (br[0] + br[2]) / 2) - 1.5} y={(edge % 2 === 1 ? br[edge] : (br[1] + br[3]) / 2) - 1.5} width="3" height="3" />
-                    {/each}
-                  {/if}
                 </g>
-              {/each}
-            {/if}
-            {#if activeKeys().some(k => sameKey(k, s.key)) && !split && !moving}
-              {#each [0, 1, 2, 3] as corner}
-                <rect class="corner handle" data-testid={`section-corner-${corner}`} data-corner={corner} data-layout-keyboard role="button" tabindex="0" aria-label={`Resize section corner ${corner + 1} of ${s.label || s.area}`} onkeydown={e => cornerKey(e, s)} x={(corner % 2 ? r[2] : r[0]) - 1.5} y={(corner < 2 ? r[1] : r[3]) - 1.5} width="3" height="3" />
               {/each}
             {/if}
           </g>
@@ -306,6 +323,34 @@
           {@const at = (drag.splitAt - drag.band.mosaic_rect_um[axis === 'x' ? 0 : 1]) / scale(drag!.strip)}
           <line class="split" x1={axis === 'x' ? br[0] + at : br[0]} x2={axis === 'x' ? br[0] + at : br[2]} y1={axis === 'y' ? br[1] + at : br[1]} y2={axis === 'y' ? br[1] + at : br[3]} />
         {/if}
+      </svg>
+      {#if plan.params.template && (plan.params.planner_version ?? 0) >= 3 && itemResult && itemControls && commitItems && !split}
+        <PageItemsEditor bind:this={itemEditor} grainMode={selectionMode === 'grains'} onbackground={background} onbandpreview={(keys,delta,boxes)=>itemBandPreview={keys,delta,boxes}} plan={plan} result={itemResult} {page} controls={itemControls} bandSelection={selections} selectBands={setBands} oncommit={commitItems} snapping={snap} busy={itemBusy}/>
+      {/if}
+      <svg class="overlay" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} viewBox={`0 0 ${plan.paper_mm[0]} ${plan.paper_mm[1]}`} aria-label="Band handles">
+        {#each strips.filter(s => activeKeys().some(k => sameKey(k, s.key))) as s (keyId(s.key))}
+          {@const moving = drag?.moved && !drag.selectedGrains && sameKey(drag.strip.key, s.key) && drag.edge === undefined && !split}
+          {@const movedRect = stripBlock(previewStrip(s), drag?.moved && drag.keys.some(k => sameKey(k, s.key)) && !drag.selectedGrains && drag.edge === undefined && drag.corner === undefined ? [s.origin_mm[0] + drag.delta[0], s.origin_mm[1] + drag.delta[1]] : itemBandPreview.keys.some(k=>sameKey(k,s.key)) ? [s.origin_mm[0]+itemBandPreview.delta[0],s.origin_mm[1]+itemBandPreview.delta[1]] : s.origin_mm)}
+          {@const itemBox = itemBandPreview.boxes?.[`band:${keyId(s.key)}`]}
+          {@const r = itemBox ? [itemBox.x,itemBox.y,itemBox.x+itemBox.w,itemBox.y+itemBox.h] : movedRect}
+          <g data-strip={keyId(s.key)}>
+            {#each s.bands as b (keyId(b.key))}
+              {@const br = visibleBand(s, b)}
+              <g data-band={keyId(b.key)}>
+                  {#if !split && !moving}
+                    {#each [0, 1, 2, 3] as edge}
+                      <rect class="handle" data-testid={`crop-edge-${edge}`} data-edge={edge} data-layout-keyboard role="button" tabindex="0" aria-label={`Crop edge ${edge + 1} of ${s.label || s.area}`} aria-describedby="layout-move-instructions" onkeydown={e => cropKey(e, s, b, edge)} x={(edge % 2 === 0 ? br[edge] : (br[0] + br[2]) / 2) - 1.5} y={(edge % 2 === 1 ? br[edge] : (br[1] + br[3]) / 2) - 1.5} width="3" height="3" />
+                    {/each}
+                  {/if}
+              </g>
+            {/each}
+            {#if activeKeys().some(k => sameKey(k, s.key)) && !split && !moving}
+              {#each [0, 1, 2, 3] as corner}
+                <rect class="corner handle" data-testid={`section-corner-${corner}`} data-corner={corner} data-layout-keyboard role="button" tabindex="0" aria-label={`Resize section corner ${corner + 1} of ${s.label || s.area}`} onkeydown={e => cornerKey(e, s)} x={(corner % 2 ? r[2] : r[0]) - 1.5} y={(corner < 2 ? r[1] : r[3]) - 1.5} width="3" height="3" />
+              {/each}
+            {/if}
+          </g>
+        {/each}
       </svg>
     </PanZoom>
 

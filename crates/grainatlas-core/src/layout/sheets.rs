@@ -37,6 +37,8 @@ mod automatic;
 mod automatic_v2;
 pub mod arrange;
 mod compact;
+pub mod items;
+pub mod item_fonts;
 pub mod edit;
 pub use edit::{UnplacedGrain, UnplacedReason, GrainDestination, LockTarget, StripAnchor, StripEdit, PrintEdits, EditedPlan, DroppedEdit, Problem, ProblemKind, LeftOff, LeftOffSummary, EditSummary, apply_edits};
 
@@ -59,9 +61,31 @@ pub enum Organize {
     Sample,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all="lowercase")]
+pub enum SpotsMode { #[default] Placed, None }
+/// Printed text only; registered spot names are never changed.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all="lowercase")]
+pub enum SpotNames { #[default] Full, Short }
+fn full_names(mode: &SpotNames) -> bool { *mode == SpotNames::Full }
+fn placed_mode(mode:&SpotsMode)->bool {*mode==SpotsMode::Placed}
+fn legacy_grain_labels()->bool {true}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SheetParams {
+    /// None preserves saved pre-page-item plans. New host requests select strip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<items::TemplateId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print_items: Option<serde_json::Value>,
+    /// Planner-owned key-space hint; retained so saved automatic pages draw identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_scale_um_per_mm: Option<f64>,
+    /// Planner-owned metadata hint: omit the empty strip detail row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_details_empty: Option<bool>,
     /// 0: historical cuts; 2: original fitted crops; 3: independent frames and minimax cuts.
     #[serde(default)]
     pub planner_version: u32,
@@ -70,7 +94,12 @@ pub struct SheetParams {
     pub writing_gap_mm: f64,
     pub largest_grain_mm: f64,
     pub repeat_context: bool,
+    #[serde(default="legacy_grain_labels")]
     pub grain_labels: bool,
+    #[serde(default, skip_serializing_if="placed_mode")]
+    pub spots: SpotsMode,
+    #[serde(default, skip_serializing_if="full_names")]
+    pub spot_names: SpotNames,
     /// "tabloid" (default), "letter", "a4", "a3".
     pub paper: String,
     pub landscape: bool,
@@ -124,6 +153,10 @@ pub struct SheetParams {
 impl Default for SheetParams {
     fn default() -> Self {
         SheetParams {
+            template: None,
+            print_items: None,
+            item_scale_um_per_mm: None,
+            item_details_empty: None,
             planner_version: 3,
             orientation: String::new(),
             header: "compact".into(),
@@ -131,6 +164,8 @@ impl Default for SheetParams {
             largest_grain_mm: 60.0,
             repeat_context: false,
             grain_labels: true,
+            spots: SpotsMode::Placed,
+            spot_names: SpotNames::Full,
             paper: "tabloid".into(),
             landscape: true,
             packing: Packing::Lines,
@@ -524,6 +559,8 @@ pub struct SheetStats {
     pub resolution: Vec<PageResolution>,
     #[serde(skip_serializing_if = "is_zero")]
     pub grain_labels_skipped: usize,
+    #[serde(default, skip_serializing_if="is_zero")]
+    pub placed_spots_left_off: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spot_labels: Option<Vec<super::labels::Report>>,
     pub sheets: usize,
@@ -595,6 +632,12 @@ pub struct HeightBudget {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SheetResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<items::ItemPage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<items::TemplateInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<item_fonts::FontInfo>,
     pub pages: Vec<String>,
     pub registration: PrintRegistration,
     pub stats: SheetStats,
@@ -614,6 +657,12 @@ pub struct SheetResult {
 /// whole strips without changing their bands; optional lines hold only legacy line data.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SheetPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_context: Option<items::ItemContext>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sheet_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub next_sheet_id: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unplaced: Vec<UnplacedGrain>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -703,6 +752,9 @@ pub struct SheetStrip {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SheetBand {
     pub key: StripKey,
+    /// Annotation identity inherited by the first split child, independent of placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
     /// Horizontal offset from the strip origin; images start LABEL_MM below it.
     pub offset_mm: f64,
     pub grains: Vec<uuid::Uuid>,
@@ -1286,7 +1338,22 @@ pub fn sheets(p: &SheetParams, areas: &[SheetArea], grains: &BTreeMap<String, Ve
 
 /// Cut with the existing line/page limits, then place whole strips in the requested mode.
 pub fn plan_sheets(p: &SheetParams, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, meta: &SheetMeta) -> SheetPlan {
-    if p.planner_version >= 3 { return automatic::plan(p, areas, grains, ownership, meta); }
+    if p.planner_version >= 3 {
+        let mut params=p.clone();
+        if p.template.is_some() {params.item_details_empty=Some(areas.iter().all(|a|automatic::details(meta,a.img.sample).1.trim().is_empty()));}
+        let p=&params;
+        let mut plan=automatic::plan(p,areas,grains,ownership,meta);
+        if p.template.is_some() {
+            let key_scale=plan.sample_scales.values().map(|s|s.um_per_mm).fold(f64::INFINITY,f64::min);
+            if key_scale.is_finite() && key_scale < p.item_scale_um_per_mm.unwrap_or(8.0)-1e-7 {
+                let mut adjusted=p.clone();adjusted.item_scale_um_per_mm=Some(key_scale);
+                plan=automatic::plan(&adjusted,areas,grains,ownership,meta);
+            }
+            plan.item_context=Some(items::context(areas,grains));items::assign_keys(&mut plan);
+            if items::parse(p.print_items.as_ref()).is_ok_and(|i|i.fit_grains_around_items) && let Ok(fitted)=items::reflow(&plan,areas,grains,ownership) {plan=fitted;}
+        }
+        return plan;
+    }
     if p.planner_version == 2 { return automatic_v2::plan(p, areas, grains, ownership, meta); }
     if !(p.um_per_mm > 0.0 && p.um_per_mm.is_finite()) {
         return balanced::plan(p, areas, grains, ownership, meta);
@@ -1300,7 +1367,7 @@ pub fn plan_sheets(p: &SheetParams, areas: &[SheetArea], grains: &BTreeMap<Strin
 /// changes are reported explicitly; metadata is deliberately outside params.
 pub fn replay(plan: &SheetPlan, stored: &PrintEdits, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>) -> EditedPlan {
     let legacy;
-    let plan = if stored.params.planner_version < plan.params.planner_version && matches!(stored.params.planner_version,0|2) {
+    let plan = if stored.params.planner_version < plan.params.planner_version && matches!(stored.params.planner_version,0|2) && !(plan.params.print_items.is_some() && plan.params.template.is_some()) {
         let p = SheetParams { planner_version: stored.params.planner_version, ..plan.params.clone() };
         let records:Vec<_>=areas.iter().map(|a|a.rec.clone()).collect();
         let ownership=crate::ownership::assign(&records,grains,&Default::default());
@@ -1312,12 +1379,36 @@ pub fn replay(plan: &SheetPlan, stored: &PrintEdits, areas: &[SheetArea], grains
     let fields = ["planner_version","orientation","header","writing_gap_mm","largest_grain_mm","repeat_context"];
     let before=serde_json::to_value(&stored.params).expect("params");
     let after=serde_json::to_value(&plan.params).expect("params");
-    let changed:Vec<_>=fields.into_iter().filter(|key| (stored.params.planner_version>=2 || *key=="planner_version") && before[key]!=after[key]).collect();
+    let explicit_design = plan.params.print_items.is_some() && plan.params.template.is_some();
+    let changed:Vec<_>=fields.into_iter().filter(|key| (stored.params.planner_version>=2 || *key=="planner_version") && !(explicit_design && *key=="planner_version") && before[key]!=after[key]).collect();
     if !changed.is_empty() {
         let mut edited=apply_edits(plan,&[],areas,grains);
         edited.dropped=stored.edits.iter().enumerate().map(|(index,_)|DroppedEdit {index,reason:format!("parameters changed ({})",changed.join(", "))}).collect();
         edited
-    } else { edit::replay(plan,stored,areas,grains) }
+    } else {
+        // Replay hand edits in their original page geometry before applying the
+        // current page design. A different header must not relocate saved bands.
+        let mut replay_plan = plan.clone();
+        if explicit_design {
+            replay_plan.params.template = stored.params.template;
+            replay_plan.params.planner_version = stored.params.planner_version;
+            replay_plan.params.print_items = stored.params.print_items.clone();
+        }
+        let mut result = edit::replay(&replay_plan,stored,areas,grains);
+        result.plan.params.grain_labels = plan.params.grain_labels;
+        result.plan.params.spots = plan.params.spots;
+        result.plan.params.spot_names = plan.params.spot_names;
+        result.plan.params.print_items = plan.params.print_items.clone();
+        if explicit_design {
+            result.plan.params.template = plan.params.template;
+            result.plan.params.planner_version = plan.params.planner_version;
+            result.plan.item_context = plan.item_context.clone();
+            if result.plan.sheet_keys.is_empty() { items::assign_keys(&mut result.plan); }
+            let rendered = render_plan_with_images(&result.plan,areas,grains,&Ownership::default(),&|_,_| (Vec::new(), "kept".into()));
+            result.problems = rendered.problems;
+        }
+        result
+    }
 }
 
 /// Base paper scale for this sample, before an optional manual transform.
@@ -1605,7 +1696,7 @@ fn place_lines(p: &SheetParams, areas: &[SheetArea], meta: &SheetMeta, cut: CutS
                 let height = LABEL_MM + run.pieces.iter().map(|q| q.h(k)).fold(0.0, f64::max) + NOTE_MM;
                 let label = if run.cont { format!("area {} · continued", area_short(areas[run.area].rec)) } else { format!("area {}", area_short(areas[run.area].rec)) };
                 let bands = run.pieces.into_iter().map(|q| SheetBand {
-                    key: strip_key(area, q.grains.iter().map(|g| g.id)), offset_mm: q.x - run.x,
+                    key: strip_key(area, q.grains.iter().map(|g| g.id)), item_id: None, offset_mm: q.x - run.x,
                     grains: q.grains.iter().map(|g| g.id).collect(), mosaic_rect_um: q.rect, core_um: q.core,
                     cuts: q.cuts, cut_sources: q.cut_sources, gap_after_um: q.gap_after_um, repeated_um: None,
                 }).collect();
@@ -1623,7 +1714,7 @@ fn place_lines(p: &SheetParams, areas: &[SheetArea], meta: &SheetMeta, cut: CutS
         }
     }
     let targets = areas.iter().zip(printed).map(|(a, gs)| (a.rec.id.clone(), gs.iter().map(|g| g.id).collect())).collect();
-    SheetPlan { unplaced: Vec::new(), edited_sheets: Vec::new(), edit_base: None, locked_sheets: Vec::new(), print_labels: None, print_spots: None, params: p.clone(), meta: meta.clone(), paper_mm: [page.w_mm, page.h_mm], um_per_mm: k, auto_scale: auto, sample_scales: BTreeMap::new(), sheet_bodies: bodies, strips, lines: Some(lines), targets, strays, cut_stats: stats, edit_summary: None, left_off: Vec::new() }
+    SheetPlan { item_context: None, sheet_keys: Vec::new(), next_sheet_id: 0, unplaced: Vec::new(), edited_sheets: Vec::new(), edit_base: None, locked_sheets: Vec::new(), print_labels: None, print_spots: None, params: p.clone(), meta: meta.clone(), paper_mm: [page.w_mm, page.h_mm], um_per_mm: k, auto_scale: auto, sample_scales: BTreeMap::new(), sheet_bodies: bodies, strips, lines: Some(lines), targets, strays, cut_stats: stats, edit_summary: None, left_off: Vec::new() }
 }
 
 /// Place the plan's strips around separate taken rectangles. The public packer also
@@ -1666,6 +1757,7 @@ fn place_packed_with_headers(plan: &mut SheetPlan, taken: &[SheetBlock], headers
     plan.lines = None;
 }
 
+fn is_zero_u64(v:&u64)->bool {*v==0}
 fn is_zero(v: &usize) -> bool { *v == 0 }
 fn is_zero_f64(v: &f64) -> bool { *v == 0.0 }
 
@@ -1677,6 +1769,8 @@ pub fn render_plan(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Stri
 
 /// The provider returns the renderer's PNG and background status; sessions cache it.
 pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, image: &(impl Fn(usize, [f64; 4]) -> (Vec<u8>, String) + Sync)) -> SheetResult {
+    let mut prepared;
+    let plan=if items::enabled(plan) {prepared=plan.clone();items::prepare_spots(&mut prepared,areas,grains);&prepared}else{plan};
     let visible;
     let source_plan = plan;
     let plan = if plan.strips.iter().any(|s| s.hidden) {
@@ -1685,6 +1779,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
     } else { plan };
     let (p, meta, k) = (&plan.params, &plan.meta, plan.um_per_mm);
     let modern = p.planner_version >= 2;
+    let page_items=items::enabled(plan);
     let page = super::Paper { w_mm: plan.paper_mm[0], h_mm: plan.paper_mm[1] };
     let m = p.margin_mm;
     let body_w = page.w_mm - 2.0 * m;
@@ -1812,6 +1907,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
     };
     // The header draws the key that fits this scale and says how the scale was chosen.
     let mut svgs = Vec::new();
+    let mut item_pages=Vec::new();
     let mut j = 0;
     let n = plan.sheet_bodies.len();
     for pi in 0..n {
@@ -1964,18 +2060,18 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
                 if modern {
                     let first_sample_band = mixed || !reg.bands.iter().any(|b| b.sheet == pi + 1);
                     let start = s.len();
-                    let skipped = automatic::annotations(&mut s,q,if p.planner_version>=3 && !p.repeat_context {&q.grains}else{&printed[run.area]},[px,iy],k,strip.transform.unwrap_or_default().scale,p,first_sample_band,&format!("{} · {}",strip.sample,area_short(a.rec)),(p.planner_version>=3).then_some([strip.origin_mm[0],iy,strip.origin_mm[0]+strip.size_mm[0],iy+ph]),&[]);
+                    let skipped = if page_items {0}else{automatic::annotations(&mut s,q,if p.planner_version>=3 && !p.repeat_context {&q.grains}else{&printed[run.area]},[px,iy],k,strip.transform.unwrap_or_default().scale,p,first_sample_band,&format!("{} · {}",strip.sample,area_short(a.rec)),(p.planner_version>=3).then_some([strip.origin_mm[0],iy,strip.origin_mm[0]+strip.size_mm[0],iy+ph]),&[])};
                     stats.grain_labels_skipped += skipped;
                     annotation_ranges.push((start,s.len(),ri,qi,first_sample_band,skipped));
                 }
                 // Automatic marks describe the background frame, not its narrower crop.
                 let (tx,ty,tw,th)=if p.planner_version>=3 {(strip.origin_mm[0],strip.origin_mm[1],strip.size_mm[0],strip.size_mm[1])}else{(px,iy,pw,ph)};
-                if p.planner_version<3 || qi==0 {
+                if !page_items && (p.planner_version<3 || qi==0) {
                     for (cx, cy, dx, dy) in [(tx+0.2, ty+0.2, 1.0, 1.0), (tx+tw-0.2, ty+0.2, -1.0, 1.0), (tx+0.2, ty+th-0.2, 1.0, -1.0), (tx+tw-0.2, ty+th-0.2, -1.0, -1.0)] {
                         let _ = write!(s, r#"<path d="M{cx:.3} {cy:.3} h{:.2} M{cx:.3} {cy:.3} v{:.2}" stroke="{GREY}" stroke-width="0.15"/>"#, dx * 1.6, dy * 1.6);
                     }
                 }
-                if let Some(t) = strip.transform {
+                if let Some(t) = strip.transform.filter(|_| !page_items) {
                     arrange_annotations(&mut s, q, [px, iy], k, t, &a.img, !modern);
                 }
                 if let Some(gap) = q.gap_after_um {
@@ -2053,7 +2149,11 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
         };
         if plan.lines.is_some() || modern { budget.blank_below_mm = (page.h_mm - m - FOOTER_MM - bottom).max(0.0); }
         stats.height_budget.push(budget);
-        if !modern || p.header == "full" {
+        if page_items {
+            let page=items::page(plan,None,pi+1).unwrap_or_else(|reason| {let defaults=serde_json::to_value(items::PrintItems::default()).unwrap();let mut page=items::page(plan,Some(&defaults),pi+1).expect("default items");page.warnings.push(format!("Rejected print_items: {reason}"));page});
+            s.push_str(&item_fonts::svg_style_for(&page.items));
+            s.push_str(items::inner(&page.svg));item_pages.push(page);
+        } else if !modern || p.header == "full" {
             header(&mut s, &hp, meta, page, pi+1, n, &here, areas, &on_sheet, ownership, &stats, header_k, &scale_note, &spots_off, header_mm, !modern && (plan.lines.is_none() || !plan.sample_scales.is_empty()), &band_rects);
             mount_map(&mut s, p, page, areas, &shown, &here, &band_rects, ownership, &view, header_mm, if !modern && (plan.lines.is_none() || !plan.sample_scales.is_empty()) {Some(compact::map_top())} else {None});
         } else if p.header != "none" {
@@ -2064,9 +2164,9 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
             }
         }
         edit::page_notice(&mut s, plan);
-        automatic::footer(&mut s,p,meta,page,pi+1,n);
+        if !page_items {automatic::footer(&mut s,p,meta,page,pi+1,n);}
         s.push_str("</svg>");
-        if plan.print_spots.is_some() {
+        if plan.print_spots.is_some() && !page_items {
             let mut labels = super::labels::Page::new(plan.sheet_bodies[pi].body_rect_mm);
             for (_,strip) in &pg {
                 let k = sample_k(plan, strip);
@@ -2093,7 +2193,7 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
             // minimum while explicit display options use the upright paper size.
             let options=plan.print_labels.clone().unwrap_or_else(||super::labels::Options { size_mm:plan.strips.iter().filter_map(|s|s.transform).map(|t|2.116667/t.scale).fold(2.4,f64::max),..Default::default() });
             let mut options = options;
-            if modern && !options.pins.is_empty() {
+            if modern && !page_items && !options.pins.is_empty() {
                 // Resolve exact pinned plates first, then place new decorations around
                 // them. Reuse the chosen Auto size so the plates remain byte-exact.
                 let mut decorated = labels.clone();
@@ -2155,8 +2255,18 @@ pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &B
     stats.bands_outside_body = check.outside_body;
     stats.bands_overlapping = check.bands_overlapping;
     if !plan.sample_scales.is_empty() || plan.strips.iter().any(|s|s.transform.is_some()) { reg.mapping="Use bands[].transform.paper_to_mount or bands[].paper_to_mount (SVG affine [a,b,c,d,e,f]) for paper mm to original mount µm. crop_um and mosaic_rect_um are in the image display frame; image_crop is in mount µm.".into(); }
+    if page_items && let Some(c)=&plan.item_context {stats.placed_spots_left_off=c.spots_left_off.len();for p in &c.spot_pages {reg.spot_labels.get_or_insert_with(Vec::new).push(p.report.clone());stats.spot_labels.get_or_insert_with(Vec::new).push(p.report.clone());}}
+    if page_items && p.grain_labels {let placed=item_pages.iter().flat_map(|page|&page.items).filter(|it|it.kind==items::ItemKind::Grainlabel).count();stats.grain_labels_skipped=reg.bands.iter().map(|b|b.grains.len()).sum::<usize>().saturating_sub(placed);}
     let problems = edit::problems(plan, &reg, &printed, areas);
-    SheetResult { pages: svgs, registration: reg, stats, audit: check, left_off_summary: LeftOffSummary { cropped: plan.left_off.iter().filter(|g| g.reason == "cropped").count(), hidden: plan.left_off.iter().filter(|g| g.reason == "hidden").count() }, problems, plan: source_plan.clone(), dropped: Vec::new(), left_off: plan.left_off.clone() }
+    SheetResult { items: item_pages, templates: if page_items {items::templates()}else{Vec::new()}, fonts: if page_items {item_fonts::infos()}else{Vec::new()}, pages: svgs, registration: reg, stats, audit: check, left_off_summary: LeftOffSummary { cropped: plan.left_off.iter().filter(|g| g.reason == "cropped").count(), hidden: plan.left_off.iter().filter(|g| g.reason == "hidden").count() }, problems, plan: source_plan.clone(), dropped: Vec::new(), left_off: plan.left_off.clone() }
+}
+
+/// Fallible entry point for hosts that accept page-item overrides.
+pub fn render_plan_checked(plan:&SheetPlan,areas:&[SheetArea],grains:&BTreeMap<String,Vec<Grain>>,ownership:&Ownership)->Result<SheetResult,String> {
+    if items::enabled(plan) {for sheet in 1..=plan.sheet_bodies.len(){items::page(plan,None,sheet)?;}}
+    let result=render_plan(plan,areas,grains,ownership);
+    items::validate_pages(&result.plan)?;
+    Ok(result)
 }
 
 /// Exact ownership audit, independent of how many repeated images show a grain.

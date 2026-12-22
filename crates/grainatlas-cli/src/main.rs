@@ -351,13 +351,16 @@ fn main() -> Result<()> {
                 whole::render(&project, &out, p, svg, spots, label_size)?;
                 return Ok(());
             }
+            let page_item_request=params.is_some() && edits.is_none();
             let mut p: SheetParams = match params {
-                Some(path) => serde_json::from_str(&std::fs::read_to_string(&path)?)?,
+                Some(path) => {let value:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(&path)?)?;let mut p:SheetParams=serde_json::from_value(value.clone())?;if edits.is_none(){if value.get("planner_version").is_none(){p.planner_version=3;}
+                    if p.planner_version>=3 && value.get("grain_labels").is_none(){p.grain_labels=false;}}p},
                 None => match &edits {
                     Some(path) => serde_json::from_slice::<sheets::PrintEdits>(&std::fs::read(path)?)?.params,
                     None => SheetParams::default(),
                 },
             };
+            if page_item_request && p.planner_version>=3 && p.template.is_none(){p.template=Some(p.print_items.as_ref().and_then(|_|sheets::items::parse(p.print_items.as_ref()).ok()).map_or_else(||sheets::items::TemplateId::from_header(&p.header),|i|i.template));}
             if let Some(paper) = paper {
                 p.paper = paper;
             }
@@ -1078,6 +1081,8 @@ fn render_sheets(folder: &Path, out: &Path, mut p: SheetParams, svg: bool, edits
         bail!("scale must be positive and finite, or auto");
     }
     let project = Project::from_json(&std::fs::read_to_string(folder.join("project.json"))?)?;
+    if p.print_items.is_none() {p.print_items=project.print_items.clone();}
+    if p.planner_version>=3 && p.template.is_none() && edits.is_none() && p.print_items.is_some() {p.template=Some(p.print_items.as_ref().and_then(|_|sheets::items::parse(p.print_items.as_ref()).ok()).map_or_else(||sheets::items::TemplateId::from_header(&p.header),|i|i.template));}
     let start = Instant::now();
     let mut grains =
         std::collections::BTreeMap::<String, Vec<grainatlas_core::segment::Grain>>::new();
@@ -1173,12 +1178,13 @@ fn render_sheets(folder: &Path, out: &Path, mut p: SheetParams, svg: bool, edits
     } else { sheets::apply_edits(&plan, &[], &areas, &grains) };
     for dropped in &edited.dropped { eprintln!("edit {} dropped: {}", dropped.index, dropped.reason); }
     if !edited.problems.is_empty() { bail!("cannot export sheets: {}", edited.problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("; ")); }
-    if spots {
+    if spots || (sheets::items::enabled(&edited.plan) && edited.plan.params.spots==sheets::SpotsMode::Placed) {
         let (spots, labels) = print_spots(&project, label_size)?;
         edited.plan.print_spots = Some(spots);
         edited.plan.print_labels = Some(labels);
     }
-    let mut r = sheets::render_plan(&edited.plan, &areas, &grains, &own);
+    if sheets::items::enabled(&edited.plan) {for sheet in 1..=edited.plan.sheet_bodies.len(){sheets::items::page(&edited.plan,None,sheet).map_err(anyhow::Error::msg)?;}}
+    let mut r = sheets::render_plan_checked(&edited.plan, &areas, &grains, &own).map_err(anyhow::Error::msg)?;
     for area in &areas {
         for g in source_grains.get(&area.rec.id).into_iter().flatten().filter(|g| area.img.edits.is_some_and(|e| !e.visible(g.centroid_um))) {
             let off = sheets::LeftOff { grain: sheets::StrayGrain { area: area.rec.id.clone(), id: g.id, number: g.number, label: g.label.clone(), eq_diameter_um: g.eq_diameter_um, centroid_um: g.centroid_um, bbox_um: g.bbox_um }, reason: "cropped".into() };

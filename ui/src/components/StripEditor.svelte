@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { readItems } from '../lib/page-items/model';
+  import { withItems } from '../lib/page-items/adapter';
+  import type { PrintItems } from '../lib/page-items/types';
   import { areaImageEdits, printViewGrains, imageTransform, applyAffine, pointBounds } from '../lib/image-edits';
-  import { onDestroy, onMount, type Snippet } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { current } from '../lib/store.svelte';
   import type { PrintEditorState } from '../lib/print-cache';
   import type { Grain, SheetPlan, SheetRect, SheetResult, StripKey, ToneParams } from '../lib/core/types';
@@ -14,14 +17,14 @@
   import StripPage from './StripPage.svelte';
 
   const app = current();
+  const unsupportedDesign=$derived(app.project?.print_items!==undefined&&!readItems(app.project.print_items));
   const displayGrains=$derived(Object.fromEntries(Object.entries(app.grains).map(([id,gs])=>{
     const a=app.project?.areas.find(a=>a.id===id),m=app.stitched[id]?.mosaic??a?.mosaic;
     return [id,m?printViewGrains(gs,areaImageEdits(app.project,id),[m.w*m.um_per_px,m.h*m.um_per_px]):gs];
   })));
-  let { placement = true, base, result, urls, controls, droppedNotice, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
+  let { placement = true, base, result, urls, controls, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
     placement?: boolean; onautomatic?:()=>void; editorState: PrintEditorState;
     base: SheetPlan; result: SheetResult; urls: string[]; controls: HTMLElement; history: StripHistory; page?: number; enabled: boolean;
-    droppedNotice: Snippet<[boolean]>;
     storedDropped?: number; onresult: (r: SheetResult) => void; onpending: (v: boolean) => void; onchange: () => void;
     onrestored: () => void; onrefused: (reason: string) => void;
   } = $props();
@@ -84,6 +87,22 @@
   });
   onDestroy(() => { disposed = true; onpending(false); for (const url of Object.values(images)) URL.revokeObjectURL(url); });
 
+  export function setPageDesign(data:PrintItems):Promise<void> {
+    if(app.readOnly || unsupportedDesign)return Promise.resolve();
+    enqueue(async()=>{if(!app.project)return;app.checkpoint();app.project.print_items=data;app.dirty=true;app.persist();historySeen=app.historyRevision;revision++;});
+    return queue;
+  }
+  export function setPrintDisplay(value: Pick<SheetPlan['params'], 'spots' | 'spot_names' | 'grain_labels'>): Promise<void> {
+    if (app.readOnly || unsupportedDesign) return Promise.resolve();
+    enqueue(async () => {
+      if (!app.project) return;
+      const stored=readPrintEdits($state.snapshot(app.project.print_sheets));
+      app.checkpoint();
+      app.project.print_sheets={...(stored ?? {version:3,um_per_mm:result.plan.um_per_mm,edits:[]}),params:{...(stored?.params ?? $state.snapshot(result.plan.params)),...value}};
+      app.dirty=true; app.persist(); historySeen=app.historyRevision; revision++;
+    });
+    return queue;
+  }
   function selectMany(keys:StripKey[]) { editorState.selections=keys;editorState.selection=keys[0]??null; }
   $effect(() => {
     if (enabled && editorState.arrange && !result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) { edit({op:'arrange'}); }
@@ -104,7 +123,7 @@
     queue = queue.then(() => disposed ? undefined : task()).catch(e => { announce(String(e)); app.error = String(e); }).finally(() => { queued--; busy = queued > 0; onpending(busy); });
   }
   function edit(e: LayoutAction | (() => Promise<LayoutAction | null>), destination?: number, group = '', nudgeDelta?: [number, number]) {
-    if (app.readOnly) return;
+    if (app.readOnly || unsupportedDesign) return;
     const pending = typeof e === 'function' ? e : $state.snapshot(Array.isArray(e) ? e : [e]) as StripEdit[];
     const actionTime = Date.now();
     enqueue(async () => {
@@ -151,10 +170,10 @@
       return r;
     }), destination);
   }
-  function undo() { if (app.readOnly) return; enqueue(async () => { app.undo(); await restore('Layout edit undone'); }); }
-  function redo() { if (app.readOnly) return; enqueue(async () => { app.redo(); await restore('Layout edit redone'); }); }
+  function undo() { if (app.readOnly || unsupportedDesign) return; enqueue(async () => { app.undo(); await restore('Layout edit undone'); }); }
+  function redo() { if (app.readOnly || unsupportedDesign) return; enqueue(async () => { app.redo(); await restore('Layout edit redone'); }); }
   function automatic() {
-    if (app.readOnly) return;
+    if (app.readOnly || unsupportedDesign) return;
     enqueue(async () => {
       const r = await replay([]); if (!r || disposed) return;
       app.checkpoint(); history.load([]); onchange(); historySeen = app.historyRevision; lastGroup = ''; revision++;
@@ -162,12 +181,54 @@
       onresult(r); if (editorState.arrange) onautomatic(); announce('Automatic layout restored; this can be undone');
     });
   }
+  function commitItems(next:PrintItems, actions:StripEdit[]=[]):Promise<void> {
+    if (app.readOnly || unsupportedDesign) return Promise.resolve();
+    // Reactive proxies cannot be posted to the print worker.
+    const data=$state.snapshot(next) as PrintItems;
+    enqueue(async () => {
+      if (!app.project) return;
+      const previous=$state.snapshot(app.project.print_items);
+      const immediate=actions.length===0;
+      if(immediate){app.checkpoint();app.project.print_items=data;app.dirty=true;app.persist();historySeen=app.historyRevision;revision++;}
+      const core=await app.core;
+      const stored=readPrintEdits($state.snapshot(app.project.print_sheets));
+      const render=(edits:StripEdit[],raw:unknown)=>{
+        const input=edits.length?makePrintEdits($state.snapshot(base),edits,$state.snapshot(result.plan),stored?.anchors,placement&&!editorState.arrange):[];
+        const plan={...$state.snapshot(base), ...(base.params.template && base.params.spots !== 'none' ? {print_spots:$state.snapshot(app.spots)} : {}),params:{...$state.snapshot(base.params),print_items:raw}};
+        return core.printPlanRender(withItems(plan,raw),input,$state.snapshot(app.grains),$state.snapshot(app.tone));
+      };
+      let edits=history.edits,r:SheetResult;
+      if(immediate){
+        r=await render(edits,data);
+        if(r.dropped?.length){onrefused(r.dropped.map(d=>d.reason).join('; '));return;}
+      }else{
+        // Use the existing atomic band proposal and rollback path. A refused member
+        // must not checkpoint items or leave the export job on a rejected preview.
+        const proposed=await proposeLayoutEdits(result.plan,history.edits,actions,candidate=>render(candidate,candidate.length===history.edits.length?previous:data));
+        if(!proposed||disposed)return;
+        if('refused' in proposed){if(proposed.result)onresult(proposed.result);onrefused(proposed.refused);announce(proposed.refused);return;}
+        edits=proposed.edits;r=proposed.result;
+        app.checkpoint();app.project.print_items=data;app.dirty=true;
+      }
+      if(disposed)return;
+      history.load(edits);onresult(r);onchange();historySeen=app.historyRevision;revision++;
+      announce('Page design updated');
+    });
+    return queue;
+  }
   async function replay(edits: StripEdit[]): Promise<SheetResult | null> {
     const core = await app.core;
     const stored = readPrintEdits($state.snapshot(app.project?.print_sheets));
+    const raw = $state.snapshot(app.project?.print_items);
+    const targetTemplate = readItems(raw)?.template ?? (stored ? stored.params.template : base.params.template ? 'strip' : undefined);
+    const display = {spot_names:stored?.params.spot_names ?? 'full',spots:stored?.params.spots ?? (targetTemplate ? 'placed' : 'none'), grain_labels:stored?.params.grain_labels ?? !targetTemplate} as const;
+    // Automatic pages must regain their former body as well as their text on undo.
+    if (!edits.length && targetTemplate !== base.params.template) {
+      return (await app.run('Updating page layout', () => core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, $state.snapshot(app.grains), $state.snapshot(app.tone)))) ?? null;
+    }
     // Send anchors as well as edits so the engine can rematch saved band identities.
     const input = edits.length ? makePrintEdits($state.snapshot(base), edits, $state.snapshot(result.plan), stored?.anchors, placement && !editorState.arrange) : [];
-    return (await app.run('Rendering strips', () => core.printPlanRender($state.snapshot(base) as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>))) ?? null;
+    return (await app.run('Rendering strips', () => core.printPlanRender({ ...$state.snapshot(base), print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items: $state.snapshot(app.project?.print_items), template: targetTemplate } } as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>))) ?? null;
   }
   async function restore(text: string) {
     historySeen = app.historyRevision; lastGroup = '';
@@ -184,6 +245,7 @@
     function key(e: KeyboardEvent) {
       if (!enabled || document.querySelector('dialog[open]')) return;
       const el = e.target as HTMLElement;
+      if (el.closest('[data-page-item], [data-page-items-overlay], [data-page-item-controls]') || el.isContentEditable || view?.itemsSelected?.()) return;
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'r') { e.preventDefault(); e.stopImmediatePropagation(); edit({ op: 'rerun' }); return; }
       if (e.key === 'Escape' && !el.closest('[data-layout-keyboard], [aria-roledescription]')) { e.preventDefault(); e.stopImmediatePropagation(); editorState.selections=[]; editorState.selection = null; editorState.splitting = false; view?.cancel(); return; }
       if (el.matches('input, textarea, select') || el.isContentEditable) return;
@@ -218,9 +280,9 @@
       <button class="icon" aria-label="Zoom out" onclick={() => view?.zoomBy(1 / 1.5)}>−</button><button class="icon" aria-label="Zoom in" onclick={() => view?.zoomBy(1.5)}>+</button><button class="small" aria-label="Fit" onclick={() => view?.fitAll()}>Fit</button>
     </div>
   {/if}
-  <div class="layout-status glass" role="status" aria-live="polite" aria-atomic="true" data-testid="layout-edit-status" data-layout-edits={JSON.stringify(activeEdits)}>{message || 'Choose a grain or band. Space picks up; arrows choose a target; Enter drops; Escape cancels.'}</div>
-  <StripControls {fitBands} edits={activeEdits} {grainSelection} {selectionMode} setSelectionMode={v => selectionMode = v} {announce} {busy} bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {droppedNotice} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
-  <StripPage onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
+  <div class="layout-status glass" role="status" aria-live="polite" aria-atomic="true" data-testid="layout-edit-status" data-layout-edits={JSON.stringify(activeEdits)}>{view?.pageItemStatus() || message || 'Choose a grain or band. Space picks up; arrows choose a target; Enter drops; Escape cancels.'}</div>
+  <StripControls {fitBands} edits={activeEdits} {grainSelection} {selectionMode} setSelectionMode={v => selectionMode = v} {announce} {busy} bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
+  <StripPage itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
 {/if}
 
 <style>

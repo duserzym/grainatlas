@@ -24,6 +24,8 @@ export interface MosaicImagePlan { name: string; format?: 'tiff' | 'png' | 'jpg'
 export interface MosaicExportPlan { images: MosaicImagePlan[]; whole_mount_reason: string | null }
 export interface MosaicExportChunk { name?: string; data?: Uint8Array; last?: boolean; done: boolean; tiles_done: number; tiles_total: number }
 export interface Core {
+  printPageItems?(plan: SheetPlan, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null>;
+  printFonts?(): Promise<import('../page-items/types').FontData[]>;
   planMosaicExport?(project: Project, options: MosaicExportOptions): Promise<MosaicExportPlan>;
   beginMosaicExport?(project: Project, options: MosaicExportOptions): Promise<MosaicExportPlan>;
   mosaicExportNext?(): Promise<MosaicExportChunk>;

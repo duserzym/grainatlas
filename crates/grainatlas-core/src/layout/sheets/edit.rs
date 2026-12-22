@@ -142,11 +142,15 @@ fn reflow(s: &mut SheetStrip, k: f64) {
     measure(s, k);
 }
 fn body(plan: &SheetPlan, i: usize) -> SheetBody {
+    if plan.params.template.is_some() {let samples=plan.strips.iter().filter(|s|s.sheet==i&&!s.hidden).map(|s|&s.sample).collect::<BTreeSet<_>>().len();return items::body(&plan.params,plan.paper_mm,i,samples);}
     let m = plan.params.margin_mm;
     let header = plan.cut_stats.header_mm[usize::from(i > 0)];
     SheetBody { sheet: i + 1, header_mm: header, body_rect_mm: [m, m + header + 1.0, plan.paper_mm[0] - m, plan.paper_mm[1] - m - FOOTER_MM] }
 }
-fn bodies(plan: &mut SheetPlan, n: usize) { plan.sheet_bodies = (0..n).map(|i| body(plan, i)).collect(); }
+fn bodies(plan: &mut SheetPlan, n: usize) {
+    plan.sheet_bodies = (0..n).map(|i| body(plan, i)).collect();
+    if !plan.sheet_keys.is_empty() {while plan.sheet_keys.len()<n {let key=items::new_page_key(plan);plan.sheet_keys.push(key);}plan.sheet_keys.truncate(n);}
+}
 fn locate(plan: &SheetPlan, key: &StripKey) -> Result<(usize, usize), String> {
     plan.strips.iter().enumerate().find_map(|(i, s)| s.bands.iter().position(|b| &b.key == key).map(|j| (i, j))).ok_or_else(missing)
 }
@@ -403,10 +407,11 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
             let q = piece(b, &grains[&band.area]);
             let (left, right) = split_at(&q, d, *at_um, &cut, &a.img).ok_or("split outside band core")?;
             if left.grains.is_empty() || right.grains.is_empty() { return Err("split would leave a side with no grain".into()); }
+            let parent_id = items::band_id(&plan.strips[i], b);
             let parent = b.clone();
             if state.counters.get(&(band.area.clone(), band.grains_hash.clone())).copied().unwrap_or(band.split) > u32::MAX - 2 { return Err("split key limit reached".into()); }
             let keys = [state.child(band)?, state.child(band)?];
-            let children: Vec<_> = [left, right].into_iter().zip(&keys).map(|(q, key)| SheetBand { key: key.clone(), offset_mm: 0.0, grains: q.grains.iter().map(|g| g.id).collect(), mosaic_rect_um: q.rect, core_um: q.core, cuts: q.cuts, cut_sources: q.cut_sources, gap_after_um: None, repeated_um: None }).collect();
+            let children: Vec<_> = [left, right].into_iter().zip(&keys).enumerate().map(|(n, (q, key))| SheetBand { item_id: Some(if n == 0 { parent_id.clone() } else { format!("{parent_id}.part.{}", key.split) }), key: key.clone(), offset_mm: 0.0, grains: q.grains.iter().map(|g| g.id).collect(), mosaic_rect_um: q.rect, core_um: q.core, cuts: q.cuts, cut_sources: q.cut_sources, gap_after_um: None, repeated_um: None }).collect();
             for b in &children {
                 let mut original: Vec<_> = state.original[band].iter().filter_map(|r| clipped(*r, b.mosaic_rect_um)).collect();
                 original.extend(piece(b, &grains[&band.area]).repeated(&gs, plan.params.pad_um));

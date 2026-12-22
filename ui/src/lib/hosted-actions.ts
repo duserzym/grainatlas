@@ -1,3 +1,4 @@
+import { transportSnapshot } from './core/transport.ts';
 import { flushWrites } from './deferred-writes';
 import { oversightSession } from './oversight';
 import { canWrite } from './presentation';
@@ -79,9 +80,9 @@ export async function leaveEdit(app: AppState, decision: 'sync' | 'keep-draft' |
     if (!app.sync.draft || !(await appStorage.trackDurable(app, 'draft', () => writeDraft(app.sync.draft!)))) return fail('failed', 'Could not keep the draft on this computer.');
   } else {
     const base = app.sync.draft?.base ?? emptyElements();
-    app.discardUndo = structuredClone(JSON.parse(JSON.stringify(app.sync.elements)));
+    app.discardUndo = transportSnapshot(app.sync.elements);
     app.spots = uiSpots(base.spots, base.grains, app.spots);
-    app.grains = groupedGrains(base.grains, app.grains); app.labels = structuredClone(base.labels);
+    app.grains = groupedGrains(base.grains, app.grains); app.labels = transportSnapshot(base.labels);
     view(app); // suppress queued persistence before deleting tracking
     if (!appStorage.track(app, 'draft', () => deleteDraft(app.project!.uuid))) {
       const snapshot = app.discardUndo!;

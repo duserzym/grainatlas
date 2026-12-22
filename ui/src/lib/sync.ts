@@ -1,3 +1,4 @@
+import { transportSnapshot } from './core/transport.ts';
 import type { Grain, Label, Project, Spot } from './core/types.ts';
 import { canonicalJson } from './sync-hash.ts';
 
@@ -393,14 +394,14 @@ export function mergeElements(base: ReadElements, mine: ReadElements, theirs: Re
 }
 export type Resolution = 'mine' | 'theirs' | 'both';
 export function resolveMerge(merge: Merge, choices: Record<string, Resolution>, newId: () => string = () => crypto.randomUUID()): Elements {
-  const out = structuredClone(merge.combined);
+  const out = transportSnapshot(merge.combined);
   for (const d of merge.differences.filter(d => d.collision)) {
     const choice = choices[`${d.kind}:${d.id}`];
     if (!choice || (choice === 'both' && !d.bothAllowed)) throw new Error(`Choose a resolution for ${d.kind} ${d.id}`);
     const values = (out[d.kind] as Element[]).filter(e => e.id !== d.id);
     const element = choice === 'theirs' ? d.theirs : d.mine;
-    if (element) values.push(structuredClone(element));
-    if (choice === 'both' && d.theirs) values.push({ ...structuredClone(d.theirs), id: newId() });
+    if (element) values.push(transportSnapshot(element));
+    if (choice === 'both' && d.theirs) values.push({ ...transportSnapshot(d.theirs), id: newId() });
     (out[d.kind] as Element[]) = values;
   }
   return out;
@@ -432,7 +433,7 @@ export function heldKind(kind: string): Kind | null {
 }
 /** The operations a partial reply applied. Held operations stay in the local draft. */
 export function appliedPart(changes: Changes, held: HeldItem[]): Changes {
-  const applied = structuredClone(changes);
+  const applied = transportSnapshot(changes);
   for (const item of held) {
     const kind = heldKind(item.kind);
     if (!kind) continue;

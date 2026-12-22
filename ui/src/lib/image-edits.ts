@@ -1,3 +1,4 @@
+import { transportSnapshot } from './core/transport.ts';
 import type { AreaImageEdits, Grain, ImageEdits, Project, MosaicJson } from './core/types.ts';
 export type Point = [number, number];
 export type Affine = [number, number, number, number, number, number];
@@ -84,7 +85,7 @@ export function storeImageEdits(app: { project: Project | null; readOnly: boolea
   const edits = readImageEdits(app.project.image_edits) ?? { version: 1, areas: {} };
   const areas={...edits.areas};
   if(!e.crop && !e.rotate_deg && !e.flip_h && !e.flip_v && !e.levels && !e.masks.length) delete areas[area];
-  else areas[area]=structuredClone(e);
+  else areas[area]=transportSnapshot(e);
   const next:ImageEdits|undefined=Object.keys(areas).length?{version:1,areas}:undefined;
   if(JSON.stringify(app.project.image_edits)===JSON.stringify(next))return;
   app.checkpoint();

@@ -1,9 +1,9 @@
 # Print sheets, grain ownership and CL-dark grains
 
 GrainAtlas prepares printed sheets of grain mounts for hand spotting at the
-laser alongside digital spots. Open **Layout → Print sheets** (or **Grains with
-spots** to draw registered laser spots on the sheets) and click **Make print
-sheets**.
+laser alongside digital spots. Open **Print Layout → Print sheets** and click
+**Make print sheets**. Registered spots appear by default. **Grains with spots**
+also remains available with its separate spot-label controls.
 
 ## Automatic print sheets
 
@@ -36,46 +36,94 @@ to **Landscape**, or choose **Auto** or **Portrait**):
   Band images keep native pixels and are only downsampled above 600 dpi; Layout
   warns if any page falls below 200 dpi at the chosen print size.
 
-### Header, sample details and Excel paste
+### Quick layouts
 
-Use **Header** to choose **Compact** (the default on new sheets), **Full** (the
-taller acquisition header with mount map and spot key), or **None**.
+Choose a page design beside the preview:
 
-- **Compact header.** Prints one line per sample on that sheet (5 mm high per
-  sample), leaving almost the full page for bands. The sample name prints in
-  bold followed by any filled details in fixed order:
-  `name (lab number) · mineral · rock type · age · location · collector (organisation) · batch · date`.
-  Long lines shrink slightly or end with an ellipsis so they never overlap the
-  bands. Package name, registration filename, instrument summary, print date and
-  `Page N / M` print in the bottom footer.
-- **Sample details…** Opens the **Sample details** dialog. Pick a sample on the
-  left to see its live **Printed header preview** and edit **Lab number**,
-  **Mineral**, **Rock type**, **Age**, **Location**, **Collector**,
-  **Organisation**, **Batch**, **Date**, **IGSN** and **Note** (IGSN and Note
-  are saved with the project and kept off the compact header line). Use the copy
-  button beside any field (**Copy `<field>` to all samples**) to apply shared
-  values such as mineral, collector, organisation, batch or date across every
-  sample at once. Click **Done** (or press **Esc**); changes save with the
-  project and refresh the preview automatically.
-- **Paste from Excel…** Opens **Paste sample details**. Copy tab-separated rows
-  from a spreadsheet, including a sample ID column, and paste them into
-  **Spreadsheet rows**. Check **First row is a header** (detected automatically
-  when a header matches a sample ID name) and map each column under **Column
-  fields** to **Sample ID**, a sample detail field, or **Ignore**. Leave
-  **Replace existing values** unchecked to fill only blank fields; empty pasted
-  cells always keep existing values. Review the **Old → new values** preview and
-  any **Excluded rows** (unmatched sample, duplicate row, ambiguous sample name
-  or missing sample ID). Only matched, unique rows are applied when you click
-  **Apply details**.
+- **Slim strip** is the default. A thin top strip holds the title, sample,
+  acquisition facts, spot-size key and mount map.
+- **Tightened header** puts the facts, sample and map across the top.
+- **Side panel** keeps the details in a column on the left.
+- **Corner block** keeps the map and facts at the top right. Lower bands use
+  the full width.
+- **Details at the bottom** leaves the middle for bands and puts the facts
+  and map along the bottom.
 
-### Grain labels
+Each design includes the acquisition facts, sample details, physical spot-size
+key, map, registration marks and footer. Long text wraps to fit the paper.
+Empty sample details leave no blank row. Neighbouring grains stay together.
 
-**Grain labels** is on by default on automatic grain sheets. Each grain prints
-its custom label, or its grain number if no label is set, in white next to the
-grain inside clear space in the band. When nearby grains leave no room right
-beside a grain, GrainAtlas draws a short white leader line to a clear spot. If a
-grain has no clear space inside the band, its label is omitted rather than
-covering another grain, and Layout reports how many grain labels were omitted.
+### Edit on the page
+
+Choose **Edit layout**, then select a text box, map, line or reference on the
+page. Drag to move it. Use the handles or inspector to resize it. Double-click
+text to edit it. The text toolbar sets the font, size, colour and alignment.
+Use **Field** to insert a value that updates with the project. Finish text editing
+with Cmd/Ctrl+Enter or by clicking outside; Escape cancels. Use **Reset item**
+or **Reset page** to restore the selected item or page at the chosen scope.
+
+**All sheets** applies an edit wherever that item appears. **This sheet**
+applies it only to the current sheet. Typing over a value that differs between
+sheets uses **This sheet** automatically. Any typed-over live field says
+**Typed, no longer updates**. Choose **Use live value** to restore it.
+
+Shift-click selects several items. The inspector can align, space, group,
+hide or restore them. Add **Text**, **Line** or **Box** for print notes.
+**Fit grains around items** makes space on automatic, unlocked pages. Items
+over grains are marked in the editor. Printing needs no extra confirmation.
+
+The spot-size key and scale bars keep their physical sizes. Registration marks
+cannot move. Print edits never rename registered samples, grains or spots.
+
+Page designs, text, styles, positions and switches save in the project.
+Changing a quick layout keeps text and styles. Positions belong to each design,
+so switching back restores them. Undo restores the previous choice or edit.
+**Set as default** saves a design and styles for new projects on this computer.
+It does not save project text or positions.
+
+Old saved layouts open and print as before. A notice explains how to switch:
+click any quick layout. Hand edits stay in place, and Undo restores the old
+layout. Existing pages are never silently replaced.
+
+### Sample details and Excel paste
+
+**Sample details…** edits the details printed for each sample. Shared fields
+can be copied to all samples. **Paste from Excel…** accepts tab-separated rows.
+Map the sample column and detail columns, check the changes, then apply them.
+Unmatched or duplicate rows are reported. Empty cells keep existing values.
+Details save in the project and refresh the page.
+
+### Spots and grain numbers
+
+**Spots: As placed** is the default. Each spot on a printed grain appears once
+at its registered position and diameter. Names prefer the nearest clear dark
+background beside their grain, outside all grain outlines. If no clear place is
+reachable nearby, a stronger dark halo keeps the white name readable on a bright
+grain. A single white leader with a thin dark outline starts at the circle edge
+and stops just before the text. Names stay clear of circles, other names and the
+scale-bar pair. Spots never change the automatic scale. **None** hides this layer.
+
+**Spot names: Full / Short** sits beside **Spots** and defaults to **Full**. **Short**
+uses the final spot suffix when the sheet's visible heading already gives the
+sample: **SAMPLE-A row 3-28** becomes **28**. Names whose short form would repeat
+on that sheet keep their full names. A missing or hidden sample heading keeps
+the full name too. This choice saves in the project and supports Undo. It changes
+only printed text; registered names stay exactly as entered.
+
+Select a spot name to move or style it. Use **Style similar** to share
+its style with the other names. The name stays linked to the registered spot;
+it cannot be typed over. Spot circles cannot move or stretch on the page.
+The inspector says **Move spots in Canvas**. **Open spot in Canvas** opens that
+spot for coordinate edits. Printing never changes the spot records.
+
+A plain notice lists the count and names of spots outside printed bands.
+Review those spots in Canvas before printing if they should be included.
+
+**Grain numbers** is off by default. Turn it on to print a grain's label or
+number. Numbers use clear space beside grains, with leaders where needed.
+The preview reports any that cannot fit. All these choices save in the project.
+The separate **Grains with spots** print remains available with its existing
+spot-label controls.
 
 ## Layout rule: context first
 
@@ -205,7 +253,7 @@ of their area visible in the band that owns them. It is shown in the sheet
 statistics so a regression is seen before printing.
 
 Any change to a print layout is held to these properties. Isolated single-grain
-crops remain available only where the user asks for them by name (Layout →
+crops remain available only where the user asks for them by name (Print Layout →
 "Grains or areas" → Items → "single grains, cropped alone (no neighbours)").
 
 ## Layout rule: print scale
@@ -289,30 +337,10 @@ no dashed line separators in packed mode.
 
 The packer uses MaxRects with the bottom-left rule: choose the free rectangle
 with the lowest top-edge coordinate, then the leftmost. It leaves a 2.5 mm gap
-between blocks, with no rotation or scaling. Sheet 1 and later sheets keep
-their own body heights. When **Header** is **Full** (and in legacy packed or
-edited plans), placement uses a full header of at least 40 mm on every sheet
-rather than the default 5 mm per-sample **Compact** header. Each sheet repeats
-the acquisition grid, Print,
-Package, counts, the samples and areas on that sheet, spot key and mount map, so
-any sheet can be read on its own. The top-left line is the title followed by
-the sheet number ("ExampleSample_M_ABC1234_150x: Sheet 1 / 17"), then the counts
-and the metadata in one column. "On this sheet" (2.6 mm label, 3.2 mm entries)
-and the spot key are centred in the space between the metadata and the map; the
-map starts at the top of the header. Values wrap within their columns; long
-titles, acquisition values or a larger spot key can grow the header enough to
-keep all its content inside, and every sheet then uses that height. Long print
-text ends with an ellipsis; a list that does not fit ends with "+ N more".
-Compact map labels are at least 1.8 mm high, abbreviated to their column width,
-and limited to samples on the sheet with "+ N more" for labels that do not fit.
-The map shows every area light grey and darkens only the bands printed on this
-sheet; grains inside them are white dots. Labels do not grow compact headers
-with the sample count. Cutting uses the 50 mm lines header (with its existing
-growth for map labels) on every sheet, and the 4.2 mm note allowance. Only
-placement uses the extra body space. `stats.header_mm` reports the first and
-later placement header heights, which are now equal; `sheet_bodies` records
-each drawn header and body.
-Sheets added in the editor use these same compact heights. Four orders are tried,
+between blocks, with no rotation or scaling. Sheet bodies follow the selected quick layout. Saved legacy plans retain their
+recorded body and header sizes. The map shows the areas and the bands on the
+current sheet. `stats.header_mm` and `sheet_bodies` record the space used.
+Four orders are tried,
 within each sample:
 
 1. Mount order, filling sheets in turn without returning to earlier sheets.
@@ -813,8 +841,7 @@ line end, only when both panels pass the owner-count and repeated-area limits
 whole cluster which fits an empty body spends a new sheet instead of being cut
 to fill a partly used one. Lines mode keeps areas and pieces in reading order. Empty stretches between clusters become breaks marked "//" with their length.
 In legacy lines mode (with **Repeated context strip** on), bands of the same
-area on one line share one sample/area label with no grain numbers; on default
-automatic pages, **Grain labels** is on by default.
+area on one line share one sample/area label with no grain numbers; on new automatic pages, **Grain numbers** is off by default.
 
 Oversized clusters are cut along x first, then along y only where each width
 piece still needs it, in the nearest empty gap at least `min(r, widest gap)`
@@ -855,7 +882,7 @@ cannot audit individual sheets. The audit uses the per-sheet record, falling
 back to the legacy rectangle, or paper bounds for older registrations.
 A failing bounds audit can inflate fill, so check the audit before interpreting it.
 
-Stats record the full and compact `header_mm` heights and `height_budget` for
+Stats record the first and later `header_mm` heights and `height_budget` for
 every sheet. Area fields are in mm²: `header_mm2`, `footer_margins_mm2` (also
 includes the 1 mm header clearance), `labels_notes_mm2`, `band_mm2`,
 `blank_right_mm2` (to the right of the last image on each line), and
@@ -885,24 +912,9 @@ the mount map: area boxes from stage coordinates in the SEM view, this sheet's
 bands dark (every area stays light grey) and the grains inside them as white
 dots, so the map shows only the part of each row printed on that sheet.
 Everything is black, white and grey. Corner marks sit in the sheet margins.
-In lines mode every sheet carries the full acquisition block in a 50 mm header,
-so later sheets of a series have the same instrument and analytical details as
-sheet 1. The title and sheet number share the top-left line
-("ExampleSample_M_ABC1234_150x: Sheet 1 / 17"); the metadata follows in one
-column, with the counts under it. "On this sheet" (the sample in 4.4 mm bold,
-its grains and areas in 3.4 mm) and the laser key are centred between the
-metadata column and the map, which starts at the top of the header. The metadata
-column takes what it needs after the middle block's widest line; only then are
-its longest values shortened with an ellipsis. "On this sheet"
-counts only the grains whose bands print on that sheet. For mounts with many
-sample labels, the header can grow to `19.1 + 2.7 × labels` mm, capped at
-66 mm, on every sheet; both heights are recorded. No margins, footer height or
-print scale change.
-
-Because a sheet holds one sample, the sample name (4.2 mm bold, beside a black
-square) is printed once per sheet, above its first strip in reading order.
-Other strips on the sheet keep only their grey area label ("area 001",
-"area 001 · continued").
+The five quick layouts arrange these page items. Their measured item list is
+shared by SVG preview, PDF and printing. Legacy plans keep their recorded
+renderer and geometry until the user chooses a quick layout.
 
 See [Layout rule: packing](#layout-rule-packing) for packed placement, block registration and budgets.
 
@@ -941,7 +953,7 @@ grainatlas stitch <package> --out <package>.grainatlas --auto --polarity both \
 
 writes `exports/<package>_grain_sheets_tabloid.pdf`,
 `exports/<package>_print_registration.json` and `exports/ownership.json`.
-In the app: **Layout → Print sheets**.
+In the app: **Print Layout → Print sheets**.
 **Print…** opens the system print dialog on macOS and in browsers without a
 pop-up window, and opens the built-in **Print sheets** dialog on Windows (with
 **Two-sided** off by default and **Paper brightness**).
@@ -1064,7 +1076,7 @@ stats}`; use `layout::pdf::pdf_from_svgs(&pages)` for PDF. Hosts can override
 resident base pixels, so it works after heavy-buffer eviction. It reports
 an error if the selected area has no stitched mosaic.
 
-In the app, Layout → Print sheets offers Grain sheets (default) and Whole
+In the app, Print Layout → Print sheets offers Grain sheets (default) and Whole
 area, one sheet. Whole-area printing selects a stitched area without requiring
 grains, with auto, landscape or portrait orientation, automatic fit or a fixed
 µm/mm scale, and a grid checkbox. PDF and registration use the same export
@@ -1073,7 +1085,7 @@ call `Session::print_whole`; the base mosaic remains available after eviction.
 
 ## Arrange mode
 
-Layout → Print sheets offers Automatic and Arrange. Arrange makes each image
+Print Layout → Print sheets offers Automatic and Arrange. Arrange makes each image
 band in the packed layout an object on paper,
 including its sample label, scale bar and spot-size references. Runs with
 several bands become separate objects with continuation notes. It uses the
@@ -1189,11 +1201,9 @@ sample; opening the editor never downloads the full mosaic for a histogram.
 
 ## Spots and labels on print sheets
 
-**Print sheets draws no spots in any mode, including Arrange.**
-This changes the earlier Arrange pieces, which drew spots with fixed labels.
-**Grains with spots draws them in every mode:** Lines, Packed, Edit strips,
-Arrange and Whole area. Choose it in Style to use the usual sheet controls
-with registered laser spots.
+**Print sheets** draws registered spots by default with **Spots: As placed**.
+Choose **None** to hide them. **Grains with spots** keeps the separate automatic
+spot-label placer with its own label size and pinning controls.
 Switching between this style and Print sheets changes display only. It keeps
 cuts, saved strip edits, grain ownership, scale and arrangement. Display options
 are on the render plan, outside the cutting parameters in `project.print_sheets`.

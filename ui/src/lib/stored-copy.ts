@@ -1,3 +1,4 @@
+import { transportSnapshot } from './core/transport.ts';
 import { readProjectTone } from './project-tone.ts';
 import { timed } from './sync-perf.ts';
 import { canWrite } from './presentation.ts';
@@ -63,7 +64,7 @@ export function projectChanges(project: Project) {
   const ui = project.grainatlas_ui as {
     grains?: Record<string, Grain[]>; spots?: Spot[]; labels?: Label[]; tone?: Record<string, ToneParams>;
   } | undefined;
-  return { grains: ui?.grains ?? {}, spots: ui?.spots ?? [], labels: ui?.labels ?? [], tone: ui?.tone ?? {}, toneState: (project.grainatlas_ui as { tone_defaults?: import('./project-tone.ts').ProjectToneState } | undefined)?.tone_defaults, image_edits: project.image_edits, print_sheets: project.print_sheets };
+  return { grains: ui?.grains ?? {}, spots: ui?.spots ?? [], labels: ui?.labels ?? [], tone: ui?.tone ?? {}, toneState: (project.grainatlas_ui as { tone_defaults?: import('./project-tone.ts').ProjectToneState } | undefined)?.tone_defaults, image_edits: project.image_edits, print_sheets: project.print_sheets, print_items: project.print_items };
 }
 
 // Object key order in JSON is not a content change.
@@ -155,7 +156,7 @@ export function answerStoredCopy(app: AppState, restore: boolean, storage?: Copy
   if (!pending?.ready) return;
   if (restore) {
     app.checkpoint();
-    const changes = structuredClone(projectChanges(pending.project));
+    const changes = transportSnapshot(projectChanges(pending.project));
     app.grains = grainMapWithoutBlankArtifacts(changes.grains);
     app.spots = changes.spots;
     app.labels = changes.labels;
@@ -166,6 +167,8 @@ export function answerStoredCopy(app: AppState, restore: boolean, storage?: Copy
       else delete app.project.image_edits;
       if (changes.print_sheets !== undefined) app.project.print_sheets = changes.print_sheets;
       else delete app.project.print_sheets;
+      if (changes.print_items !== undefined) app.project.print_items = changes.print_items;
+      else delete app.project.print_items;
     }
     app.selection = [];
     app.notice = `Restored changes from ${storedCopyDate(pending.saved_at)}. Save the project to keep them in the folder; ⌘Z undoes.`;

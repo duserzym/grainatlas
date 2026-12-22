@@ -11,10 +11,23 @@ export const server = 'https://upbdb.test';
 export const projectId = '10000000-0000-4000-8000-000000000001';
 export const mountId = '20000000-0000-4000-8000-000000000001';
 // Serve only the invented bundle and database reads needed to enter Edit and print.
-interface SavedFixture { saved?: string; syncOnSave?: boolean; spots?: unknown[]; standalone?: boolean }
+interface SavedFixture { saved?: string; syncOnSave?: boolean; spots?: unknown[]; standalone?: boolean; areaSources?: Record<string, string> }
 export async function mockServer(page: Page, fixture: SavedFixture = {}) {
-  const project = JSON.parse(await readFile(path.join(generated, 'project.json'), 'utf8'));
+  const project = JSON.parse(fixture.saved ?? await readFile(path.join(generated, 'project.json'), 'utf8'));
   const atlas = JSON.parse(await readFile(path.join(generated, 'atlas.json'), 'utf8'));
+  // The seven-area fixture has distinct ownership but shares procedural pixels.
+  const areas = fixture.areaSources ? project.areas.map((area: any) => {
+    const source = atlas.areas.find((item: any) => item.id === fixture.areaSources![area.id]);
+    if (!source) throw new Error(`Missing invented mosaic for ${area.id}`);
+    return { ...source, id: area.id, uuid: area.uuid, name: area.name, sample: area.sample, path: `pyramid/${area.id}`,
+      grains: project.grainatlas_ui.grains[area.id].length, spots: 0 };
+  }) : atlas.areas;
+  const files = fixture.areaSources ? atlas.files.flatMap((file: any) => {
+    const source = file.path.match(/^pyramid\/([^/]+)\//)?.[1];
+    if (!source) return [file];
+    return Object.entries(fixture.areaSources!).filter(([, from]) => from === source)
+      .map(([area]) => ({ ...file, path: file.path.replace(`pyramid/${source}/`, `pyramid/${area}/`) }));
+  }) : atlas.files;
   if (fixture.spots) project.grainatlas_ui.spots = fixture.spots;
   // Match backgroundBundle: local print preferences never enter a publication.
   const bundleRecord = () => JSON.stringify(withoutPrintLabelUI(fixture.saved ? JSON.parse(fixture.saved) : project));
@@ -22,7 +35,7 @@ export async function mockServer(page: Page, fixture: SavedFixture = {}) {
   const hashes = { grains: 'grains-1', spots: 'spots-1', labels: 'labels-1' };
   const unexpected: string[] = [];
   const elements = {
-    grains: ui.grains.a.map((g: any) => ({ ...g, area_id: 'a', sample: project.areas[0].name, project_uuid: projectId, retired: false, merged_from: [] })),
+    grains: project.areas.flatMap((area: any) => (ui.grains[area.id] ?? []).map((g: any) => ({ ...g, area_id: area.id, sample: g.sample ?? area.sample ?? area.name, project_uuid: projectId, retired: false, merged_from: [] }))),
     spots: ui.spots.map((s: any) => ({ ...s, project_uuid: projectId, kind: s.kind ?? 'spot', acquisition_ids: [] })),
     labels: ui.labels.map((l: any) => ({ ...l, project_uuid: projectId })),
   };
@@ -47,19 +60,20 @@ export async function mockServer(page: Page, fixture: SavedFixture = {}) {
     const session = mockSessionRead(request.method(), pathname);
     if (session !== undefined) return json(session);
     if (request.method() === 'GET') {
-      if (pathname === '/v1/mounts') return json([{ id: mountId, label: 'mount A', mount_type: 'epoxy_1in', grain_count: 30, spot_count: 0, can_edit: true }]);
+      if (pathname === '/v1/mounts') return json([{ id: mountId, label: 'mount A', mount_type: 'epoxy_1in', grain_count: elements.grains.length, spot_count: elements.spots.length, can_edit: true }]);
       if (pathname === '/v1/atlas/projects' || pathname === '/v1/sessions') return json([]);
       if (pathname.startsWith(`/atlas/projects/${projectId}/`)) {
         const relative = pathname.slice(`/atlas/projects/${projectId}/`.length);
-        if (!['atlas.json', ...atlas.files.map((f: any) => f.path)].includes(relative)) throw new Error(`Unexpected bundle path ${relative}`);
+        if (!['atlas.json', ...files.map((f: any) => f.path)].includes(relative)) throw new Error(`Unexpected bundle path ${relative}`);
         // Serve the published record with the same invented image bundle.
         if (relative === 'project.json' && bundleRecord()) return route.fulfill({ headers, body: bundleRecord(), contentType: 'application/json' });
-        if (relative === 'atlas.json' && bundleRecord()) return json({ ...atlas, files: atlas.files.map((f: any) => f.path === 'project.json' ? { ...f, size: Buffer.byteLength(bundleRecord()!), sha256: createHash('sha256').update(bundleRecord()!).digest('hex') } : f) });
-        return route.fulfill({ headers, body: await readFile(path.join(generated, relative)), contentType: relative.endsWith('.webp') ? 'image/webp' : 'application/json' });
+        if (relative === 'atlas.json' && bundleRecord()) return json({ ...atlas, areas, files: files.map((f: any) => f.path === 'project.json' ? { ...f, size: Buffer.byteLength(bundleRecord()!), sha256: createHash('sha256').update(bundleRecord()!).digest('hex') } : f) });
+        const source = relative.replace(/^pyramid\/([^/]+)\//, (prefix, area: string) => fixture.areaSources?.[area] ? `pyramid/${fixture.areaSources[area]}/` : prefix);
+        return route.fulfill({ headers, body: await readFile(path.join(generated, source)), contentType: relative.endsWith('.webp') ? 'image/webp' : 'application/json' });
       }
       if (pathname === `/v1/atlas/projects/${projectId}`) return json({ project_uuid: projectId, mount_id: mountId, mount_label: 'mount A', name: project.name,
         package_name: project.package.name, atlas_version: 1, atlas_bundle_id: 'bundle-1', revision: 1,
-        counts: { spots: 0, grains: 30, labels: 0, grains_retired: 0, grains_without_atlas_id: 0 }, hashes, can_edit: true, current_project_uuid: projectId,
+        counts: { spots: elements.spots.length, grains: elements.grains.length, labels: elements.labels.length, grains_retired: 0, grains_without_atlas_id: 0 }, hashes, can_edit: true, current_project_uuid: projectId,
         project_uuids: [{ project_uuid: projectId, name: project.name, package_name: project.package.name, is_current: true }] });
       if (pathname === `/v1/atlas/projects/${projectId}/elements`) return json({ ...elements, mount_id: mountId, revision: 1, hashes, project_uuids: [projectId], current_project_uuid: projectId });
       if (pathname === `/v1/mounts/${mountId}/results`) return json({ mount_id: mountId, spots: [] });

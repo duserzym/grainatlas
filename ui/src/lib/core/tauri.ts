@@ -1,3 +1,4 @@
+import { nativeItems, nativeFonts } from '../page-items/adapter';
 import { flushWrites } from '../deferred-writes';
 import { canWrite } from '../presentation';
 // Core implementation over Tauri commands: the native core (all cores via
@@ -299,6 +300,8 @@ export class TauriCore implements Core {
     return this.printResult('print_whole', { params: JSON.stringify(params), tone: JSON.stringify(tone) });
   }
 
+  async printPageItems(plan: SheetPlan, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { return nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args), plan, data, sheet); }
+  async printFonts(): Promise<import('../page-items/types').FontData[]> { return nativeFonts((op,args)=>this.call<string | ArrayBuffer>(op,args)); }
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult> {
     return this.printResult('print_plan_render', { plan: JSON.stringify(plan), edits: JSON.stringify(edits), grains: JSON.stringify(grains), tone: JSON.stringify(tone) });
   }

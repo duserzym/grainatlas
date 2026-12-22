@@ -52,6 +52,7 @@ fn heading(p: &SheetParams, samples: usize) -> f64 {
     }
 }
 fn body(p: &SheetParams, page: [f64; 2], sheet: usize, samples: usize) -> SheetBody {
+    if p.template.is_some() {return items::body(p,page,sheet,samples);}
     let h = heading(p, samples);
     let m = p.margin_mm;
     SheetBody {
@@ -455,9 +456,17 @@ fn fit(
     let fixed = p.um_per_mm > 0.0 && p.um_per_mm.is_finite();
     let fits = |k: f64, count: usize| {
         panels.chunks(count).all(|pg| {
-            pg.iter().map(|q| (q.rect[3] - q.rect[1]) / k).sum::<f64>()
-                + p.writing_gap_mm * (pg.len() - 1) as f64
-                <= h + 1e-7
+            let mut y=0.0;
+            pg.iter().all(|q| {
+                let height=(q.rect[3]-q.rect[1])/k;
+                let usable=if p.template==Some(items::TemplateId::Corner) {
+                    let paper=paper(&p.paper).unwrap();let page=if p.landscape{[paper.w_mm.max(paper.h_mm),paper.w_mm.min(paper.h_mm)]}else{[paper.w_mm.min(paper.h_mm),paper.w_mm.max(paper.h_mm)]};
+                    let body=body(p,page,0,1).body_rect_mm;let r=items::row_rect(p,page,body,body[1]+y,height);r[2]-r[0]
+                }else{w};
+                let okay=frame_width(q,areas)/k<=usable+1e-7;
+                y+=height+p.writing_gap_mm;
+                okay
+            }) && y-p.writing_gap_mm<=h+1e-7
         })
     };
     if fixed {
@@ -476,6 +485,13 @@ fn fit(
             return None;
         }
         k = k.max(pg.iter().map(|q| q.rect[3] - q.rect[1]).sum::<f64>() / avail);
+    }
+    if p.template==Some(items::TemplateId::Corner) && !fits(k,per) {
+        let mut lo=k;let mut hi=k;
+        for _ in 0..100 {hi*=1.15;if fits(hi,per){break;}}
+        if !fits(hi,per){return None;}
+        for _ in 0..44 {let mid=(lo+hi)/2.0;if fits(mid,per){hi=mid;}else{lo=mid;}}
+        k=hi+1e-8;
     }
     Some((k, per))
 }
@@ -522,6 +538,7 @@ fn vacancy(
             for x in &xs {
                 let r = [*x, *y, *x + size[0], *y + size[1]];
                 if contains(bounds.body_rect_mm, r)
+                    && items::exclusions(p,page).iter().all(|e|!intersects(*e,r))
                     && rects.iter().all(|b| {
                         !intersects(
                             [
@@ -589,10 +606,11 @@ pub(super) fn plan(
     } else {
         [base.w_mm.min(base.h_mm), base.w_mm.max(base.h_mm)]
     };
-    if p.repeat_context {
+    if p.repeat_context && p.template.is_none() {
         return super::automatic_v2::plan(&p, areas, grains, own, meta);
     }
     let mut result = SheetPlan {
+        item_context: None, sheet_keys: Vec::new(), next_sheet_id: 0,
         unplaced: Vec::new(), edited_sheets: Vec::new(), edit_base: None, locked_sheets: Vec::new(),
         print_labels: None,
         print_spots: None,
@@ -678,7 +696,7 @@ pub(super) fn plan(
             );
         }
         let b = body(&p, page, 0, 1).body_rect_mm;
-        let w = b[2] - b[0];
+        let w = b[2] - b[0] - if small && p.template==Some(items::TemplateId::Corner){90.0}else{0.0};
         let h = b[3] - b[1];
         let pages = longs.len().div_ceil(50).max(1);
         let pad = p.pad_um.max(median * 0.16);
@@ -689,7 +707,7 @@ pub(super) fn plan(
             }
             let admitted = best
                 .as_ref()
-                .map_or(f64::INFINITY, |v| if fixed { v.0 } else { v.0 * 1.03 });
+                .map_or(f64::INFINITY, |v| if fixed { v.0 } else { v.0 * if p.template.is_some(){1.012}else{1.03} });
             let keep_multiple = balance_pass && best.as_ref().is_some_and(|v| v.1.len() > 1);
             for count in units.len()
                 ..=(longs.len() / p.min_cut_grains.max(1))
@@ -896,7 +914,7 @@ pub(super) fn plan(
             };
             let mut sheet = result.sheet_bodies.len();
             let mut bounds = body(&p, page, sheet, 1);
-            let mut origin = [p.margin_mm + (w - block[0]) / 2.0, bounds.body_rect_mm[1]];
+            let mut origin = [bounds.body_rect_mm[0] + (w - block[0]) / 2.0, bounds.body_rect_mm[1]];
             if small && let Some((pi, next, xy, delta)) = vacancy(&result, &p, page, &sample, block)
             {
                 sheet = pi;
@@ -912,12 +930,16 @@ pub(super) fn plan(
             }
             let mut pos = origin;
             for q in pg {
+                let height=(q.rect[3]-q.rect[1])/k;
+                let row=items::row_rect(&p,page,result.sheet_bodies[sheet].body_rect_mm,pos[1],height);
+                let fw=if p.template==Some(items::TemplateId::Corner) && !small {pos[0]=row[0];row[2]-row[0]}else{fw};
                 let area = areas[q.ai].rec.id.clone();
                 let key = strip_key(&area, q.gs.iter().map(|g| g.id));
                 let own = tight(&q.gs, 0.0, &areas[q.ai].img);
                 let offset = fw / 2.0 - ((own[0] + own[2]) / 2.0 - q.rect[0]) / k;
                 let height = (q.rect[3] - q.rect[1]) / k;
                 let band = SheetBand {
+                    item_id: None,
                     key: key.clone(),
                     offset_mm: offset,
                     grains: q.gs.iter().map(|g| g.id).collect(),
@@ -1070,7 +1092,7 @@ fn ellipsize(text: &str, width: f64, size: f64, bold: bool) -> String {
 fn field(v: &Option<String>) -> &str {
     v.as_deref().unwrap_or("").trim()
 }
-fn details(meta: &SheetMeta, name: &str) -> (String, String) {
+pub(super) fn details(meta: &SheetMeta, name: &str) -> (String, String) {
     let Some(d) = meta.sample_metadata.get(name) else {
         return (name.into(), String::new());
     };

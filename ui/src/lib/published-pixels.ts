@@ -1,3 +1,4 @@
+import { transportSnapshot } from './core/transport.ts';
 import { bundlePixels, isNeutral, overlayFor, type BundleSources } from './bundle-tone.ts';
 import { publishedFile } from './published-files.ts';
 import type { Remote } from './remote';
@@ -126,7 +127,7 @@ export function loadPublishedPixels(app: AppState): Promise<boolean> {
         const raw = project.areas.find(a => a.id === area.id);
         if (!raw) throw new Error(`Published area ${area.id} is missing from the project.`);
         const rawDisplay = (project.grainatlas_ui as { tone?: Record<string, import('./core/types').ToneParams> })?.tone?.[area.id] ?? raw.params.tone;
-        sources[area.id] = { rawCurve: structuredClone(raw.params.tone), rawDisplay: structuredClone(rawDisplay), sha256: mosaic.sha256 };
+        sources[area.id] = { rawCurve: transportSnapshot(raw.params.tone), rawDisplay: transportSnapshot(rawDisplay), sha256: mosaic.sha256 };
         mosaics[area.id] = { ...app.stitched[area.id], mosaic };
       }
       // Canvas edits made during the download must reach every area, including

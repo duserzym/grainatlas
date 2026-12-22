@@ -211,6 +211,7 @@ pub(super) fn plan(
         return plan;
     }
     let mut result = SheetPlan {
+        item_context: None, sheet_keys: Vec::new(), next_sheet_id: 0,
         unplaced: Vec::new(), edited_sheets: Vec::new(), edit_base: None, locked_sheets: Vec::new(),
         print_labels: None,
         print_spots: None,
@@ -529,6 +530,7 @@ pub(super) fn plan(
                 let size = [(q.rect[2] - q.rect[0]) / k, (q.rect[3] - q.rect[1]) / k];
                 let x = shared_x.unwrap_or(p.margin_mm + (w - size[0]) / 2.0);
                 let band = SheetBand {
+                    item_id: None,
                     key: key.clone(),
                     offset_mm: 0.0,
                     grains: q.gs.iter().map(|g| g.id).collect(),

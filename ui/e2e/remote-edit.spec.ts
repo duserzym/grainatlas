@@ -385,7 +385,16 @@ test('published images support tone, sheets, save, sync and returning to view', 
   await page.getByTestId('sheets').click();
   await expect(page.getByTestId('busy')).toHaveCount(0);
   await expect(page.locator('.page')).toBeVisible();
-  // Print export is one PDF now; the on-screen page is the same sheet SVG.
+  // Placed is the new default; None removes every registered marker and name.
+  await expect(page.getByTestId('export-pdf')).toBeEnabled();
+  const placedSVG = await page.getByTestId('page').evaluate(async (img: HTMLImageElement) => (await fetch(img.src)).text());
+  for (const spot of ui.spots) expect(placedSVG).toContain(spot.id);
+  const placedURL = await page.getByTestId('page').getAttribute('src');
+  await page.getByLabel('Spots',{exact:true}).selectOption('none');
+  await expect(page.getByTestId('page')).not.toHaveAttribute('src',placedURL!);
+  await expect(page.getByTestId('busy')).toHaveCount(0);
+  await expect(page.getByTestId('export-pdf')).toBeEnabled();
+  await expect.poll(async()=>page.getByTestId('page').evaluate(async(img:HTMLImageElement)=>(await fetch(img.src)).text())).not.toContain('data-spot-marker');
   const svg = await page.getByTestId('page').evaluate(async (img: HTMLImageElement) => (await fetch(img.src)).text());
   const pdf = page.waitForEvent('download');
   await page.getByTestId('export-pdf').click();

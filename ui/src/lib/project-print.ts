@@ -2,7 +2,7 @@ import type { Project } from './core/types.ts';
 
 /** Project-level print presentation, independent of registered elements and pixels.
  * Add new keys here so draft snapshots and core record refreshes agree. */
-export const PROJECT_PRINT_KEYS = ['print_sheets', 'print_settings', 'sample_metadata'] as const;
+export const PROJECT_PRINT_KEYS = ['print_sheets', 'print_items', 'print_settings', 'sample_metadata'] as const;
 export type PrintRecipe = Partial<Pick<Project, typeof PROJECT_PRINT_KEYS[number]>> & Record<string, unknown>;
 
 // Saved JSON can be a Svelte proxy; use the same representation as project storage.
@@ -17,14 +17,19 @@ export function projectPrintRecipe(project: Project, previous?: PrintRecipe): Pr
   const recipe: PrintRecipe = { ...previous };
   for (const key of PROJECT_PRINT_KEYS) {
     if (project[key] !== undefined) put(recipe, key, project[key]);
-    else if (key === 'print_sheets') delete recipe[key];
+    else if (key === 'print_sheets' || key === 'print_items') delete recipe[key];
   }
+  // Older recipe envelopes never knew about page items. Only a writer that
+  // previously stored them may issue an explicit reset; preserve opaque newer data.
+  if (project.print_items !== undefined) delete recipe.print_items_reset;
+  else if (previous?.print_items !== undefined) recipe.print_items_reset = true;
   return copyPrintJson(recipe);
 }
 
 /** Apply an envelope without borrowing registered rows from a stored project. */
 export function applyPrintRecipe(project: Project, recipe: PrintRecipe, resetPages = false): Project {
   if (resetPages && recipe.print_sheets === undefined) delete project.print_sheets;
+  if (resetPages && recipe.print_items_reset === true) delete project.print_items;
   const snapshot = copyPrintJson(recipe);
   // Unknown envelope fields remain opaque in the draft. They must not overwrite
   // registered project data just because a newer writer added a field.

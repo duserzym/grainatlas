@@ -44,6 +44,9 @@ pub struct Project {
     pub laser: crate::laser::LaserRegistration,
     #[serde(default, deserialize_with = "stored_print_edits", skip_serializing_if = "Option::is_none")]
     pub print_sheets: Option<StoredPrintEdits>,
+    /// Versioned page items. Raw storage preserves unknown versions and explicit null.
+    #[serde(default, deserialize_with = "stored_print_items", skip_serializing_if = "Option::is_none")]
+    pub print_items: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_edits: Option<ImageEdits>,
     /// Keys this version does not know are kept verbatim.
@@ -65,6 +68,8 @@ impl From<crate::layout::sheets::PrintEdits> for StoredPrintEdits {
 fn stored_print_edits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<StoredPrintEdits>, D::Error> {
     StoredPrintEdits::deserialize(d).map(Some)
 }
+
+fn stored_print_items<'de,D:serde::Deserializer<'de>>(d:D)->Result<Option<serde_json::Value>,D::Error> {serde_json::Value::deserialize(d).map(Some)}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct UpbdbLink {
@@ -177,6 +182,7 @@ impl Project {
             settings: Settings::default(),
             laser: Default::default(),
             print_sheets: None,
+            print_items: None,
             image_edits: None,
             extra: BTreeMap::new(),
         }

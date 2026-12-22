@@ -570,3 +570,15 @@ test('successive saves accept reactive anchors and retain every v1/v2/v3 action'
     assert.deepEqual(JSON.parse(JSON.stringify(app.project.print_sheets)), saved);
   }
 });
+
+test('automatic page defaults never create a saved recipe; reset preserves deliberate display changes only',()=>{
+  const plan=editablePlan();plan.params.template='strip';plan.params.spots='placed';plan.params.spot_names='full';plan.params.grain_labels=false;
+  const app={project:{uuid:'invented'},readOnly:false,dirty:false};
+  storePrintEdits(app,plan,[]);assert.equal(app.project.print_sheets,undefined);
+  storePrintEdits(app,plan,[{op:'rerun'}]);assert.ok(app.project.print_sheets);
+  storePrintEdits(app,plan,[]);assert.equal(app.project.print_sheets,undefined);
+  app.project.print_sheets={version:3,um_per_mm:8,params:{...plan.params,spots:'none',spot_names:'short',grain_labels:true},edits:[]};
+  storePrintEdits(app,plan,[]);
+  assert.equal(app.project.print_sheets.params.spots,'none');assert.equal(app.project.print_sheets.params.spot_names,'short');assert.equal(app.project.print_sheets.params.grain_labels,true);
+  assert.deepEqual(app.project.print_sheets.edits,[]);
+});

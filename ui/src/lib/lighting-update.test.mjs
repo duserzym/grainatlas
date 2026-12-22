@@ -127,7 +127,7 @@ test('wasm cancellation replays the exact old saved placement and never invokes 
   const fixture=oldLightingProject(Session,default_params),old=fixture.s.pyramid_tile('a',0,0,0),project=fixture.s.project_json();
   let s=fixture.s;const calls=[];
   // Exercise the real WasmCore cancellation implementation with a real wasm session as worker.
-  const source=readFileSync(new URL('./core/wasm.ts',import.meta.url),'utf8').replace(/import wasmUrl from .*;/,"const wasmUrl='unused';");
+  const source=readFileSync(new URL('./core/wasm.ts',import.meta.url),'utf8').replace(/import wasmUrl from .*;/,"const wasmUrl='unused';").replace("from './transport';",`from '${new URL('./core/transport.ts',import.meta.url).href}';`);
   const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText;
   const {WasmCore}=await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
   const core=Object.create(WasmCore.prototype);

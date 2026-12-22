@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Snippet } from 'svelte';
+  import { onMount } from 'svelte';
   import type { SheetResult, SheetStrip, StripKey } from '../lib/core/types';
   import type { StripEdit } from '../lib/core/types';
   import type { LayoutAction, GrainSelection } from '../lib/strip-edit';
@@ -7,12 +7,11 @@
   import SampleOrderList from './layout-edit/SampleOrderList.svelte';
   import ArrangeControls from './ArrangeControls.svelte';
   import { bandSlot, emptyPages, placeSelection, selectedStrips, sectionScale, unplacedMessage, unplaceSelection, editRefusal, sampleList, sampleScale, sameKey, sheetLocked, sheetRows, stripRefusal } from '../lib/strip-edit';
-  let { fitBands, edits = [], grainSelection = [], selectionMode = 'bands', setSelectionMode = () => {}, announce = () => {}, busy = false, target, droppedNotice, result, selected, select, edit, undo, redo, automatic, count, canUndo, canRedo, split, setSplit, axis, setAxis, pairs, page, arrange = false, selections = [], selectMany }: {
+  let { fitBands, edits = [], grainSelection = [], selectionMode = 'bands', setSelectionMode = () => {}, announce = () => {}, busy = false, target, result, selected, select, edit, undo, redo, automatic, count, canUndo, canRedo, split, setSplit, axis, setAxis, pairs, page, arrange = false, selections = [], selectMany }: {
     fitBands: (keys: StripKey[], gap: number, destination: number) => void;
     edits?: StripEdit[]; grainSelection?: GrainSelection[]; selectionMode?: 'grains' | 'bands'; setSelectionMode?: (mode: 'grains' | 'bands') => void; announce?: (message: string) => void; busy?: boolean;
     arrange?: boolean; selections?: StripKey[]; selectMany?: (keys:StripKey[])=>void;
     target: HTMLElement; result: SheetResult; selected: SheetStrip | undefined; select: (key: StripKey) => void;
-    droppedNotice: Snippet<[boolean]>;
     edit: (e: LayoutAction, page?: number) => void; undo: () => void; redo: () => void; automatic: () => void; count: number; canUndo: boolean; canRedo: boolean;
     split: boolean; setSplit: (v: boolean) => void; axis: 'x' | 'y'; setAxis: (v: 'x' | 'y') => void;
     pairs: [StripKey, StripKey][]; page: number;
@@ -43,13 +42,16 @@
   const scaleRefusal = $derived(selected ? editRefusal(plan, { op: 'scale_sample', sample: selected.sample, um_per_mm: null }) : null);
   const slot = $derived(selected ? bandSlot(plan, selected) : null);
   const join = $derived(pairs.find(p => selected?.bands.some(b => p.some(k => sameKey(k, b.key))) && p.every(k => plan.strips.some(s => s.bands.some(b => sameKey(k, b.key))))));
-  onMount(() => { target.append(panel); return () => panel.remove(); });
+  onMount(() => { target.prepend(panel); return () => panel.remove(); });
 </script>
 
-<div bind:this={panel} class="controls" role="region" aria-label="Strip controls" data-ui>
+<!-- One stationary root, because onMount moves the panel (see PageItemsEditor). -->
+<div class="strip-controls-root">
+<div bind:this={panel} class="controls" data-ui>
+  <div class="controls" data-strip-edit-controls>
   {#if arrange && selectMany}
     <ArrangeControls {result} {selections} select={selectMany} {edit} {page}/>
-    {@render droppedNotice(true)}
+
   {:else}
   <p class="faint small">{count} edits · Page {page + 1} / {plan.sheet_bodies.length}</p>
   {#if unplaced.length}
@@ -75,7 +77,7 @@
       <div class="row-lock"><span class="small">Row {i + 1}</span><LockButton locked={row.some(s => !!s.locked) || sheetLocked(plan, page)} inherited={sheetLocked(plan, page)} label={`${row.some(s => !!s.locked) || sheetLocked(plan, page) ? 'Unlock' : 'Lock'} row ${i + 1}`} onchange={locked => edit({ op: 'lock', target: { strips: row.map(s => s.key) }, locked })} /></div>
     {/each}
   </div>
-  {@render droppedNotice(true)}
+
   {#if selected}
     <p class="faint small">{targetKeys.length} band{targetKeys.length === 1 ? '' : 's'} selected</p>
     <label class="field">Section scale (µm/mm)
@@ -131,6 +133,7 @@
     </div>
   {/if}
   {/if}
+  </div>
 </div>
 <dialog bind:this={dialog} class="glass panel" aria-label="Back to automatic">
   <h3>Back to automatic</h3>
@@ -148,7 +151,9 @@
     <button autofocus>Cancel</button><button onclick={() => edit({ op: 'remove_sheet', sheet: removing, move_content: true }, Math.max(0, removing - 1))}>Move grains and remove page</button>
   </form>
 </dialog>
+</div>
 <style>
+  .strip-controls-root { display: contents; }
   .row-lock {display:flex;gap:var(--space-1);align-items:center;}
   .rows { display:flex;flex-wrap:wrap;gap:var(--space-1); }
   .controls { display: grid; gap: var(--space-2); }

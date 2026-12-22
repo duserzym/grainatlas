@@ -268,6 +268,7 @@ export interface Project {
   settings: Settings;
   /** May contain edits from a newer version or hand-edited JSON; preserve until edited. */
   print_sheets?: unknown;
+  print_items?: PrintItems | unknown;
   print_settings?: unknown;
   image_edits?: ImageEdits;
   [k: string]: unknown;
@@ -328,6 +329,10 @@ export interface EnhanceParams {
 
 /** Print sheets: every owned grain of the mount at a fixed scale. */
 export interface SheetParams {
+  template?: TemplateId;
+  item_scale_um_per_mm?: number;
+  item_details_empty?: boolean;
+  print_items?: PrintItems | unknown;
   planner_version?: number;
   orientation?: 'auto' | 'portrait' | 'landscape' | '';
   header?: 'compact' | 'full' | 'none';
@@ -335,6 +340,8 @@ export interface SheetParams {
   largest_grain_mm?: number;
   repeat_context?: boolean;
   grain_labels?: boolean;
+  spots?: 'placed' | 'none';
+  spot_names?: 'full' | 'short';
   paper: string;
   landscape: boolean;
   packing: 'lines' | 'packed';
@@ -424,6 +431,7 @@ export interface PrintRegistration {
 
 export interface SheetStats {
   resolution?: PrintRegistration['resolution'];
+  placed_spots_left_off?: number;
   grain_labels_skipped?: number;
   spot_labels?: SpotLabelReport[]; sheets: number; bands: number; grains: number; duplicates: number; filtered: number; artifacts: number; stripped: number; strip_refused: number; grains_cut: number; grains_twice: number; grains_unmarked: number; isolated: number; cuts: number; forced_cuts: number; worst_repeated_fraction: number; clusters: number; strays: number; bands_outside_body: number; bands_overlapping?: number; fill: { band_area: number; line_width: number; repeated: number; empty_epoxy: number }; header_mm: [number, number]; height_budget: { sheet: number; header_mm2: number; footer_margins_mm2: number; labels_notes_mm2: number; band_mm2: number; empty_epoxy_mm2: number; blank_below_mm: number; blank_right_mm2: number; other_line_mm2: number; blank_mm2?: number }[] }
 
@@ -509,10 +517,13 @@ export interface DroppedEdit { index: number; reason: string }
 export interface SheetProblem { kind: 'overlap' | 'outside_body' | 'grain_cut' | 'printed_twice'; strips: StripKey[]; message: string }
 export type LeftOff = PrintRegistration['strays'][number] & { reason: 'cropped' | 'hidden' };
 export interface EditSummary { moves: number; crops: number; splits: number; joins: number; separations: number; label_changes: number; hidden_strips: number; sheets_added: number; sheets_removed: number; sheets_reordered: number; repacks: number; grain_moves?: number; placements?: number; locks?: number }
-export interface SheetBand { key: StripKey; offset_mm: number; grains: string[]; mosaic_rect_um: SheetRect; core_um: SheetRect; cuts: [number, number][]; cut_sources: string[]; gap_after_um: number | null; repeated_um?: SheetRect[] }
+export interface SheetBand { key: StripKey; item_id?: string; offset_mm: number; grains: string[]; mosaic_rect_um: SheetRect; core_um: SheetRect; cuts: [number, number][]; cut_sources: string[]; gap_after_um: number | null; repeated_um?: SheetRect[] }
 export interface SheetStrip { image_top_mm?: number; section_um_per_mm?: number | null; section_references?: boolean; locked?: boolean; transform?: { scale: number; rotation_deg: number }; key: StripKey; sheet: number; origin_mm: [number, number]; size_mm: [number, number]; sample: string; area: string; row: number; cont: boolean; labelled: boolean; label: string; bands: SheetBand[]; hidden?: boolean; neighbours?: StripKey[]; shares_gap_with?: StripKey | null }
 export interface UnplacedGrain { area: string; grain: string; reason: 'new' | 'removed' }
 export interface SheetPlan {
+  sheet_keys?: SheetKey[];
+  next_sheet_id?: number;
+  item_context?: ItemContext;
   unplaced?: UnplacedGrain[]; edited_sheets?: number[]; edit_base?: SheetPlan;
   locked_sheets?: number[];
   params: SheetParams; print_spots?: Spot[]; print_labels?: SpotLabelOptions; meta: Record<string, unknown>; paper_mm: [number, number]; um_per_mm: number;
@@ -521,7 +532,7 @@ export interface SheetPlan {
   targets: Record<string, string[]>; strays: PrintRegistration['strays']; cut_stats: SheetStats; edit_summary?: EditSummary; left_off?: LeftOff[];
 }
 export interface SheetAudit { unplaced?: number; cut: number; twice: number; unmarked: number; outside_body: number; bands_overlapping: number }
-export interface SheetResult { job_id?: number; audit: SheetAudit; left_off_summary: { cropped: number; hidden: number }; pages: string[]; registration: PrintRegistration; stats: SheetStats; ownership: Ownership; plan: SheetPlan; problems?: SheetProblem[]; dropped?: DroppedEdit[]; left_off?: LeftOff[] }
+export interface SheetResult { items?: ItemPage[]; templates?: TemplateInfo[]; fonts?: FontInfo[]; job_id?: number; audit: SheetAudit; left_off_summary: { cropped: number; hidden: number }; pages: string[]; registration: PrintRegistration; stats: SheetStats; ownership: Ownership; plan: SheetPlan; problems?: SheetProblem[]; dropped?: DroppedEdit[]; left_off?: LeftOff[] }
 
 export interface Progress { stage: string; fraction: number }
 
@@ -600,3 +611,28 @@ export interface AreaImageEdits {
   masks: { points_um: [number, number][]; radius_um: number }[];
 }
 export interface ImageEdits { version: 1; areas: Record<string, AreaImageEdits> }
+
+export type TemplateId = 'strip'|'header'|'side'|'corner'|'bottom';
+export type SheetKey = string; // edited page id; otherwise `${firstAreaUuid}:${part}`
+export type FontId = 'plex-sans'|'plex-condensed'|'plex-serif'|'plex-mono'|'dejavu';
+export type FieldName = 'title'|'sheet'|'sheets'|'sample'|'grains'|'area'|'scale'|'magnification'|'median'|'imaged'|'printed'|'details'|'instrument'|'detector'|'beam'|'scan'|'tiles'|'tone'|'package'|'total'|'registration'|'source';
+export type Run = {text:string} | {field:FieldName};
+export interface TextStyle { font:FontId; size_mm:number; bold:boolean; italic:boolean; underline:boolean; color:string; align:'left'|'center'|'right'; line_height:number }
+export type ItemKind = 'text'|'spotkey'|'map'|'line'|'rect'|'marks'|'scalebar'|'spotdot'|'grainlabel'|'group';
+export interface PageItem { id:string; kind:ItemKind; sheet:number; x:number; y:number; w:number; h:number; rotation?:number; runs?:Run[]; resolved?:string; lines?:{text:string;x:number;baseline:number}[]; style?:TextStyle; group?:string; z:number; hidden?:boolean; edited:boolean; sheet_dependent:boolean; true_scale:boolean; overlaps?:string[]; stroke?:string; fill?:string; bar_um?:number }
+export interface Geometry {x?:number;y?:number;w?:number;h?:number;rotation?:number}
+/** Geometry belongs ONLY in positions[template]. Direct geometry is accepted for migration
+ * and applies to PrintItems.template only. Other properties follow ids across templates. */
+export interface ItemOverride extends Geometry { runs?:Run[]; style?:Partial<TextStyle>; z?:number; hidden?:boolean; stroke?:string; fill?:string; bar_um?:number; group?:string; positions?:Partial<Record<TemplateId,Geometry>> }
+export interface AddedItem extends ItemOverride { id:string; kind:'text'|'line'|'rect'|'group'; scope:'all'|SheetKey }
+export interface PrintItems {version:1;template:TemplateId;all:Record<string,ItemOverride>;sheets:Record<SheetKey,Record<string,ItemOverride>>;added:AddedItem[];zone?:{positions:Partial<Record<TemplateId,{rect_mm:[number,number,number,number]}>>};fit_grains_around_items?:boolean}
+export interface TemplateInfo {id:TemplateId;name:string}
+export interface FontInfo {id:FontId;family:string;bold:boolean;italic:boolean;mime:string;file:string}
+export interface FontData extends FontInfo {bytes_base64:string}
+export interface ItemPage {sheet:number;key:SheetKey;items:PageItem[];svg:string;warnings:string[]}
+
+export interface ItemArea {id:string;uuid:string;name:string;sample:string;size_um:[number,number];mount_to_display:[number,number,number,number,number,number]}
+export interface ItemGrain {id:string;number:number;label:string|null;bbox_um:SheetRect}
+export type SpotMarkerShape = {Circle:[[number,number],number]} | {Line:[[number,number],[number,number],number]} | {Polygon:[number,number][]};
+export interface ItemSpotPage {sheet:number;markers:{id:string;occurrence:string;shape:SpotMarkerShape}[];report:SpotLabelReport}
+export interface ItemContext {areas:ItemArea[];grains:Record<string,ItemGrain[]>;spot_pages?:ItemSpotPage[];spots_left_off?:string[]}

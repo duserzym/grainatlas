@@ -302,6 +302,11 @@ impl Session {
     pub fn print_plan_render(&self, plan: &str, edits: &str, grains: &str, tone: &str) -> Result<String, JsError> {
         self.0.print_plan_preview(plan, edits, grains, tone).map_err(err)
     }
+    pub fn print_page_items(&self,plan:&str,print_items:&str,sheet:usize)->Result<String,JsError> {
+        self.0.print_page_items(plan,print_items,sheet).map_err(err)
+    }
+    pub fn print_reflow_items(&self,plan:&str,print_items:&str,grains:&str,tone:&str)->Result<String,JsError> {self.0.print_reflow_items(plan,print_items,grains,tone).map_err(err)}
+    pub fn print_fonts(&self)->Result<String,JsError> {self.0.print_fonts().map_err(err)}
     pub fn print_band_image(&self, area_id: &str, mosaic_rect_um: &str, tone: &str) -> Result<Vec<u8>, JsError> {
         let rect = serde_json::from_str(mosaic_rect_um).map_err(err)?;
         self.0.print_band_preview(area_id, rect, tone).map_err(err)

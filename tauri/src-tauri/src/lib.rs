@@ -913,6 +913,30 @@ async fn print_plan_render(state: State<'_, AppState>, tab: u32, plan: String, e
 }
 
 #[tauri::command]
+async fn print_page_items(state: State<'_, AppState>, tab: u32, plan: String, print_items: String, sheet: usize) -> Res<Response> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.with_session(tab, |s| s.print_page_items(&plan, &print_items, sheet)).map(|json| Response::new(json.into_bytes())).map_err(e)
+    }).await.map_err(e)?
+}
+
+#[tauri::command]
+async fn print_reflow_items(state: State<'_, AppState>, tab: u32, plan: String, print_items: String, grains: String, tone: String) -> Res<Response> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.with_session(tab, |s| s.print_reflow_items(&plan, &print_items, &grains, &tone)).map(|json| Response::new(json.into_bytes())).map_err(e)
+    }).await.map_err(e)?
+}
+
+#[tauri::command]
+async fn print_fonts(state: State<'_, AppState>, tab: u32) -> Res<Response> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.with_session(tab, |s| s.print_fonts()).map(|json| Response::new(json.into_bytes())).map_err(e)
+    }).await.map_err(e)?
+}
+
+#[tauri::command]
 async fn print_band_image(state: State<'_, AppState>, tab: u32, area_id: String, mosaic_rect_um: [f64; 4], tone: String) -> Res<Response> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1229,6 +1253,9 @@ pub fn run() {
             ownership,
             print_sheets,
             print_plan_render,
+            print_page_items,
+            print_fonts,
+            print_reflow_items,
             print_band_image,
             print_whole,
             print_task,

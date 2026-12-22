@@ -13,7 +13,7 @@ impl Primitive for Raw<'_> {
     }
 }
 #[derive(Default)]
-pub(super) struct Objects(HashMap<Vec<u8>, Ref>);
+pub(super) struct Objects(HashMap<Vec<u8>, Ref>, bool);
 impl Objects {
     pub fn import(
         &mut self,
@@ -21,7 +21,9 @@ impl Objects {
         alloc: &mut Ref,
         chunk: &Chunk,
         root: Ref,
+        deterministic: bool,
     ) -> Result<Ref> {
+        self.1 = deterministic;
         let source = split(chunk)?;
         self.intern(
             pdf,
@@ -60,7 +62,9 @@ impl Objects {
         }
         // The outer object's number is not part of its content identity.
         let normalized = object.renumber(|r| if r == id { Ref::new(1) } else { mapped[&r] });
-        let body = body(normalized.as_bytes(), Ref::new(1))?;
+        let original = body(normalized.as_bytes(), Ref::new(1))?;
+        let stable;
+        let body = if self.1 {stable = stable_resources(original); stable.as_slice()} else {original};
         let shared = if let Some(&shared) = self.0.get(body) {
             shared
         } else {
@@ -74,6 +78,29 @@ impl Objects {
         Ok(shared)
     }
 }
+/// svg2pdf iterates resource hash maps in arbitrary order. Sort adjacent indirect
+/// dictionary entries for page-item PDFs only. Never inspect or alter stream bytes.
+fn stable_resources(bytes: &[u8]) -> Vec<u8> {
+    let end = bytes.windows(8).position(|w| w == b"\nstream\n").unwrap_or(bytes.len());
+    let Ok(header) = std::str::from_utf8(&bytes[..end]) else { return bytes.to_vec(); };
+    let mut lines: Vec<_> = header.split_inclusive('\n').collect();
+    let resource = |line: &str| {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        parts.len() == 4 && parts[0].starts_with('/') && parts[1].parse::<u32>().is_ok()
+            && parts[2].parse::<u32>().is_ok() && parts[3] == "R"
+    };
+    let mut at = 0;
+    while at < lines.len() {
+        if !resource(lines[at]) {at += 1; continue;}
+        let start = at;
+        while at < lines.len() && resource(lines[at]) {at += 1;}
+        lines[start..at].sort_unstable();
+    }
+    let mut out = lines.concat().into_bytes();
+    out.extend_from_slice(&bytes[end..]);
+    out
+}
+
 fn invalid() -> Error {
     Error::Invalid("invalid generated PDF resource graph".into())
 }
@@ -157,10 +184,10 @@ mod tests {
             c
         };
         let a = objects
-            .import(&mut pdf, &mut alloc, &make(1, 2), Ref::new(1))
+            .import(&mut pdf, &mut alloc, &make(1, 2), Ref::new(1), false)
             .unwrap();
         let b = objects
-            .import(&mut pdf, &mut alloc, &make(99, 120), Ref::new(99))
+            .import(&mut pdf, &mut alloc, &make(99, 120), Ref::new(99), false)
             .unwrap();
         assert_eq!(a, b);
         assert_eq!(pdf.refs().len(), 2);

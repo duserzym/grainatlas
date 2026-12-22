@@ -270,6 +270,11 @@ for (const [width, height] of [[1280, 800], [1440, 900]]) {
     expect(await problems(page)).toEqual([]);
     await page.getByTestId('select-grains').click();
     expect(await problems(page)).toEqual([]);
+    for (const name of ['Switch to automatic layout', 'Edit layout', 'Arrange']) {
+      await page.getByRole('button', { name, exact: true }).click();
+      await expect.poll(() => page.locator('aside.side').evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0);
+      expect(await problems(page)).toEqual([]);
+    }
   });
 }
 
@@ -366,14 +371,15 @@ test('section corners and Use shared scale preserve source data; SVG bars use th
   expect(await pageSvg(page)).toContain('Scales differ; see each scale bar');
   // Drawn bar paths are in paper mm (viewBox coordinates), with labels in source µm.
   const bars = await page.evaluate(async () => {
-    const source = await (await fetch((document.querySelector('[data-testid="page"]') as HTMLImageElement).src)).text();
+    // Edit layout paints measured decorations in a separate SVG over the image.
+    const source = document.querySelector('.measured-layer svg')?.outerHTML ?? await (await fetch((document.querySelector('[data-testid="page"]') as HTMLImageElement).src)).text();
     const svg = new DOMParser().parseFromString(source, 'image/svg+xml');
     return [...svg.querySelectorAll('text')].flatMap(text => {
       const label = text.textContent?.trim().match(/^([\d.]+)\s*µm$/);
-      const path = text.previousElementSibling;
+      const path = text.closest('[data-page-item]')?.querySelector('[data-bar-um]') ?? text.previousElementSibling;
       const d = path?.getAttribute('d')?.match(/M\s*([-\d.]+)[ ,]+[-\d.]+\s*([hH])\s*([-\d.]+)/);
       let scale = 1;
-      for (let group = text.parentElement; group; group = group.parentElement) {
+      for (let group = path?.parentElement; group; group = group.parentElement) {
         const matrix = group.getAttribute('transform')?.match(/matrix\(([^)]+)\)/)?.[1].trim().split(/[ ,]+/).map(Number);
         if (matrix) scale *= Math.hypot(matrix[0], matrix[1]);
       }

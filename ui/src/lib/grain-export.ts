@@ -1,3 +1,4 @@
+import { transportSnapshot } from './core/transport.ts';
 // Pure option and bounded browser-write handling, shared by the dialog and node tests.
 import type { Core, GrainExportOptions } from './core/core';
 import type { Project, Progress, ToneParams } from './core/types';
@@ -10,7 +11,7 @@ export function exportOptions(choice: ExportChoice, area: string | null, selecte
   return { pixel_values: choice.pixel_values, format: choice.format, margin_um: choice.margin_um,
     include_crops: choice.include_crops, include_masks: choice.include_masks,
     selected: choice.scope === 'selected' ? [...selected] : null, area_id: choice.scope === 'mount' ? null : area,
-    display_tone: structuredClone(tone), exported };
+    display_tone: transportSnapshot(tone), exported };
 }
 export interface ExportSink { zipStream: boolean; write(data: Uint8Array): Promise<void>; finish(): Promise<void> }
 export async function writeGrainExport(core: Core, project: Project, options: GrainExportOptions, sink: ExportSink, progress: (p: Progress) => void, cancelled: () => boolean): Promise<void> {

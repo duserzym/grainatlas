@@ -1,4 +1,9 @@
 <script lang="ts">
+  import { itemPages } from '../lib/page-items/adapter';
+  import QuickLayouts from '../components/page-items/QuickLayouts.svelte';
+  import { emptyItems, readItems, readDefault, designDefault, DEFAULT_KEY } from '../lib/page-items/model';
+  import type { TemplateId } from '../lib/page-items/types';
+  import { appStorage } from '../lib/app-storage';
   import PaperBrightness from '../components/PaperBrightness.svelte';
   import { readPaperBrightness, storePaperBrightness, type PaperBrightness as PaperSettings } from '../lib/paper-brightness';
   import { paperDocument, savePaperStrip } from '../lib/print-paper';
@@ -16,7 +21,7 @@
   import type { DroppedEdit, Grain, LayoutParams, LayoutResult, SheetParams, SheetPlan, SheetResult, WholeParams, WholeResult, Spot, Label, ToneParams } from '../lib/core/types';
   import StripEditor from '../components/StripEditor.svelte';
   import { makePrintEdits, readPrintEdits, storePrintEdits, retainedSheetParameters, StripHistory } from '../lib/strip-edit';
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, untrack, tick } from 'svelte';
   import { printCache, printFingerprint, revision, type PrintControls, type PrintEditorState } from '../lib/print-cache';
   import { PrintQuality, printPdfName } from '../lib/print-quality';
   import { type PrintDocument } from '../lib/print-document';
@@ -73,12 +78,21 @@
     app.project.sample_metadata = { ...app.project.sample_metadata, ...Object.fromEntries(sampleNames.map(name => [name, { ...app.project?.sample_metadata?.[name], [field]: value }])) };
     app.persistPrintLabels();
   }
+  function refusedDrop(reason: string) {
+    refusedDrops = [{ index: history.count, reason }];
+    // The notice is the first content in the strip-controls scroller. Wait for
+    // Svelte and then layout, including any selection-driven inspector update.
+    void tick().then(() => requestAnimationFrame(() => {
+      const scroller = editorControls?.closest('[data-testid=print-controls-scroll]');
+      if (!destroyed && scroller) scroller.scrollTop = 0;
+    }));
+  }
   let moveLabels = $state(false);
   let renderedDisplay = $state('');
   let renderedGeometry = $state('');
   let displayTimer: ReturnType<typeof setTimeout> | undefined;
   let displayRequest = 0;
-  const displayKey = () => JSON.stringify([style, app.project?.sample_metadata, style === 'spots' ? app.printLabels : null, style === 'spots' ? revision(app.spots) : 0]);
+  const displayKey = () => JSON.stringify([style, app.project?.sample_metadata, style === 'spots' ? app.printLabels : null, isSheetsStyle(style) ? revision(app.spots) : 0]);
   const geometryKey = (c = controls()) => fingerprint(sheetGeometryControls(c), false);
   function savePin(label: SpotLabelReport['labels'][number], origin: [number, number] | null) {
     app.printLabels = pinLabel($state.snapshot(app.printLabels), label, origin);
@@ -104,13 +118,17 @@
     const generationKey = fingerprint(c);
     pending = true;
     try {
-      const base = spotDisplay(automaticPlan, style === 'spots', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
+      const base = spotDisplay(automaticPlan, style === 'spots' || !!automaticPlan.params.template && sheet.spots !== 'none', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
       const core = await app.core;
       const details = $state.snapshot(app.project?.sample_metadata ?? {});
       if (app.project && JSON.stringify(base.meta.sample_metadata ?? {}) !== JSON.stringify(details)) {
-        await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: undefined })));
+        await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: {spots:app.spots,print_label_pins:app.printLabels.pins,print_label_size_mm:app.printLabels.size_mm} })));
         base.meta = { ...base.meta, sample_metadata: details };
       }
+      const rawDesign=$state.snapshot(app.project?.print_items);
+      const design=readItems(rawDesign);
+      base.params={...base.params,spots:sheet.spots,spot_names:sheet.spot_names,grain_labels:sheet.grain_labels,print_items:rawDesign,...(design?.template?{template:design.template}:{})};
+      if (style === 'spots') { delete base.params.template; delete base.params.print_items; base.params.planner_version = 2; base.params.grain_labels = true; }
       const stored = readPrintEdits($state.snapshot(app.project?.print_sheets));
       const input = history.count ? makePrintEdits(base, $state.snapshot(history.edits), $state.snapshot(sheets?.plan ?? base), stored?.anchors, stored?.version === 3) : [];
       const r = await core.printPlanRender(base, input, $state.snapshot(app.grains), $state.snapshot(app.tone));
@@ -170,13 +188,19 @@
   let whole = $state.raw<WholeResult | null>(null);
   const savedPrint = readPrintEdits(structuredClone($state.snapshot(app.project?.print_sheets)));
   const unreadablePrint = $derived(app.project?.print_sheets !== undefined && !readPrintEdits(app.project.print_sheets));
+  const defaultDesign = readItems($state.snapshot(app.project?.print_items));
+  let itemDefaultTemplate = $state(readDefault(appStorage)?.template);
+  const hasItemDefault = $derived(!!itemDefaultTemplate);
   let sheet = $state<SheetParams>({
+    ...(defaultDesign ? {template:defaultDesign.template} : !savedPrint ? {template:'strip' as const} : {}),
     header: savedPrint?.params.header ?? (savedPrint?.edits.length ? 'full' : 'compact'),
     orientation: savedPrint ? (savedPrint.params.orientation ?? (savedPrint.params.landscape ? 'landscape' : 'portrait')) : 'landscape',
     writing_gap_mm: 9,
     largest_grain_mm: 60,
     repeat_context: false,
-    grain_labels: true,
+    grain_labels: savedPrint && !savedPrint.params.template ? true : false,
+    spots: savedPrint && !savedPrint.params.template ? 'none' : 'placed',
+    spot_names: 'full',
     paper: 'tabloid',
     landscape: true,
     packing: 'lines',
@@ -199,10 +223,52 @@
     registration_file: '',
     printed: '',
     ...savedPrint?.params,
-    planner_version: savedPrint?.edits.length ? (savedPrint.params.planner_version ?? 0) : 3,
+    planner_version: savedPrint ? (savedPrint.params.planner_version ?? 0) : 3,
   });
+  const template = $derived(readItems(app.project?.print_items)?.template ?? sheet.template ?? (sheet.header === 'full' ? 'header' : 'strip'));
+  const unsupportedDesign = $derived(app.project?.print_items !== undefined && !readItems(app.project.print_items));
+  const legacyPages = $derived(!!readPrintEdits(app.project?.print_sheets) && !readItems(app.project?.print_items) && !sheet.template);
+  $effect(()=>{
+    const raw=app.project?.print_items,value=readItems(raw);
+    const recipe = readPrintEdits(app.project?.print_sheets);
+    sheet.spots = recipe?.params.spots ?? (recipe && !recipe.params.template ? 'none' : 'placed');
+    sheet.spot_names = recipe?.params.spot_names ?? 'full';
+    sheet.grain_labels = recipe?.params.grain_labels ?? !!(recipe && !recipe.params.template);
+    if (recipe) sheet.planner_version = value ? 3 : recipe.params.planner_version ?? 0;
+    if(value)sheet.template=value.template;
+    else if(raw===undefined)sheet.template=recipe?.params.template ?? (!recipe?'strip':undefined);
+  });
+  async function changeTemplate(value:TemplateId) {
+    if (!app.project || app.readOnly || pending) return;
+    if (app.project.print_items !== undefined && !readItems(app.project.print_items)) { app.error = 'This page design uses an unsupported version and is kept unchanged.'; return; }
+    const next={ ...(readItems($state.snapshot(app.project.print_items)) ?? defaultDesign ?? emptyItems()), template:value };
+    if (stripEditor) await stripEditor.setPageDesign(next);
+    else { app.checkpoint(); app.project.print_items=next; app.dirty=true; app.persist(); }
+    sheet.template=value;
+    sheet.planner_version=3;
+    if (result) await generateSheets();
+  }
+  async function changePrintDisplay() {
+    if (!app.project || app.readOnly || unreadablePrint) return;
+    const value={spots:sheet.spots,spot_names:sheet.spot_names,grain_labels:sheet.grain_labels};
+    if (stripEditor) await stripEditor.setPrintDisplay(value);
+    else {
+      const stored = readPrintEdits($state.snapshot(app.project.print_sheets));
+      app.checkpoint();
+      app.project.print_sheets = {...(stored ?? {version:3, um_per_mm:0, edits:[]}), params:{...(stored?.params ?? $state.snapshot(sheet)), ...value}};
+      app.dirty=true; app.persist();
+    }
+    if (result) await generateSheets();
+  }
+  function saveItemDefault() {
+    if (app.readOnly) return;
+    try { appStorage.setItem(DEFAULT_KEY, JSON.stringify(designDefault(readItems($state.snapshot(app.project?.print_items)) ?? emptyItems(template), sheets ? itemPages(sheets).find(p=>p.sheet===pageIdx+1)?.key : undefined))); itemDefaultTemplate=template; }
+    catch (error) { app.error=String(error); }
+  }
+  function clearItemDefault() { if (app.readOnly) return; appStorage.removeItem(DEFAULT_KEY); itemDefaultTemplate=undefined; }
   let spotText = $state((savedPrint?.params.spot_sizes_um ?? [15, 20, 25, 30, 35, 50]).join(', '));
   let sheets = $state.raw<SheetResult | null>(null);
+  const offBandNames = $derived((sheets?.plan.item_context?.spots_left_off ?? []).map(id=>app.spots.find(s=>s.id===id)?.name ?? id));
   const labelReports = $derived((whole ?? sheets)?.registration.spot_labels ?? []);
   const labelOverlap = $derived(labelReports.reduce((sum, page) => sum + page.counts.still_overlapping, 0));
   const labelPinnedOverlap = $derived(labelReports.reduce((sum, page) => sum + (page.counts.pinned_overlapping ?? 0), 0));
@@ -217,6 +283,10 @@
   let history = $state.raw(new StripHistory());
   let automaticPlan = $state.raw<SheetPlan | null>(null);
   let editMode = $state(savedPrint?.version === 2 || savedPrint?.version === 3);
+  let sideScroll = $state<HTMLDivElement>();
+  // Each mode has its own controls, so opening one starts at its first control.
+  $effect(() => { void editMode; void editor.arrange; if (sideScroll) sideScroll.scrollTop = 0; });
+  const stripEditing = $derived(!!sheets && !!automaticPlan && isSheetsStyle(style) && sheetMode === 'grains' && editMode && !moveLabels && !app.readOnly);
   let compactEditing = $state(savedPrint?.version === 3 || savedPrint?.version === 2);
   let stripEditor = $state<ReturnType<typeof StripEditor>>();
   let editor = $state<PrintEditorState>({ arrange: !!savedPrint?.edits.some(e => e.op === 'arrange' || e.op === 'auto_arrange' || e.op === 'transform' && e.pieces.some(p => p.scale !== 1 || p.rotation_deg !== 0)), selections: [], snap: true, selection: null, splitting: false, axis: 'x' });
@@ -258,9 +328,10 @@
     });
   }
   function cancelQuality() { qualityCancelled = true; quality?.stop(); qualityRevision++; }
-  const exportBlocked = $derived(!!app.busy || stale || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
+  const itemEnginePending = $derived(app.project?.print_items !== undefined && !!sheets && !('items' in sheets));
+  const exportBlocked = $derived(itemEnginePending || !!app.busy || stale || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
   const unplacedCount = $derived(sheets?.plan.unplaced?.length ?? 0);
-  const exportReason = $derived(app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
+  const exportReason = $derived(itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
   function controls(): PrintControls {
     return $state.snapshot({ params, sheet, style, sheetMode, orientation, wholeScale, grid, wholeArea, spotText, pick, spotLabels: app.printLabels });
   }
@@ -277,9 +348,9 @@
         a.stage_sign, a.mosaic, app.stitched[a.id]?.mosaic, a.params, app.params[a.id], a.area_meta]),
       tone: Object.fromEntries(ids.map(id => [id, app.tone[id]])),
       grains: Object.fromEntries(ids.map(id => [id, app.grains[id]])),
-      spots: c.style === 'spots' || c.style === 'picklist' || c.style === 'layout' && c.params.show_spots ? app.spots : undefined,
+      spots: includeSampleDetails && (c.style === 'spots' || c.style === 'sheets' && c.sheet.spots !== 'none' || c.style === 'picklist' || c.style === 'layout' && c.params.show_spots) ? app.spots : undefined,
       labels: c.style === 'layout' && c.params.show_labels ? app.labels : undefined,
-      edits: app.project?.print_sheets,
+      edits: [app.project?.print_sheets, app.project?.print_items],
       image_edits: app.project?.image_edits,
     });
   }
@@ -336,13 +407,26 @@
   function replacePages(pages: string[]) {
     const old = urls;
     urls = pages.map(() => '');
-    for (const url of old) url && URL.revokeObjectURL(url);
+    void tick().then(() => { for (const url of old) url && URL.revokeObjectURL(url); });
   }
   // Only materialise a Blob for a page the viewer actually visits. Full-quality
   // pages stay in the core until PDF export or printing.
   $effect(() => {
     const svg = result?.pages[pageIdx];
     if (svg && !urls[pageIdx]) urls[pageIdx] = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  });
+  $effect(() => {
+    if (!editMode || !result) return;
+    const pages = result.pages, current = pageIdx;
+    let cancelled = false;
+    void (async () => {
+      for (const index of [current, ...pages.map((_, i) => i).filter(i => i !== current)]) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (cancelled || destroyed) return;
+        if (pages[index] && !urls[index]) urls[index] = URL.createObjectURL(new Blob([pages[index]], {type:'image/svg+xml'}));
+      }
+    })();
+    return () => { cancelled = true; };
   });
   const hasGrains = $derived(stitchedIds.some((id) => (app.grains[id] ?? []).length > 0));
 
@@ -391,8 +475,14 @@
     const { liveIdle } = await import('../lib/actions');
     for (const id of stitchedIds) await liveIdle(id);
     const core = await app.core;
-    if (app.project) await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: undefined })));
+    if (app.project) await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: {spots:app.spots,print_label_pins:app.printLabels.pins,print_label_size_mm:app.printLabels.size_mm} })));
     const p = $state.snapshot(sheet) as SheetParams;
+    if (app.project?.print_items !== undefined) {
+      p.print_items = $state.snapshot(app.project.print_items);
+      const value = readItems(p.print_items);
+      if (value?.template) p.template=value.template;
+    }
+    if (style === 'spots') { delete p.template; delete p.print_items; p.planner_version = 2; p.grain_labels = true; }
     const name = app.pkg?.name ?? app.project?.package.name ?? 'grainatlas';
     p.spot_sizes_um = spotText.split(/[,\s]+/).map(Number).filter((v) => v > 0);
     const projectFile = app.projectPath?.path.split(/[/\\]/).pop() ?? `${name}.grainatlas`;
@@ -412,10 +502,12 @@
     const generationGeometry = geometryKey(generationControls);
     const r = sheetMode === 'whole'
       ? await app.run('Laying out whole area', () => core.printWhole({ ...wholePrintOptions(p, { areaId: wholeArea, orientation, scale: wholeScale, grid }), ...(style === 'spots' ? { print_spots: $state.snapshot(app.spots), print_labels: $state.snapshot(app.printLabels), print_grains: $state.snapshot(app.grains[wholeArea] ?? []) } : {}) }, tones))
-      : await app.run('Laying out print sheets', () => core.printSheets(p, $state.snapshot(app.grains) as Record<string, Grain[]>, tones));
+      : stored?.edits.length && previousPlan && p.template
+        ? await app.run('Updating page design', () => core.printPlanRender({...$state.snapshot(previousPlan),params:{...p},print_spots:$state.snapshot(app.spots)}, [], $state.snapshot(app.grains), tones))
+        : await app.run('Laying out print sheets', () => core.printSheets(p, $state.snapshot(app.grains) as Record<string, Grain[]>, tones));
     if (!r) return;
     if ('ownership' in r) {
-      r.plan = spotDisplay(r.plan, style === 'spots', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
+      r.plan = spotDisplay(r.plan, style === 'spots' || !!p.template && p.spots !== 'none', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
       app.ownership = r.ownership;
       whole = null;
       const replayed = stored?.edits.length || style === 'spots'
@@ -458,7 +550,7 @@
     const { liveIdle } = await import('../lib/actions');
     for (const id of stitchedIds) await liveIdle(id);
     const core = await app.core;
-    if (app.project) await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: undefined })));
+    if (app.project) await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: {spots:app.spots,print_label_pins:app.printLabels.pins,print_label_size_mm:app.printLabels.size_mm} })));
     const p = $state.snapshot(params) as LayoutParams;
     if (!p.area_ids.length) p.area_ids = stitchedIds;
     sheets = null;
@@ -480,7 +572,7 @@
   async function pdf() {
     if (!result || exportBlocked) return;
     const core = await app.core;
-    if (app.project) await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: undefined })));
+    if (app.project) await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: {spots:app.spots,print_label_pins:app.printLabels.pins,print_label_size_mm:app.printLabels.size_mm} })));
     let cancelled = false;
     app.cancelTask = () => { cancelled = true; cancelQuality(); };
     try {
@@ -501,7 +593,7 @@
     app.cancelTask = () => { cancelled = true; cancelQuality(); };
     try {
       const core = await app.core;
-      if (app.project) await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: undefined })));
+      if (app.project) await core.loadProject(JSON.stringify($state.snapshot({ ...app.project, grainatlas_ui: {spots:app.spots,print_label_pins:app.printLabels.pins,print_label_size_mm:app.printLabels.size_mm} })));
       const pages = await app.run('Preparing print quality', async progress => {
         if (quality) await quality.wait(progress, () => cancelled || destroyed || stale);
         return quality ? core.printPages(quality.job) : result!.pages;
@@ -584,8 +676,8 @@
   {#if app.layout.printCollapsed}
     <aside class="glass folded-side"><button class="icon" title="Show print controls" aria-label="Show print controls" onclick={() => { app.layout.printCollapsed = false; app.saveLayout(); }}>»</button></aside>
   {/if}
-  <aside class="glass side" class:arranging={sheets && isSheetsStyle(style) && sheetMode === 'grains' && editMode && (editor.arrange || compactEditing)} class:concealed={app.layout.printCollapsed}>
-    <div class="side-content" class:arranging={sheets && isSheetsStyle(style) && sheetMode === 'grains' && editMode && (editor.arrange || compactEditing)} data-testid="print-controls-scroll">
+  <aside class="glass side" class:concealed={app.layout.printCollapsed}>
+    <div class="side-mode">
     <button class="icon fold" title="Fold print controls" aria-label="Fold print controls" onclick={() => { app.layout.printCollapsed = true; app.saveLayout(); }}>«</button>
     {#if sheets && isSheetsStyle(style) && sheetMode === 'grains'}
       <div class="seg" role="group" aria-label="Print arrangement">
@@ -594,6 +686,12 @@
         <button data-testid="arrange-mode" aria-pressed={!!editor.arrange} disabled={app.readOnly} onclick={()=>{editor.arrange=true;compactEditing=false;editMode=true;moveLabels=false;}}>Arrange</button>
       </div>
       {#if !editor.arrange && !compactEditing}<label class="check"><input type="checkbox" bind:checked={editMode} onchange={() => { if (editMode) moveLabels = false; }} disabled={app.readOnly} data-testid="edit-strips" /> Edit strips</label>{/if}
+    {/if}
+    </div>
+    <div class="side-content" bind:this={sideScroll} data-testid="print-controls-scroll" role={stripEditing ? 'region' : undefined} aria-label={stripEditing ? 'Strip controls' : undefined}>
+    {#if stripEditing}{@render droppedNotice(true)}{/if}
+    {#if sheets?.problems?.length}
+      <p class="faint small" role="status" data-testid="export-blocked">Export blocked: {sheets.problems[0].message}. {sheets.problems.some(p => p.kind === 'outside_body') ? 'Increase the scale value or paper size, or edit the strips.' : 'Fix the strip problems before exporting.'}</p>
     {/if}
     {#if style === 'spots'}
       <datalist id="spot-label-sizes"><option value="Auto"></option>{#each [1.6, 1.8, 2, 2.2, 2.4, 2.6, 2.8, 3, 3.2, 3.4, 3.6, 3.8, 4] as size}<option value={size}></option>{/each}</datalist>
@@ -606,6 +704,22 @@
       <p class="faint small" role="status" data-testid="spot-label-overlaps">{labelOverlap} spot labels still overlap; {labelAmbiguous} ambiguous; {labelTicks} ticks; {labelLeaders} leaders{#if labelPinnedOverlap}; {labelPinnedOverlap} pinned label{labelPinnedOverlap === 1 ? ' overlaps' : 's overlap'}{/if}{#if labelContextOmitted}; {labelContextOmitted} repeated context labels omitted{/if}.{#if labelOverlap || labelAmbiguous || labelPinnedOverlap}{' '}<button onclick={() => { pageIdx = Math.max(0, (labelReports.find(p => p.counts.still_overlapping || p.counts.ambiguous || p.counts.pinned_overlapping)?.sheet ?? 1) - 1); editMode = false; moveLabels = true; }}>Show page</button>{/if}</p>
     {/if}
     {#if unplacedCount}<p class="faint small" data-testid="unplaced-export-warning">{unplacedCount} unplaced grain{unplacedCount === 1 ? '' : 's'} will not be printed. They remain registered; print and PDF are available.</p>{/if}
+    {#if style === 'sheets' && sheetMode === 'grains'}
+      {#if legacyPages}<p class="faint small" data-testid="legacy-page-notice">Saved page layout. Choose a quick layout to update its design. Hand edits are kept; Undo restores the previous layout.</p>{/if}
+      <QuickLayouts compact={editMode && (editor.arrange || compactEditing)} value={template} disabled={app.readOnly||pending||!!app.busy||(app.project?.print_items!==undefined&&!readItems(app.project.print_items))} onchange={changeTemplate} ondefault={saveItemDefault} oncleardefault={clearItemDefault} hasDefault={hasItemDefault} defaultTemplate={itemDefaultTemplate}/>
+      <div class="two">
+        <label class="field">Spots <select aria-label="Spots" data-testid="page-spots" bind:value={sheet.spots} onchange={changePrintDisplay} disabled={app.readOnly||pending||!!app.busy||unreadablePrint||unsupportedDesign}><option value="placed">As placed</option><option value="none">None</option></select></label>
+        <label class="field">Spot names <select aria-label="Spot names" data-testid="page-spot-names" bind:value={sheet.spot_names} onchange={changePrintDisplay} disabled={app.readOnly||pending||!!app.busy||unreadablePrint||unsupportedDesign}><option value="full">Full</option><option value="short">Short</option></select></label>
+      </div>
+      <div>
+        <label class="check"><input type="checkbox" data-testid="grain-numbers" bind:checked={sheet.grain_labels} onchange={changePrintDisplay} disabled={app.readOnly||pending||!!app.busy||unreadablePrint||unsupportedDesign}/> Grain numbers</label>
+      </div>
+      <div class="two">
+        <button onclick={() => detailsOpen = true} data-testid="sample-details">Sample details…</button>
+        <button onclick={() => pasteOpen = true} disabled={app.readOnly} data-testid="paste-details">Paste Excel…</button>
+      </div>
+    {/if}
+    {#if sheets?.stats.placed_spots_left_off}<p class="faint small" role="status" data-testid="off-band-spots">{sheets.stats.placed_spots_left_off} {sheets.stats.placed_spots_left_off === 1 ? 'spot' : 'spots'} outside printed bands: {offBandNames.join(', ')}.</p>{/if}
     <div bind:this={editorControls}></div>
     {#if isSheetsStyle(style)}
       <PaperBrightness value={paperBrightness} onchange={changePaperBrightness} testStrip={() => testStrip()} saveStrip={() => testStrip(true)} disabled={!!app.busy || pending} />
@@ -618,9 +732,6 @@
       {#if stale}<p class="faint small">Inputs changed; make sheets again.</p>{/if}
       <p class="faint small" data-testid="print-quality" data-ready={qualityState?.ready ?? true}>{qualityState?.error ? qualityState.error.message : qualityState?.ready || !qualityState ? 'Print quality ready' : qualityCancelled ? 'Print quality paused; export resumes it.' : `Preparing print quality: page ${Math.min(qualityState.next + 1, qualityState.total)} of ${qualityState.total}`}</p>
       {@render qualityProgress()}
-    {/if}
-    {#if sheets?.problems?.length}
-      <p class="faint small" role="status" data-testid="export-blocked">Export blocked: {sheets.problems[0].message}. {sheets.problems.some(p => p.kind === 'outside_body') ? 'Increase the scale value or paper size, or edit the strips.' : 'Fix the strip problems before exporting.'}</p>
     {/if}
     {#if unreadablePrint}<p class="faint small" data-testid="unreadable-print-edits">Stored strip edits could not be read. They will be kept when saving. A new strip edit replaces them.</p>{/if}
     <div class="seg" role="radiogroup" aria-label="Style">
@@ -657,17 +768,11 @@
       <label class="field">Title <input type="text" bind:value={sheet.title} placeholder={app.pkg?.name ?? app.project?.package.name ?? ''} /></label>
       {#if sheetMode === 'grains'}
       <div class="two">
-        <button onclick={() => detailsOpen = true} data-testid="sample-details">Sample details…</button>
-        <button onclick={() => pasteOpen = true} disabled={app.readOnly} data-testid="paste-details">Paste from Excel…</button>
-      </div>
-      <div class="two">
-        <label class="field">Header <select aria-label="Header" bind:value={sheet.header}><option value="compact">Compact</option><option value="full">Full</option><option value="none">None</option></select></label>
         <label class="field">Orientation <select aria-label="Orientation" bind:value={sheet.orientation}><option value="auto">Auto</option><option value="landscape">Landscape</option><option value="portrait">Portrait</option></select></label>
         <label class="field">Margin (mm) <input aria-label="Margin (mm)" type="number" min="4" bind:value={sheet.margin_mm} /></label>
         <label class="field">Writing space between rows (mm) <input aria-label="Writing space between rows (mm)" type="number" min="0" max="20" bind:value={sheet.writing_gap_mm} /></label>
         <label class="field">Largest grain on paper (mm) <input aria-label="Largest grain on paper (mm)" type="number" min="5" max="120" bind:value={sheet.largest_grain_mm} /></label>
       </div>
-      <label class="check"><input type="checkbox" bind:checked={sheet.grain_labels} /> Grain labels</label>
       <label class="check"><input type="checkbox" bind:checked={sheet.repeat_context} /> Repeated context strip</label>
       {/if}
       <label class="field">Lab and operator <input type="text" bind:value={sheet.lab} placeholder="e.g. lab name · operator" /></label>
@@ -715,7 +820,7 @@
       {:else}
       <div class="two">
         <label class="field">Smallest grain (µm) <input type="number" min="0" bind:value={sheet.min_grain_um} /></label>
-        <label class="field">Keep grains together within (µm) <input type="number" min="0" step="10" bind:value={() => sheet.context_um || undefined, (value) => sheet.context_um = value ?? 0} placeholder="auto (3 grain sizes)" data-testid="sheet-context" title="Grains closer than this stay in one band, and a larger value costs paper." /></label>
+        <label class="field">Keep grains together within (µm) <input type="number" min="0" step="10" bind:value={() => sheet.context_um || undefined, (value) => sheet.context_um = value ?? 0} placeholder="auto" data-testid="sheet-context" title="Auto uses three grain sizes. Grains closer than this stay in one band, and a larger value costs paper." /></label>
       </div>
       <label class="field">Laser spot sizes (µm) <input type="text" bind:value={spotText} /></label>
       <div class="two">
@@ -737,6 +842,7 @@
       {#if sheets}
         {@const st = sheets.stats}
         {#if st.resolution?.some(p => p.low_resolution)}<p class="faint small" data-testid="low-print-dpi">Some pages are under 200 dpi at this print size.</p>{/if}
+
         {#if st.grain_labels_skipped}<p class="faint small">{st.grain_labels_skipped} grain labels omitted where there is no clear space.</p>{/if}
         {@const packed = sheets.registration.layout === 'packed' || sheets.registration.layout === 'edited'}
         <p class="muted" data-testid="sheet-stats">{st.sheets} sheet{st.sheets === 1 ? '' : 's'}, {sheets.registration.layout === 'edited' ? 'edited' : packed ? 'packed' : 'in lines'}, {st.bands} bands, {st.grains} grains at <b>{Object.keys(sheets.registration.sample_scales??{}).length>1 ? 'one scale per sample (see each sheet)' : `1 mm = ${sheets.registration.um_per_mm} µm`}</b>{sheets.registration.auto_scale && Object.keys(sheets.registration.sample_scales??{}).length<=1 ? ` (auto: median grain ${Math.round(sheets.registration.auto_scale.median_um)} µm prints ${(sheets.registration.auto_scale.median_um / sheets.registration.um_per_mm).toFixed(1)} mm)` : ''}{sheets.registration.spot_sizes_left_off_um?.length ? `, spot key without ${sheets.registration.spot_sizes_left_off_um.join(', ')} µm` : ''}; {st.duplicates} duplicates left to their owner area{st.artifacts ? `, ${st.artifacts} flagged artifacts left off` : ''}{st.filtered ? `, ${st.filtered} below the size limit` : ''}{st.strays ? `, ${st.strays} strays left off` : ''}{st.isolated ? `, ${st.isolated} grains with fewer than two neighbours in their band` : ''}{st.cuts ? `, ${st.cuts} cuts` : ''}{st.forced_cuts ? `, ${st.forced_cuts} forced cuts` : ''}{sheet.enhance.strip ? `; background stripped in ${st.stripped} bands, kept in ${st.strip_refused} for safety` : ''}. Check: {st.grains_cut ? `${st.grains_cut} grains cut by a band edge` : 'every grain whole in a band'}{st.grains_twice ? `, ${st.grains_twice} printed twice` : ''}{st.grains_unmarked ? `, ${st.grains_unmarked} grains visible but not marked` : ''}{st.bands_outside_body ? `, ${st.bands_outside_body} bands outside the sheet body` : ''}{st.bands_overlapping ? `, ${st.bands_overlapping} bands overlap` : ''}. {sheets.left_off_summary.cropped} grains left off by crop, {sheets.left_off_summary.hidden} in hidden strips.</p>
@@ -819,7 +925,7 @@
   <section class="preview" data-testid="layout-view">
     {#if sheets && automaticPlan && editorControls && isSheetsStyle(style) && sheetMode === 'grains'}
       {#key automaticPlan}
-        <StripEditor placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={sheets} {urls} controls={editorControls} {droppedNotice} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={reason => refusedDrops = [{ index: history.count, reason }]} />
+        <StripEditor placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
       {/key}
     {/if}
     {#if result && urls[pageIdx] && !(editMode && sheets && isSheetsStyle(style) && sheetMode === 'grains')}
@@ -849,6 +955,7 @@
   .layout {
     display: grid;
     grid-template-columns: 21rem minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     min-height: 0;
     gap: var(--space-2);
     height: 100%;
@@ -861,26 +968,21 @@
   .side {
     min-width: 0;
     min-height: 0;
-    padding: var(--space-4);
+    height: 100%;
+    max-height: 100%;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
-    overflow: auto;
+    gap: 0;
+    overflow: hidden;
   }
-  /* Automatic retains the original sidebar scroll owner. Arrange alone needs
-     an inner scroller so its export footer stays outside the scrolling content. */
-  .side.arranging {padding:0;gap:0;overflow:hidden;}
-  .side-content {display:contents;}
-  .side-content.arranging {
-    min-height: 0;
-    flex: 1;
-    padding: var(--space-4);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    overflow: auto;
-  }
+  /* Mode controls stay above the scroller; editing also pins the export footer. */
+  .side-mode {display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2) var(--space-4);flex:none;border-bottom:1px solid var(--hairline);}
+  .side-mode .seg {flex-wrap:nowrap;}
+  .side-content {/* contain absolutely placed helpers so they scroll here, not in the panel */position:relative;min-height:0;flex:1 1 auto;padding:var(--space-4);display:flex;flex-direction:column;gap:var(--space-2);overflow:auto;}
   .side-content > :global(*) { flex-shrink:0; }
+  .side-content :global([data-testid=item-inspector]) { max-height:none; }
+  .side-content :global([data-testid=export-blocked]) { position:sticky;top:0;z-index:1;margin-top:0;background:var(--panel-opaque); }
   .arrange-export {padding:var(--space-2) var(--space-4) var(--space-4);display:grid;gap:var(--space-1);flex:none;background:var(--bg);border-top:1px solid var(--hairline);}
   .arrange-export p {margin:var(--space-1) 0;}
   .quality-progress {display:flex;align-items:center;gap:var(--space-2);}
@@ -890,7 +992,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: var(--space-2);
-    align-items: end;
+    align-items: stretch;
   }
   fieldset {
     border: 1px solid var(--hairline);

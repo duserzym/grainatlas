@@ -152,6 +152,7 @@ interface Snapshot {
   toneState: ProjectToneState;
   processing?:Record<string,Pick<AreaParams,'photometric'|'blend'>>;
   print_sheets?: unknown;
+  print_items?: unknown;
   image_edits?: Project['image_edits'];
 }
 
@@ -266,7 +267,7 @@ class AppState {
     // explicit tone, but pin snapshots where this image was still unset.
     for (const snapshot of [...this.undoStack, ...this.redoStack]) {
       if (!snapshot.toneState.own.includes(id)) {
-        snapshot.tone[id] = structuredClone(tone);
+        snapshot.tone[id] = $state.snapshot(tone);
         snapshot.toneState.own.push(id);
         snapshot.toneState.carried = [...(snapshot.toneState.carried ?? []), id];
       }
@@ -572,9 +573,10 @@ class AppState {
   // ---- undo / redo over spots, labels and grains ----------------------------
   // Base plans can contain thousands of polygons. Checkpoints share an immutable
   // snapshot until the recipe itself changes; spot edits must not walk it again.
+  private printItemsSnapshot = $derived($state.snapshot(this.project?.print_items));
   private printSheetsSnapshot = $derived($state.snapshot(this.project?.print_sheets));
   private snap(): Snapshot {
-    return { spots: this.spots, labels: this.labels, grains: this.grains, tone: $state.snapshot(this.tone) as Record<string, ToneParams>, toneState: $state.snapshot(this.toneState), processing: Object.fromEntries(Object.entries($state.snapshot(this.params)).map(([id,p])=>[id,{photometric:p.photometric,blend:p.blend}])), image_edits: $state.snapshot(this.project?.image_edits), print_sheets: this.printSheetsSnapshot };
+    return { spots: this.spots, labels: this.labels, grains: this.grains, tone: $state.snapshot(this.tone) as Record<string, ToneParams>, toneState: $state.snapshot(this.toneState), processing: Object.fromEntries(Object.entries($state.snapshot(this.params)).map(([id,p])=>[id,{photometric:p.photometric,blend:p.blend}])), image_edits: $state.snapshot(this.project?.image_edits), print_sheets: this.printSheetsSnapshot, print_items: this.printItemsSnapshot };
   }
   /** Transient transaction generation; never saved in a project. */
   historyRevision = 0;
@@ -604,6 +606,8 @@ class AppState {
       else delete this.project.image_edits;
       if (s.print_sheets !== undefined) this.project.print_sheets = s.print_sheets;
       else delete this.project.print_sheets;
+      if (s.print_items !== undefined) this.project.print_items = s.print_items;
+      else delete this.project.print_items;
     }
     this.selection = this.selection.filter((id) => this.spots.some((x) => x.id === id) || this.labels.some((x) => x.id === id));
   }

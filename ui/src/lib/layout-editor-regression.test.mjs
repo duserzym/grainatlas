@@ -20,11 +20,13 @@ const section = (text, start, end) => {
   return text.slice(at, to);
 };
 const imports = `
+import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { measuredFullWidthBands, bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM, ownsLayoutKeys, historyPage, emptyPages, proposeLayoutEdits, makePrintEdits, readPrintEdits, storePrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
 import { chosen, nudge } from '${new URL('./arrange.ts', import.meta.url).href}';
 `;
 const source = `${imports}
 export function createEditor(app, base, render) {
+  const unsupportedDesign=false;
   let result=$state.raw({plan:structuredClone(base),pages:base.sheet_bodies.map((_,i)=>'p'+i)}), revision=$state(0), busy=false, disposed=false;
   let editorState=$state({arrange:false,selections:[base.strips[0].key],selection:base.strips[0].key,splitting:false});
   let grainSelection=[], selectionMode='bands', page=0, view, enabled=true, placement=true;
@@ -54,7 +56,7 @@ export function createPage(plan, edit, selectionMode='grains', initialPage=0, sn
   let message=''; const announce=text=>message=text, cancelSplit=()=>{};
   const CLICK_SLOP=4;
   ${section(pageSource, '  type Drag =', '</script>').replaceAll('export function', 'function')}
-  return {press,update,release,itemKey,nudgeSelection,get message(){return message;},get page(){return page;}, get drag(){return drag;}};
+  return {press,update,release,itemKey,cornerKey,nudgeSelection,get message(){return message;},get page(){return page;}, get drag(){return drag;}};
 }
 export function createSamples(initial, onreorder) {
   let samples=$state(initial), rowEls=[], dragIndex=null, dropSlot=null, grabbedIndex=null, grabSlot=null, announcement='';
@@ -88,6 +90,26 @@ function setup(render = async (base, input) => {
 }
 const target = local => ({closest:selector=>local && selector.includes(local)?{}:null,matches:()=>false});
 const event = (key, extra={}) => ({ key, target:target(), preventDefault(){this.defaultPrevented=true;}, stopPropagation(){}, stopImmediatePropagation(){}, ...extra });
+
+test('38 successive edits keep the real transaction and save path below 250 ms with a stub pixel renderer', async t => {
+  const {app,model}=setup();
+  // Match the browser's 38 four-corner grains and one registered spot. setup's
+  // general sync stress fixture has 150 256-vertex grains and 500 spots.
+  app.grains={a:app.grains.a.slice(0,38).map(g=>{const [x,y,r,b]=g.bbox_um;return {...g,polygon_um:[[x,y],[r,y],[r,b],[x,b]]};})};
+  app.spots=app.spots.slice(0,1);app.clearHistory();
+  assert.equal(app.grains.a.length,38);assert.equal(app.spots.length,1);
+  const started=performance.now();
+  for(let i=1;i<=38;i++) {
+    model.edit({op:'move',strip:key('s1'),sheet:0,origin_mm:[10+i/10,50]});
+    await model.settled();
+    assert.equal(app.error,'');assert.equal(model.refused.length,0,model.message);
+    assert.equal(app.project.print_sheets.edits.length,i);
+    assert.deepEqual(model.result.plan.strips[0].origin_mm,[10+i/10,50]);
+  }
+  const ms=performance.now()-started;
+  t.diagnostic(`38 transaction/save edits: ${ms.toFixed(2)} ms (pixel renderer stubbed; real wasm fit/replay timed separately)`);
+  assert.ok(ms<250,`38 transaction/save edits took ${ms.toFixed(2)} ms`);
+});
 
 test('queued drag and nudges persist, reopen at 17.5 degrees / scale 8 and undo one action', async () => {
   const {app,model}=setup();model.arrange=true;
@@ -307,6 +329,7 @@ test('merged engine: multi-band nudges preserve section geometry; thumbnail grou
 
 test('merged engine: 38 grains form equal full-width bands of 19 with a 9 mm gap and survive replay', async t => {
   const f=engineFixture(38);t.after(()=>f.session.free());assert.equal(f.base.strips.length,2);
+  const started=performance.now();
   const {app}=setup();app.grains=f.gs;
   const model=createEditor(app,f.base,f.render);model.fitBands(f.base.strips.map(s=>s.key),9,0);await model.settled();
   assert.equal(app.error,'');assert.equal(model.refused.length,0,model.message);
@@ -322,6 +345,9 @@ test('merged engine: 38 grains form equal full-width bands of 19 with a 9 mm gap
   assert.deepEqual(reopened.registration.bands,result.registration.bands);assert.equal(reopened.stats.grains,38);
   model.undo();await model.settled();assert.equal(app.project.print_sheets,undefined);
   model.redo();await model.settled();assert.deepEqual(model.result.registration.bands,result.registration.bands);
+  const ms=performance.now()-started;
+  t.diagnostic(`38-grain edit path: full-width fit, saved replay, undo and redo in ${ms.toFixed(1)} ms`);
+  assert.ok(ms<20000,`38-grain edit/render/replay path took ${ms.toFixed(1)} ms (limit 20000 ms)`);
 });
 
 
@@ -451,21 +477,52 @@ const { printBrowserFixture, decodeGray } = await import('../../../scripts/perf/
 const { placement, groupScale } = await import('./arrange.ts');
 const { spotDisplay, pinLabel } = await import('./print-labels.ts');
 const { tone_lut, paper_output } = await import('./core/pkg/grainatlas.js');
-function browserEngine(t, scale=3, packing='packed') {
+function browserEngine(t, scale=3, packing='packed', extraParams={}, registeredSpot=false) {
   const {project,pixels}=printBrowserFixture(),session=new Session('Browser fixture');t.after(()=>session.free());
+  if (registeredSpot) {
+    const g=project.grainatlas_ui.grains.a[0];
+    project.grainatlas_ui.spots=[{id:'50000000-0000-4000-8000-000000000001',area_id:'a',name:'A-1-1',sample:'A1',grain_id:g.id,grain_number:g.number,
+      n:1,x_um:g.centroid_um[0],y_um:g.centroid_um[1],x2_um:null,y2_um:null,diameter_um:15,kind:'spot',acquisition_id:'60000000-0000-4000-8000-000000000001',comment:'',created:'',created_by:''}];
+  }
   session.load_project(JSON.stringify(project));session.load_bundle_area('a',1600,2400,pixels);
-  const grains=project.grainatlas_ui.grains,params={planner_version:3,header:'compact',paper:'tabloid',landscape:true,packing,um_per_mm:scale,enhance:{denoise:false,sharpen:false}};
+  const grains=project.grainatlas_ui.grains,params={planner_version:3,header:'compact',paper:'tabloid',landscape:true,packing,um_per_mm:scale,enhance:{denoise:false,sharpen:false},...extraParams};
   const initial=JSON.parse(session.print_sheets(JSON.stringify(params),JSON.stringify(grains),'{}'));
   const render=async(plan,input)=>JSON.parse(session.print_plan_render(JSON.stringify(plan),JSON.stringify(input),JSON.stringify(grains),'{}'));
   return {session,project,pixels,grains,params,initial,render};
 }
+test('browser strip fixture: scale-section edits and replay retain the full PRINT fact in the page image',async t=>{
+  const {separatePage}=await import('./page-items/adapter.ts');
+  const f=browserEngine(t,3,'lines',{template:'strip'},true),{app}=setup();app.grains=f.grains;app.spots=copy(f.project.grainatlas_ui.spots);
+  const original=copy(f.grains),base=f.initial.plan,strip=base.strips[0].key,model=createEditor(app,base,f.render);
+  const sentence='Scales differ; see each scale bar';
+  const check=result=>{
+    assert.deepEqual([...new Set(result.registration.bands.filter(b=>b.sheet===1).map(b=>b.transform.um_per_mm))].sort(),[3,5]);
+    const page=result.items[0],fact=page.items.find(i=>i.id==='fact.print.value');
+    assert.equal(fact.resolved,sentence);assert.deepEqual(fact.lines.map(line=>line.text),[sentence]);
+    assert.ok(result.pages[0].includes(sentence));
+    const split=separatePage(result.pages[0],page);assert.equal(split.separated,true);
+    assert.ok(split.background.includes(sentence),'the page image must retain the fact after decorations are separated');
+    assert.match(split.background,/<desc>[\s\S]*Scales differ; see each scale bar[\s\S]*<\/desc>/);
+    assert.ok(!split.background.includes('data-page-item='),'decorations still paint only once');
+  };
+  // The same keyboard corner handler, transaction, saved anchors and undo/redo
+  // replay as layout-edit:350, followed by the explicit section scale of 5.
+  createPage(model.result.plan,action=>model.edit(action),'bands').cornerKey(event('ArrowRight'),base.strips[0]);
+  await model.settled();assert.equal(app.error,'');model.undo();await model.settled();model.redo();await model.settled();
+  model.edit({op:'scale_section',strips:[strip],um_per_mm:5});await model.settled();
+  assert.equal(app.error,'');assert.equal(model.refused.length,0,model.message);check(model.result);
+  model.undo();await model.settled();model.redo();await model.settled();check(model.result);
+  const saved=copy(app.project.print_sheets);assert.equal(saved.edits.at(-1).op,'scale_section');
+  check(await f.render(base,saved));assert.deepEqual(f.grains,original);
+});
 test('browser compact fixture: two-page placement, target locks and populated removal preserve records and undo',async t=>{
   const f=browserEngine(t,3,'lines'),{app}=setup();app.grains=f.grains;
-  app.spots=[{id:'synthetic-spot',grain_id:f.grains.a[0].id,acquisition_id:'synthetic-acquisition'}];
+  const grain=f.grains.a[0];
+  app.spots=[{id:'90000000-0000-4000-8000-000000000001',area_id:'a',sample:'A1',name:'Invented spot',n:1,grain_id:grain.id,grain_number:grain.number,x_um:grain.centroid_um[0],y_um:grain.centroid_um[1],diameter_um:15,acquisition_id:'synthetic-acquisition'}];
   const original=copy({grains:app.grains,spots:app.spots}),base=f.initial.plan;
   assert.equal(base.sheet_bodies.length,2);
   const model=createEditor(app,base,f.render),strip=base.strips[0].key;
-  const apply=async action=>{model.edit(action);await model.settled();assert.equal(model.refused.length,0,model.message);};
+  const apply=async action=>{model.edit(action);await model.settled();assert.equal(app.error,'');assert.equal(model.refused.length,0,model.message);};
   await apply({op:'scale_section',strips:[strip],um_per_mm:5});
   const svg=model.result.pages[0];assert.match(svg,/Scales differ; see each scale bar/);
   const bars=[],groups=[];
@@ -546,12 +603,14 @@ for(const packing of ['lines','packed'])test(`browser pinned ${packing} labels: 
     assert.equal(report.counts.pinned,1);assert.equal(report.counts.pinned_overlapping,0);assert.equal(report.counts.still_overlapping,0);
     assert.deepEqual(plate.box_mm.slice(0,2),[label.box_mm[0]-15/px,label.box_mm[1]+12/px]);
   }
-  const boxes=[...before.pages[0].matchAll(/data-annotation-box="([^"]+)"/g)].map(m=>m[1].split(' ').map(Number));
-  // The scale bar and sample reference dot occupy the blank left frame. Pins
-  // over either must move the new decoration, never the operator's label.
+  const frame=before.registration.bands.find(b=>b.frame_rect_mm&&label.anchor_mm[0]>=b.frame_rect_mm[0]&&label.anchor_mm[0]<=b.frame_rect_mm[2]&&label.anchor_mm[1]>=b.frame_rect_mm[1]&&label.anchor_mm[1]<=b.frame_rect_mm[3]).frame_rect_mm;
+  const boxes=[...before.pages[0].matchAll(/<g data-page-item="band\.[^"]+\.(?:scalebar|spotdot)"[^>]*><g data-annotation-box="([^"]+)"/g)].map(m=>m[1].split(' ').map(Number)).filter(b=>b[0]>=frame[0]&&b[1]>=frame[1]&&b[2]<=frame[2]&&b[3]<=frame[3]);
+  assert.equal(boxes.length,2);
+  // Marks now prefer the full band's bottom right, including black padding.
+  // Pin over this label's own band; a foreign image is itself a hard obstacle.
   for(const box of boxes.slice(0,2)) {
     const nearest=[...before.registration.spot_labels[0].labels].sort((a,b)=>Math.hypot(a.anchor_mm[0]-box[0],a.anchor_mm[1]-box[1])-Math.hypot(b.anchor_mm[0]-box[0],b.anchor_mm[1]-box[1]))[0];
-    const origin=[Math.min(box[0],base.paper_mm[0]-9-(nearest.box_mm[2]-nearest.box_mm[0])),box[1]],r=await render(pinLabel(options,nearest,origin));
+    const origin=[Math.floor(Math.min(box[0],base.paper_mm[0]-9-(nearest.box_mm[2]-nearest.box_mm[0]))),Math.floor(box[1])],r=await render(pinLabel(options,nearest,origin));
     const report=r.registration.spot_labels[0],plate=report.labels.find(l=>l.pinned);
     assert.deepEqual(plate.box_mm.slice(0,2),origin);assert.equal(report.counts.pinned_overlapping,0,JSON.stringify({box,plate}));
     assert.equal(r.pages[0].match(/data-scale-um=/g)?.length,1);
