@@ -23,8 +23,6 @@ const imports = `
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { measuredFullWidthBands, bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM, ownsLayoutKeys, historyPage, emptyPages, proposeLayoutEdits, makePrintEdits, readPrintEdits, storePrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
 import { chosen, nudge } from '${new URL('./arrange.ts', import.meta.url).href}';
-// Shared CI machines are slower and noisier than a laptop; local limits stay strict.
-const slower = process.env.CI ? 4 : 1;
 `;
 const source = `${imports}
 export function createEditor(app, base, render) {
@@ -71,6 +69,8 @@ const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarg
 const compiled = compileModule(js, { filename: 'layout-editor-regression.svelte.ts', generate: 'client' }).js.code
   .replaceAll("'svelte/internal/client'", JSON.stringify(import.meta.resolve('svelte/internal/client')));
 const { createEditor, createPage, createSamples } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+// Shared CI machines are slower and noisier than a laptop; local limits stay strict.
+const slower = process.env.CI ? 4 : 1;
 const copy = v => JSON.parse(JSON.stringify(v));
 const key = id => ({ area: 'a', grains_hash: id, split: 0 });
 const plan = () => ({ params: { packing: 'packed' }, um_per_mm: 4, targets: {a:['g1','g2']},
