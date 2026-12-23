@@ -48,6 +48,11 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
   // or flush a pending edit in another control.
   const project = app.fullProject(false)!;
   const available = app.publishedAreas ?? {};
+  const absent=remote.atlas.areas.find(a=>(!areaIds || areaIds.includes(a.id)) && !available[a.id] && !publishedAreaLoadable(app,a.id));
+  if(absent) {
+    app.pixelsLoad={done:0,total:0,error:`Published area ${absent.id} has no full-resolution image tiles. Geometry remains editable with Draw.`};
+    return Promise.resolve(false);
+  }
   if (areaIds?.some(id => !remote.atlas.areas.some(a => a.id === id))) {
     app.pixelsLoad = {done:0,total:0,error:'A requested published area is missing from the bundle.'};
     return Promise.resolve(false);
@@ -64,9 +69,14 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
   const tile = remote.atlas.tile_size;
   const areas = [...remote.atlas.areas].filter(a => !areaIds || areaIds.includes(a.id)).sort((a, b) => Number(b.id === app.areaId) - Number(a.id === app.areaId));
   const initialDisplay = new Map(areas.map(area => [area.id, JSON.stringify(app.tone[area.id])]));
+  const curveFor = (id:string,sha256:string) => {
+    const current=app.params[id]?.tone,raw=project.areas.find(a=>a.id===id)?.params.tone;
+    return current && JSON.stringify(current)!==JSON.stringify(raw) ? current : overlayFor(project,id,sha256).curve;
+  };
   const total = areas.reduce((n, area) => n + Math.ceil(area.w / tile) * Math.ceil(area.h / tile), 0);
   app.pixelsLoad = { done: 0, total, error: null };
   const earlyGrains = new Map<string, Grain[]>();
+  const earlyCurves = new Map<string,string>();
   const delivered = new Map<FullAreaReady, Set<string>>();
   const emit = async (areaId: string, mosaic: MosaicJson, changed = false) => {
     for (const listener of listeners) {
@@ -108,8 +118,9 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
           await core.setGrains(area.id, grains);
           check();
           earlyGrains.set(area.id, grains);
-          const overlay = overlayFor(project, area.id, mosaic.sha256);
-          if (!isNeutral(overlay.curve)) mosaics[area.id].mosaic = await core.retone(area.id, overlay.curve);
+          const curve = curveFor(area.id,mosaic.sha256);
+          if (!isNeutral(curve)) mosaics[area.id].mosaic = await core.retone(area.id, curve);
+          earlyCurves.set(area.id,JSON.stringify(curve));
           check();
           await emit(area.id, mosaics[area.id].mosaic);
         }
@@ -121,10 +132,10 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
         const grains = app.grains[area.id] ?? [];
         if(earlyGrains.get(area.id)!==grains)await core.setGrains(area.id, grains);
         check();
-        const overlay = overlayFor(project, area.id, sources[area.id].sha256);
+        const curve = curveFor(area.id,sources[area.id].sha256);
         const early = earlyGrains.get(area.id);
-        if (!isNeutral(overlay.curve) && (early === undefined || (overlay.curve.grain_norm.enabled && early !== grains))) {
-          mosaics[area.id].mosaic = await core.retone(area.id, overlay.curve);
+        if (earlyCurves.has(area.id) ? earlyCurves.get(area.id)!==JSON.stringify(curve) || (curve.grain_norm.enabled && early !== grains) : !isNeutral(curve)) {
+          mosaics[area.id].mosaic = await core.retone(area.id, curve);
           if (listeners.size) await emit(area.id, mosaics[area.id].mosaic, early !== undefined);
         } else if (listeners.size) await emit(area.id, mosaics[area.id].mosaic);
         // Warm-cache/core replies can all settle as microtasks. Yield between
@@ -137,10 +148,10 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
       for (const area of areas) if (listeners.size) await emit(area.id, mosaics[area.id].mosaic);
       for (const [id, source] of Object.entries(sources)) {
         const overlay = overlayFor(project, id, source.sha256);
-        app.params[id] = { ...app.params[id], tone: overlay.curve };
+        app.params[id] = { ...app.params[id], tone: curveFor(id,source.sha256) };
         // Screen-only display controls may have been used while other areas
         // loaded. Do not replace a newer display edit with the opening snapshot.
-        if (JSON.stringify(app.tone[id]) === initialDisplay.get(id)) app.tone[id] = overlay.display;
+        if (initialDisplay.get(id) === undefined && app.tone[id] === undefined) app.tone[id] = overlay.display;
       }
       // The only readiness switch: never expose a partially loaded pixel bundle.
       app.stitched = areaIds ? { ...app.stitched, ...mosaics } : mosaics;
@@ -215,6 +226,12 @@ export async function requirePublishedAreas(app: AppState, ids: readonly string[
 }
 export function publishedAreaReady(app: Pick<AppState,'remote'|'readOnly'|'bundle'|'publishedAreas'>, id: string | null): boolean {
   return !app.remote || !!id && !app.readOnly && !!(app.bundle?.[id] ?? app.publishedAreas?.[id]);
+}
+/** Metadata can offer an overview without an editable level-zero source. */
+export function publishedAreaLoadable(app:Pick<AppState,'remote'>,id:string|null):boolean {
+  if(!app.remote)return true;
+  const area=app.remote.atlas.areas.find(a=>a.id===id);
+  return !!area && (!area.levels || area.levels.some(level=>level.z===0));
 }
 
 const remaining=new WeakMap<AppState,{promise:Promise<void>;signal?:AbortSignal}>();

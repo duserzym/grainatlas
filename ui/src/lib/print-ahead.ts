@@ -44,26 +44,29 @@ export interface PreparedOpening {
 }
 interface Warming {key:string;promise:Promise<PreparedOpening|null>;controller:AbortController;claimed:boolean;value?:PreparedOpening}
 const warming=new WeakMap<object,Warming>();
+const failedOpenings=new WeakMap<object,{key:string;error:unknown}>();
 function releaseOpening(value:PreparedOpening) {value.screen.release();void value.core.printTask(value.result.job_id!,'cancel').catch(()=>{});}
 /** Plan, first-page tiles and decoded page belong to one joinable ticket. */
 export function warmPrintOpening(owner:object,key:string,work:(signal:AbortSignal)=>Promise<PreparedOpening>,failed?:(error:unknown)=>void):Promise<PreparedOpening|null> {
   const previous=warming.get(owner);if(previous?.key===key)return previous.promise;
   cancelWarmOpening(owner);
+  failedOpenings.delete(owner);
   const ticket:Warming={key,controller:new AbortController(),claimed:false,promise:Promise.resolve(null)};
   warming.set(owner,ticket);
   ticket.promise=Promise.resolve().then(()=>work(ticket.controller.signal)).then(value=>{
     if(ticket.controller.signal.aborted || warming.get(owner)!==ticket){releaseOpening(value);return null;}
     if(value.result.pages.reduce((n,svg)=>n+svg.length*2,0)>PREPARED_PLAN_BUDGET){releaseOpening(value);warming.delete(owner);return null;}
     ticket.value=value;return value;
-  }).catch(error=>{if(warming.get(owner)===ticket){warming.delete(owner);if(!ticket.controller.signal.aborted)failed?.(error);}return null;});
+  }).catch(error=>{if(warming.get(owner)===ticket){warming.delete(owner);if(!ticket.controller.signal.aborted){failedOpenings.set(owner,{key,error});failed?.(error);}}return null;});
   return ticket.promise;
 }
 export async function takeWarmOpening(owner:object,key:string):Promise<PreparedOpening|null> {
-  const ticket=warming.get(owner);if(ticket?.key!==key)return null;
+  const failure=()=>{const failed=failedOpenings.get(owner);if(failed?.key===key){failedOpenings.delete(owner);throw failed.error;}return null;};
+  const ticket=warming.get(owner);if(ticket?.key!==key)return failure();
   ticket.claimed=true;
   const value=await ticket.promise;
   if(warming.get(owner)===ticket)warming.delete(owner);
-  return value;
+  return value ?? failure();
 }
 export function cancelWarmOpening(owner:object,force=false) {
   const ticket=warming.get(owner);if(!ticket || ticket.claimed && !force)return;

@@ -31,6 +31,50 @@ export function storedBundleTones(project: Project): BundleTones {
   return (project.grainatlas_ui as { bundle_tone?: BundleTones } | undefined)?.bundle_tone ?? {};
 }
 
+/** Publication metadata describes the same source before and after residency.
+ * Loading is a cache transition, never an image-edit revision. */
+export function publishedAreaTone(app: {
+  project: Project | null; remote: {atlas:{areas:{id:string;mosaic_sha256?:string|null}[]}} | null;
+  bundle?: BundleSources | null; publishedAreas?: BundleSources;
+  params: Record<string, AreaParams>; tone: Record<string,ToneParams>;
+}, id:string): {curve:ToneParams;display:ToneParams} {
+  const source=app.bundle?.[id] ?? app.publishedAreas?.[id];
+  const area=app.project!.areas.find(a=>a.id===id)!;
+  const hash=source?.sha256 ?? app.remote?.atlas.areas.find(a=>a.id===id)?.mosaic_sha256 ?? area.mosaic?.sha256 ?? '';
+  const overlay=overlayFor(app.project!,id,hash);
+  const current=app.params[id]?.tone;
+  const edited=current && JSON.stringify(current)!==JSON.stringify(area.params?.tone);
+  return {curve:source || edited ? current ?? overlay.curve : overlay.curve,display:app.tone[id] ?? overlay.display};
+}
+
+/** Small image-only projection: no placements, outlines or loaded pixel bytes. */
+export function livePixelProject(app: {
+  project:Project; remote:{atlas:{areas:{id:string;mosaic_sha256?:string|null}[]}} | null;
+  bundle:BundleSources | null; publishedAreas?:BundleSources;
+  params:Record<string,AreaParams>;tone:Record<string,ToneParams>;toneState:unknown;
+  stitched:Record<string,{mosaic:Project['areas'][number]['mosaic']}>;
+}):Project {
+  const adopted=app.project;
+  const p={areas:adopted.areas.map(a=>({id:a.id,mosaic:a.mosaic,params:{tone:a.params.tone}})),image_edits:adopted.image_edits,
+    grainatlas_ui:{tone:app.tone,tone_defaults:app.toneState}} as unknown as Project;
+  if(app.remote) {
+    const sources:BundleSources={},params:Record<string,AreaParams>={},tones:Record<string,ToneParams>={};
+    const raw=(adopted.grainatlas_ui as {tone?:Record<string,ToneParams>})?.tone;
+    for(const a of adopted.areas) {
+      if(!a.mosaic)continue;
+      const effective=publishedAreaTone(app,a.id);
+      sources[a.id]={rawCurve:a.params.tone,rawDisplay:raw?.[a.id] ?? a.params.tone,
+        sha256:app.bundle?.[a.id]?.sha256 ?? app.publishedAreas?.[a.id]?.sha256 ?? app.remote.atlas.areas.find(v=>v.id===a.id)?.mosaic_sha256 ?? a.mosaic.sha256};
+      params[a.id]={tone:effective.curve} as AreaParams;tones[a.id]=effective.display;
+    }
+    saveBundleTones(p,sources,params,tones,adopted);
+  } else {
+    saveBundleTones(p,app.bundle,app.params,app.tone,adopted);
+    if(!app.bundle)p.areas=p.areas.map(a=>({...a,params:app.params[a.id] ?? a.params,mosaic:app.stitched[a.id]?.mosaic ?? a.mosaic}));
+  }
+  return p;
+}
+
 export function overlayFor(project: Project, id: string, sha256: string): { curve: ToneParams; display: ToneParams } {
   const overlay = storedBundleTones(project)[id];
   const state = (project.grainatlas_ui as { tone_defaults?: { own: string[]; default: ToneParams | null } } | undefined)?.tone_defaults;

@@ -10,7 +10,7 @@
   import ProgressBar from '../lib/ui/ProgressBar.svelte';
   import StatusChip from '../lib/ui/StatusChip.svelte';
   import ImageEditPanel, { type ImageTool } from '../components/ImageEditPanel.svelte';
-  import { publishedAreaReady, requirePublishedAreas } from '../lib/published-pixels';
+  import { publishedAreaReady, publishedAreaLoadable, requirePublishedAreas } from '../lib/published-pixels';
   import ImageEditOverlay from '../components/ImageEditOverlay.svelte';
   import { areaImageEdits, imagePointVisible, levelsLut, overviewHistogram, pointBounds, inverseAffine, storeImageEdits, type Point } from '../lib/image-edits';
   import type { AreaImageEdits } from '../lib/core/types';
@@ -208,7 +208,7 @@
       await work();
     } catch(error) {app.error=String(error);}
   }
-  function activateTool(tool: Tool) { clearOutlineProblem(); if (tool !== app.tool) { cancelAddPreview(); spotAfterGrain = null; } hoverFrame.clear(); dragFrame.clear(); vertexDrag = null; cursorScreen = null; snapHint = null; lastHover = null; imageTool = null; app.tool = tool; if (!ro && areaId && ['grain-brush','grain-outline','grain-split','grain-add'].includes(tool)) void canvasPixels([areaId]).catch(error=>{app.error=String(error);}); }
+  function activateTool(tool: Tool) { clearOutlineProblem(); if (tool !== app.tool) { cancelAddPreview(); spotAfterGrain = null; } hoverFrame.clear(); dragFrame.clear(); vertexDrag = null; cursorScreen = null; snapHint = null; lastHover = null; imageTool = null; app.tool = tool; if (!ro && areaId && ['grain-brush','grain-outline','grain-split','grain-add'].includes(tool) && !(tool==='grain-add' && addPixelsUnavailable)) void canvasPixels([areaId]).catch(error=>{app.error=String(error);}); }
   function editOutline() {
     if (ro || app.busy) return;
     if (app.tool === 'grain-add' && addPreview.grain) return; // Its corners are already editable.
@@ -750,11 +750,12 @@
   let spotAfterGrain = $state<{ area: string; id: string } | null>(null);
   let thenSpot = $state(appStorage.getItem('grainatlas.add-grain-spot') === 'true');
   const addNeedsPixels = $derived(noPixels || !!app.remote && !(app.bundle?.[areaId ?? ''] ?? app.publishedAreas[areaId ?? '']) || !mosaic || !Number.isFinite(umPerPx));
-  const effectiveAddMode = $derived(addNeedsPixels && (!app.remote || ro) ? 'draw' : addMode);
+  const addPixelsUnavailable = $derived(addNeedsPixels && (!app.remote || ro || !publishedAreaLoadable(app,areaId)));
+  const effectiveAddMode = $derived(addPixelsUnavailable ? 'draw' : addMode);
   const addModeOptions = $derived([
-    { value: 'click', label: 'Click', testid: 'add-mode-click', disabled: addNeedsPixels && (!app.remote || ro), title: addNeedsPixels && (!app.remote || ro) ? 'Click needs image pixels. Use Draw.' : 'Click' },
+    { value: 'click', label: 'Click', testid: 'add-mode-click', disabled: addPixelsUnavailable, title: addPixelsUnavailable ? 'Click needs image pixels. Use Draw.' : 'Click' },
     { value: 'draw', label: 'Draw', testid: 'add-mode-draw' },
-    { value: 'box', label: 'Box', testid: 'add-mode-box', disabled: addNeedsPixels && (!app.remote || ro), title: addNeedsPixels && (!app.remote || ro) ? 'Box needs image pixels. Use Draw.' : 'Box' },
+    { value: 'box', label: 'Box', testid: 'add-mode-box', disabled: addPixelsUnavailable, title: addPixelsUnavailable ? 'Box needs image pixels. Use Draw.' : 'Box' },
   ]);
   const addName = $derived(nextGrainName(detections, sample, patternFor(areaId ?? '')));
   const addOverlaps = $derived(addPreview.grain ? overlappingGrains(addPreview.grain, detections) : []);
@@ -776,7 +777,7 @@
     clearOutlineProblem();
   }
   function changeAddMode(value: string) {
-    if (addNeedsPixels && (!app.remote || ro) && value !== 'draw') return;
+    if (addPixelsUnavailable && value !== 'draw') return;
     cancelAddPreview(); addMode = value as AddMode; if(value!=='draw' && areaId)void canvasPixels([areaId]).catch(error=>{app.error=String(error);});
   }
   function rememberThenSpot(value: boolean) { thenSpot = value; appStorage.setItem('grainatlas.add-grain-spot', String(value)); }
@@ -786,7 +787,7 @@
     untrack(() => { cancelAddPreview(); spotAfterGrain = null; });
   });
   $effect(() => { app.tool; app.grains; untrack(() => { cancelAddPreview(); if (app.tool !== 'spot') spotAfterGrain = null; }); });
-  $effect(() => { if (addNeedsPixels && (!app.remote || ro)) untrack(cancelAddPreview); });
+  $effect(() => { if (addPixelsUnavailable) untrack(cancelAddPreview); });
   $effect(() => {
     if (spotAfterGrain && !(app.grains[spotAfterGrain.area] ?? []).some(g => g.id === spotAfterGrain?.id)) {
       spotAfterGrain = null;
@@ -800,7 +801,7 @@
     addPreview = previewTransition(addPreview, { type: 'begin', source });
     const revision = addPreview.revision;
     try {
-      if(app.remote) {await canvasPixels([id]);if(areaId!==id || app.tool!=='grain-add' || revision!==addPreview.revision)return;}
+      if(app.remote && (source.kind!=='draw' || !addPixelsUnavailable)) {await canvasPixels([id]);if(areaId!==id || app.tool!=='grain-add' || revision!==addPreview.revision)return;}
       const geometry = await detectGrainPreview(core, id, source, segParams ? $state.snapshot(segParams) as SegmentParams : null,
         addSensitivity, !addNeedsPixels, { margin_um: app.settings.outline_margin_um, smooth: app.settings.outline_smooth }, Math.max(3, 10 * k));
       if (current() !== state || areaId !== id || app.project?.uuid !== project || ro || isViewer || app.tool !== 'grain-add') return;
@@ -2560,7 +2561,7 @@
           <label class="check"><input type="checkbox" checked={thenSpot} onchange={e => rememberThenSpot(e.currentTarget.checked)} data-testid="add-then-spot" /> then place a spot</label>
           <button class="primary" disabled={addPreview.status !== 'ready'} onclick={acceptGrainPreview} data-testid="add-grain-accept">Accept</button>
           <button onclick={cancelAddPreview} data-testid="add-grain-cancel">Cancel</button>
-          {#if addNeedsPixels}<span class="faint small" data-testid="add-grain-pixels-hint">{app.remote && !ro ? 'Click and Box load this area’s full-resolution images when needed.' : 'Image pixels are unavailable. Use Draw; Click and Box need pixels.'}</span>{/if}
+          {#if addNeedsPixels}<span class="faint small" data-testid="add-grain-pixels-hint">{addPixelsUnavailable ? 'Image pixels are unavailable. Use Draw; Click and Box need pixels.' : 'Click and Box load this area’s full-resolution images when needed.'}</span>{/if}
           {#if addPreview.error}<span class="clash" role="status">{addPreview.error}</span>{/if}
           {#if addOverlaps.length}<span class="clash" role="status" data-testid="add-grain-overlap">Overlaps {addOverlaps.map(g => g.label || `Grain ${g.number}`).join(', ')}. Existing grains stay unchanged.</span>{/if}
         {/if}

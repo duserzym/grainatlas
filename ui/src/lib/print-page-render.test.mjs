@@ -50,3 +50,13 @@ test('a thumbnail handoff keeps the old sharp main host; legacy SVG replacement 
  await flush();assert.equal(decodes,1);assert.deepEqual(root.shown,['old sharp page']);
  decode();await flush();assert.ok(root.shown[1] instanceof Image);assert.equal(legacy.ready,true);assert.equal(releases,1);legacy.cancel();
 });
+
+test('the actual decorative thumbnail markup carries no main-page spot-label identity',async()=>{
+ const ts=await import('typescript');
+ const start=source.indexOf('    const staged=document.createElement'),end=source.indexOf('    const show=async()',start);
+ const fragment=ts.default.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.default.ScriptTarget.ESNext}}).outputText;
+ const svg='<svg><text data-spot-label="invented-spot" x="2">Invented</text></svg>';
+ const actual=new Function('document','entry',`const sharp=false;${fragment};return staged.innerHTML;`)({createElement:()=>({innerHTML:''})},{svg});
+ assert.doesNotMatch(actual,/data-spot-label=/,'a rail thumbnail cannot become a second main-page label');
+ assert.match(actual,/>Invented<\/text>/,'the thumbnail still paints its small copy');
+});

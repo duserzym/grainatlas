@@ -634,7 +634,7 @@
 
   let regenerateRequested = false;
   async function generateSheets() {
-    if (opening.busy) { regenerateRequested = true; return; }
+    if (opening.busy) { if(opening.attempted!==fingerprint())regenerateRequested = true; return; }
     if (app.busy) return;
     if (result && madeWith === fingerprint() && !stale) {
       if (screen?.stopped || screen?.error) screenRetry++;
@@ -917,6 +917,9 @@
   {/if}
   <aside class="glass side" class:concealed={app.layout.printCollapsed}>
     <div class="side-mode">
+    {#if isSheetsStyle(style)}
+      <button class="primary" onclick={generateSheets} disabled={(sheetMode === 'grains' && !geometryReady) || (!!app.busy && !openingState.busy) || (sheetMode === 'whole' ? !wholeArea : !hasGrains)} title={sheetMode === 'grains' && !hasGrains ? 'Find grains first' : ''} data-testid="sheets">{sheetMode === 'whole' ? 'Make whole-area sheet' : 'Make print sheets'}</button>
+    {/if}
     <button class="icon fold" title="Fold print controls" aria-label="Fold print controls" onclick={() => { app.layout.printCollapsed = true; app.saveLayout(); }}>«</button>
     {#if sheets && isSheetsStyle(style) && sheetMode === 'grains'}
       <div class="seg" role="group" aria-label="Print arrangement">
@@ -1075,7 +1078,6 @@
         </label>
       {/if}
       {/if}
-      <button class="primary" onclick={generateSheets} disabled={(sheetMode === 'grains' && !geometryReady) || (!!app.busy && !openingState.busy) || (sheetMode === 'whole' ? !wholeArea : !hasGrains)} title={sheetMode === 'grains' && !hasGrains ? 'Find grains first' : ''} data-testid="sheets">{sheetMode === 'whole' ? 'Make whole-area sheet' : 'Make print sheets'}</button>
       {#if whole}
         <p class="faint small" data-testid="whole-stats">1 sheet, {whole.stats.orientation}, <b>1 mm = {whole.registration.um_per_mm} µm</b>. Source pixel {whole.stats.source_pixel_um.toFixed(2)} µm; smallest detail about {Math.round(whole.stats.smallest_detail_300_um)} µm at 300 dpi, {Math.round(whole.stats.smallest_detail_600_um)} µm at 600 dpi.</p>
       {/if}

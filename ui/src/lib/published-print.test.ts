@@ -63,3 +63,18 @@ it('keeps print keys when a loaded area fills in the default range, but not when
   app.tone={a:{...sparse,extended_range:true} as any};
   expect(key()).not.toBe(before);
 });
+
+it('hands an in-flight published crop to resident tiles when the last area clears remoteTiles',async()=>{
+  const {app,core}=invented();let finish!:()=>void;
+  const oldPlan=core.printCropPlan.getMockImplementation()!;
+  core.printCropPlan.mockImplementationOnce(async request=>{await new Promise<void>(resolve=>finish=resolve);return oldPlan(request);});
+  core.pyramidTile.mockResolvedValue({w:500,h:500,data:new Uint8Array(500*500).fill(73)});
+  installPublishedPrintSource(app);const source=printScreenSource(app)!;
+  const pending=source.provider.crop(source.request('a',[0,0,4,4],2),new AbortController().signal);
+  await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));
+  app.publishedAreas.a={rawCurve:neutralTone(),rawDisplay:neutralTone(),sha256:'exact'};
+  app.stitched.a={mosaic:{tile_size:512}} as any;app.remoteTiles=null;
+  finish();await expect(pending).resolves.toMatchObject({w:2,h:2});
+  expect(core.pyramidTile).toHaveBeenCalledWith('a',1,0,0);
+  expect(core.printCropPixels).toHaveBeenCalledWith(expect.anything(),new Uint8Array(4).fill(73));
+});

@@ -1,5 +1,5 @@
 import {TilePrintCrops, loadedPrintCrops, setPrintScreenSource, type PrintScreenSource, type PrintCropRequest} from './print-crops';
-import {neutralTone, isNeutral, overlayFor, storedBundleTones} from './bundle-tone';
+import {neutralTone, isNeutral, overlayFor, storedBundleTones,publishedAreaTone} from './bundle-tone';
 import {areaImageEdits, printViewGrains} from './image-edits';
 import {publishedAreaReady, requirePublishedAreas} from './published-pixels';
 import {revision} from './print-cache';
@@ -26,7 +26,31 @@ export function installPublishedPrintSource(app: AppState): () => void {
   };
   const tiles=new TilePrintCrops(raster,{
     tileSize:remote.atlas.tile_size,
-    read:async (id,level,col,row,signal)=>{check();const image=await app.remoteTiles!.pyramidTile(id,level,col,row,signal);signal.throwIfAborted();check();return image;},
+    read:async (id,level,col,row,signal)=>{
+      check();
+      const published=app.remoteTiles;
+      let image;
+      if(publishedAreaReady(app,id)) {
+        // A crop planned against published 256 px tiles can resume after the
+        // last area switches to resident 512 px tiles. Keep its exact grid.
+        const core=await session,area=remote.atlas.areas.find(a=>a.id===id)!;
+        const tile=remote.atlas.tile_size,resident=app.stitched[id].mosaic.tile_size;
+        const x=col*tile,y=row*tile,rx=Math.floor(x/resident),ry=Math.floor(y/resident);
+        const parent=await core.pyramidTile(id,level,rx,ry);
+        const w=Math.min(tile,Math.ceil(area.w/2**level)-x),h=Math.min(tile,Math.ceil(area.h/2**level)-y);
+        if(w<1||h<1||parent.data.length!==parent.w*parent.h)throw new Error(`Invalid resident print tile for ${id}.`);
+        const ox=x-rx*resident,oy=y-ry*resident,data=new Uint8Array(w*h);
+        if(ox+w>parent.w||oy+h>parent.h)throw new Error(`Resident print tile for ${id} does not cover the published grid.`);
+        for(let yy=0;yy<h;yy++)data.set(parent.data.subarray((oy+yy)*parent.w+ox,(oy+yy)*parent.w+ox+w),yy*w);
+        image={w,h,data};
+      } else {
+        if(!published)throw new Error(`Published images for ${id} are unavailable. Try again.`);
+        // Hold the provider across the await: clearing the app's pointer does
+        // not invalidate a request that already acquired these tiles.
+        image=await published.pyramidTile(id,level,col,row,signal);
+      }
+      signal.throwIfAborted();check();return image;
+    },
     processingReason:request=>{
       if(publishedAreaReady(app,request.area))return 'Use the exact resident source';
       // Independently lossy pyramid levels are not the pyramid reconstructed
@@ -98,5 +122,5 @@ export async function preparePublishedPrintTones(app:AppState,signal?:AbortSigna
 export function printScreenIdentities(app:AppState):Record<string,string> {
   const tones=publishedPrintTones(app);
   return Object.fromEntries((app.project?.areas ?? []).map(a=>[a.id,JSON.stringify([app.id,app.project?.uuid,tones[a.id],revision(app.grains[a.id]),
-    app.params[a.id]?.tone,app.project?.image_edits?.areas[a.id],app.remote?.atlas.areas.find(v=>v.id===a.id)?.mosaic_sha256 ?? app.stitched[a.id]?.mosaic.sha256 ?? a.mosaic?.sha256])]));
+    canonicalTone(app.remote ? publishedAreaTone(app,a.id).curve : app.params[a.id]?.tone),app.project?.image_edits?.areas[a.id],app.remote?.atlas.areas.find(v=>v.id===a.id)?.mosaic_sha256 ?? app.stitched[a.id]?.mosaic.sha256 ?? a.mosaic?.sha256])]));
 }

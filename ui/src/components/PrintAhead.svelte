@@ -17,8 +17,9 @@
     if(state.screen!=='canvas' || !state.remote || state.readOnly || state.loadingProject || state.busy)return;
     let controller=new AbortController(),timer:ReturnType<typeof setTimeout>,idle:number|undefined;
     const run=()=>{const signal=controller.signal;if(signal.aborted || current()!==state)return;void loadRemainingPublished(state,()=>state.areaId?[state.areaId]:[],signal).catch(error=>{
-      if(!signal.aborted)state.error=String(error);
-      else if(state.pixelsLoad?.error==='Stopped.')state.pixelsLoad=null;
+      // The loader retains the per-area error and Retry action. Idle work must
+      // not raise an unrelated app-wide error over the current screen.
+      if(signal.aborted && state.pixelsLoad?.error==='Stopped.')state.pixelsLoad=null;
     });};
     const schedule=()=>{timer=setTimeout(()=>{if('requestIdleCallback' in window)idle=window.requestIdleCallback(run);else run();},500);};
     const stop=()=>{clearTimeout(timer);if(idle!==undefined)window.cancelIdleCallback(idle);controller.abort();};
@@ -70,7 +71,7 @@
         } catch(error) {preview.release();if(result.job_id)void core.printTask(result.job_id,'cancel').catch(()=>{});throw error;}
         finally {signal.removeEventListener('abort',cancel);}
       } finally {signal.removeEventListener('abort',stop);owner.clear();}
-    },error=>{state.error=`Print preview preparation failed: ${error instanceof Error ? error.message : String(error)}`;}));
+    }));
     const schedule=()=>{if('requestIdleCallback' in window)idle=window.requestIdleCallback(start);else timer=setTimeout(start,250);};
     schedule();
     // A Print Layout click joins. Other real input cancels immediately, then

@@ -10,7 +10,7 @@ export const server='https://upbdb.test';
 export const projectId='10000000-0000-4000-8000-000000000001';
 const mountId='20000000-0000-4000-8000-000000000001';
 export const projectURL=`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`;
-export interface SavedFixture { saved?: string; syncOnSave?: boolean; webHost?: boolean; sync?: { delayMs: number; bodies: string[] }; bundle?: { atlas: any; files: Map<string, Buffer> } }
+export interface SavedFixture { saved?: string; syncOnSave?: boolean; webHost?: boolean; geometryOnly?: boolean; sync?: { delayMs: number; bodies: string[] }; bundle?: { atlas: any; files: Map<string, Buffer> } }
 export const mockImageElements = (record: any) => ({
   grains: record.grainatlas_ui.grains.a.map((g: any) => ({ ...g, area_id: 'a', sample: record.areas[0].name, project_uuid: projectId, retired: false, merged_from: [] })),
   spots: record.grainatlas_ui.spots.map((s: any) => ({ ...s, project_uuid: projectId, acquisition_ids: s.acquisition_ids ?? [] })),
@@ -19,6 +19,11 @@ export const mockImageElements = (record: any) => ({
 export async function mockImageServer(page: Page, fixture: SavedFixture = {}) {
   const project = JSON.parse(fixture.saved ?? await readFile(path.join(generated, 'project.json'), 'utf8'));
   const atlas = fixture.bundle?.atlas ?? JSON.parse(await readFile(path.join(generated, 'atlas.json'), 'utf8'));
+  if(fixture.geometryOnly) {
+    // Overview tiles can remain visible while no editable full source exists.
+    atlas.areas=atlas.areas.map((area:any)=>({...area,levels:area.levels.filter((level:any)=>level.z!==0)}));
+    atlas.files=atlas.files.filter((file:any)=>!/^pyramid\/[^/]+\/0\//.test(file.path));
+  }
   const hashes = { grains: 'grains-1', spots: 'spots-1', labels: 'labels-1' };
   const unexpected: string[] = [];
   let revision = 1;
@@ -66,6 +71,7 @@ export async function mockImageServer(page: Page, fixture: SavedFixture = {}) {
       if (pathname === '/v1/atlas/projects' || pathname === '/v1/sessions') return json([]);
       if (pathname.startsWith(`/atlas/projects/${projectId}/`)) {
         const relative = pathname.slice(`/atlas/projects/${projectId}/`.length);
+        if(fixture.geometryOnly && /^pyramid\/[^/]+\/0\//.test(relative))return route.fulfill({status:404,headers,json:{detail:'Invented mount has geometry and overview tiles only'}});
         if (!['atlas.json', ...atlas.files.map((f: any) => f.path)].includes(relative)) throw new Error(`Unexpected bundle path ${relative}`);
         // Reopen the downloaded project record with the same invented image bundle.
         if (relative === 'project.json' && fixture.saved) return route.fulfill({ headers, body: fixture.saved, contentType: 'application/json' });

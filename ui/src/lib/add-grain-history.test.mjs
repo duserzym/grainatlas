@@ -21,7 +21,7 @@ import { CLICK_SLOP } from '${new URL('./canvas/gestures.ts',import.meta.url).hr
 import { formatName, newId, grainAt } from '${new URL('./spots.ts',import.meta.url).href}';
 import { spotSample } from '${new URL('./grain-owners.ts',import.meta.url).href}';
 import { tick } from '${import.meta.resolve('svelte')}';
-import { requirePublishedAreas } from '${new URL('./published-pixels.ts',import.meta.url).href}';
+import { requirePublishedAreas, publishedAreaLoadable } from '${new URL('./published-pixels.ts',import.meta.url).href}';
 export function create(app) {
   const ro=false, areaId='a', umPerPx=1, k=1, isViewer=false;
   const current=()=>app, sample='synthetic', patternFor=()=>'{sample}_{n:03}', segParams={}, owners=new Map(), modName='Ctrl';
@@ -36,6 +36,7 @@ export function create(app) {
   const selectedSpotIds=$derived(new Set(app.selection)),selectedGrainIds=$derived(new Set(selGrains));
   const noPixels=$derived(addNeedsPixels);
   ${canvas.match(/const pixelsUnavailable = [^\n]+/)[0]}
+  ${canvas.match(/const addPixelsUnavailable = [^\n]+/)[0]}
   ${section('const effectiveAddMode =', 'const addName =')}
   let collapseSpot=null, pressScreen=null, dragCrossedSlop=false, livePrevious=null,
       pendingMoveSnap=null, lastHover=null, snapHint=null, gesture=null, previousSpot=null,

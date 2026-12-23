@@ -36,7 +36,8 @@ export function publishedPrintReason(current:ToneParams,published:ToneParams):st
 }
 type RasterCore = Pick<Core,'printCropPlan'|'printCropPixels'>;
 /** Pure orchestration: no fetch, cache ownership, Canvas, or session loading.
- * Two tiles in flight, at most 4 MiB of assembled grey pixels, no whole area. */
+ * Two tiles in flight and at most 4 MiB per sampling patch. Large bands join
+ * exact pieces; they never require a whole-area pixel source. */
 export class TilePrintCrops implements PrintCropProvider {
   readonly work={tiles:0,bytesDecoded:0,patchBytes:0};
   private core:RasterCore;
@@ -50,7 +51,15 @@ export class TilePrintCrops implements PrintCropProvider {
       if(!this.access.requireArea)throw new Error(`${request.area}: ${reason}; load this area's full-resolution images first.`);
       return (await this.access.requireArea(request.area,reason,signal)).crop(request,signal);
     }
-    const plan=await this.core.printCropPlan(request);signal.throwIfAborted();
+    let plan:PrintCropPlan;
+    try {plan=await this.core.printCropPlan(request);}
+    catch(error) {
+      // The planner already chose the coarsest level that is still sharp.
+      // Split on that level's integer grid; changing density here would blur.
+      if(!/^(?:Error: )?(?:invalid: )?print (?:crop|tile patch) exceeds the 4 Mi pixel limit$/.test(String(error)))throw error;
+      return this.split(request,signal);
+    }
+    signal.throwIfAborted();
     const [x,y,w,h]=plan.patch,tile=this.access.tileSize;
     if(!Number.isSafeInteger(tile)||tile<1||w*h>PRINT_TILE_PATCH_BUDGET)throw new Error('Invalid print tile patch size');
     const patch=new Uint8Array(w*h);this.work.patchBytes=Math.max(this.work.patchBytes,patch.length);
@@ -71,6 +80,26 @@ export class TilePrintCrops implements PrintCropProvider {
       }
     }));
     signal.throwIfAborted();const result=await this.core.printCropPixels(plan,patch);signal.throwIfAborted();return result;
+  }
+  private async split(request:PrintCropRequest,signal:AbortSignal):Promise<RawImage> {
+    let level=0;
+    while(level<Math.min(request.max_level,24) && request.source_um_per_px*2**(level+1)<=request.needed_um_per_px)level++;
+    const u=request.source_um_per_px*2**level,r=request.rect_um;
+    const x0=Math.round(r[0]/u),y0=Math.round(r[1]/u),x1=Math.max(x0+1,Math.round(r[2]/u)),y1=Math.max(y0+1,Math.round(r[3]/u));
+    const w=x1-x0,h=y1-y0,axis=w>=h?0:1,length=axis===0?w:h;
+    if(length<2)throw new Error('Print crop cannot be split at the requested sharpness.');
+    const at=((axis===0?x0:y0)+Math.floor(length/2))*u;
+    const left=[...r] as SheetRect,right=[...r] as SheetRect;
+    left[axis+2]=at;right[axis]=at;
+    // Sequential pieces keep two tile decoders and one bounded patch live.
+    const a=await this.crop({...request,rect_um:left},signal);signal.throwIfAborted();
+    const b=await this.crop({...request,rect_um:right},signal);signal.throwIfAborted();
+    const width=axis===0?a.w+b.w:a.w,height=axis===1?a.h+b.h:a.h;
+    if(axis===0?a.h!==b.h:a.w!==b.w)throw new Error('Print crop pieces do not meet on the pixel grid.');
+    const data=new Uint8Array(width*height);
+    if(axis===1){data.set(a.data);data.set(b.data,a.data.length);}
+    else for(let y=0;y<height;y++){data.set(a.data.subarray(y*a.w,(y+1)*a.w),y*width);data.set(b.data.subarray(y*b.w,(y+1)*b.w),y*width+a.w);}
+    return {w:width,h:height,data};
   }
 }
 /** Resident and published providers deliberately use the same crop sampler. */

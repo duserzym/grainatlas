@@ -87,8 +87,16 @@ export async function mockLargeServer(page: Page, options: { measuredSpotIndex?:
   // Playwright page.route disables HTTP cache. CDP interception keeps the same
   // hosted mock protocol while leaving browser cache settings and IndexedDB intact.
   const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  const inFlight=new Map<string,{aborted:boolean}>();
+  cdp.on('Network.loadingFailed',event=>{
+    const request=inFlight.get(event.requestId);
+    if(request && event.canceled)request.aborted=true;
+  });
   await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${server}/*`, requestStage: 'Request' }] });
   cdp.on('Fetch.requestPaused', async event => {
+    const state={aborted:false};
+    if(event.networkId)inFlight.set(event.networkId,state);
     try {
       const { request, requestId } = event;
       const pathname = new URL(request.url).pathname;
@@ -143,8 +151,17 @@ export async function mockLargeServer(page: Page, options: { measuredSpotIndex?:
       unexpected.push(`${request.method} ${pathname}`);
       await fulfill(Buffer.from('{"detail":"Unexpected synthetic endpoint"}'), 'application/json', 404);
     } catch (error) {
+      const tile=event.request.method==='GET' && /\/pyramid\/[^/]+\/\d+\/[^/]+\.webp$/.test(new URL(event.request.url).pathname);
+      if(tile && error instanceof Error && /^cdpSession\.send: Protocol error \(Fetch\.fulfillRequest\): Invalid InterceptionId\.?$/.test(error.message)) {
+        // Network cancellation and the fulfill rejection are separate CDP
+        // events. Drain this turn before deciding; never swallow other errors.
+        await new Promise<void>(resolve=>setImmediate(resolve));
+        if(state.aborted)return;
+      }
       unexpected.push(String(error));
       await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' }).catch(() => {});
+    } finally {
+      if(event.networkId)inFlight.delete(event.networkId);
     }
   });
   return { project, atlas, ui, requests, unexpected };

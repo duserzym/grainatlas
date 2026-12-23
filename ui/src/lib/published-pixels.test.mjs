@@ -286,7 +286,7 @@ test('row copying preserves red-channel bytes across full and partial edge tiles
 test('coarse events arrive current-area first, remain screen-only, then full events precede the all-area switch', async t => {
   const { loadPublishedAreas, requirePublishedFullArea } = await import('./published-progressive.ts');
   const { app, assembled } = setup(t, 20);
-  for (const area of app.remote.atlas.areas) area.levels = [{ z: 1, w: 10, h: 1, cols: 10, rows: 1, scale: 2 }];
+  for (const area of app.remote.atlas.areas) area.levels = [{ z: 0, w: 20, h: 1, cols: 20, rows: 1, scale: 1 }, { z: 1, w: 10, h: 1, cols: 10, rows: 1, scale: 2 }];
   const paths = [], events = [];
   t.mock.method(globalThis, 'fetch', async url => { paths.push(new URL(url).pathname); return new Response(new Uint8Array([42])); });
   assert.equal(await loadPublishedAreas(app, event => {
@@ -315,7 +315,7 @@ test('coarse events arrive current-area first, remain screen-only, then full eve
 test('coarse-only loading never writes full pixels, and cached full readiness replays events without tile work', async t => {
   const { loadPublishedAreas } = await import('./published-progressive.ts');
   const { app, assembled } = setup(t, 2);
-  for (const area of app.remote.atlas.areas) area.levels = [{ z: 1, w: 1, h: 1, cols: 1, rows: 1, scale: 2 }];
+  for (const area of app.remote.atlas.areas) area.levels = [{ z: 0, w: 2, h: 1, cols: 2, rows: 1, scale: 1 }, { z: 1, w: 1, h: 1, cols: 1, rows: 1, scale: 2 }];
   let reads = 0;
   t.mock.method(globalThis, 'fetch', async () => { reads++; return new Response(new Uint8Array([42])); });
   assert.equal(await loadPublishedAreas(app, () => {}, { full: false }), true);
@@ -348,7 +348,7 @@ test('idle start waits for user-idle time and its cancellation prevents all work
 test('missing offline coarse levels fall back to full pixels without a dead end', async t => {
   const { loadPublishedAreas } = await import('./published-progressive.ts');
   const { app } = setup(t, 2);
-  for (const area of app.remote.atlas.areas) area.levels = [{ z: 1, w: 1, h: 1, cols: 1, rows: 1, scale: 2 }];
+  for (const area of app.remote.atlas.areas) area.levels = [{ z: 0, w: 2, h: 1, cols: 2, rows: 1, scale: 1 }, { z: 1, w: 1, h: 1, cols: 1, rows: 1, scale: 2 }];
   t.mock.method(globalThis, 'fetch', async url => new Response(new Uint8Array([42]), { status: String(url).includes('/1/') ? 404 : 200 }));
   const events = [];
   assert.equal(await loadPublishedAreas(app, event => { events.push(event.kind); }), true);

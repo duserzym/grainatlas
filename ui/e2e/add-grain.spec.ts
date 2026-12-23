@@ -31,14 +31,14 @@ async function drag(page:Page,points:number[][]) {
   for(const point of p.slice(1))await page.mouse.move(point.x,point.y,{steps:4});
   await page.mouse.up();
 }
-async function prepare(page:Page,pixels=true) {
+async function prepare(page:Page,pixels:boolean|'on-demand'=true) {
   const source=JSON.parse(await readFile(path.join(generated,'project.json'),'utf8'));
   const grain:Grain=source.grainatlas_ui.grains.a[12];
   source.settings.naming_pattern='{sample}_{n:03}';source.settings.area_patterns={};
   source.grainatlas_ui.spots=[{id:'50000000-0000-4000-8000-000000000001',name:'registered-keep-name',area_id:'a',grain_id:grain.id,grain_number:grain.number,sample:'synthetic',n:1,x_um:grain.centroid_um[0],y_um:grain.centroid_um[1],x2_um:null,y2_um:null,diameter_um:10,kind:'spot',acquisition_id:'60000000-0000-4000-8000-000000000001',comment:'keep every field',created:'',created_by:''}];
-  const unexpected=await mockImageServer(page,{saved:JSON.stringify(source),syncOnSave:false});
+  const unexpected=await mockImageServer(page,{saved:JSON.stringify(source),syncOnSave:false,geometryOnly:pixels===false});
   await page.goto(projectURL);await page.getByTestId('edit-copy').click();await expect(page.getByTestId('busy')).toHaveCount(0);
-  if(pixels){
+  if(pixels===true){
     const nav=page.getByRole('navigation',{name:'Screens'});
     await nav.getByRole('button',{name:'Area',exact:true}).click();await expect(page.getByTestId('pixels-loading')).toHaveCount(0);
     await nav.getByRole('button',{name:'Canvas',exact:true}).click();await expect(page.getByTestId('busy')).toHaveCount(0);
@@ -51,7 +51,7 @@ async function prepare(page:Page,pixels=true) {
   const before=await saved(page), number=Math.max(...before.grainatlas_ui.grains.a.map(g=>g.number))+1;
   const sample=source.areas[0].sample||source.areas[0].name;
   await page.keyboard.press('g');await expect(page.getByTestId('tool-add-grain')).toHaveAttribute('aria-pressed','true');
-  await expect(page.getByTestId(pixels?'add-mode-click':'add-mode-draw')).toHaveAttribute('aria-checked','true');
+  await expect(page.getByTestId(pixels===false?'add-mode-draw':'add-mode-click')).toHaveAttribute('aria-checked','true');
   await expect(page.getByTestId('add-grain-name')).toContainText(`${sample}_${String(number).padStart(3,'0')}`);
   return {grain,before,number,name:`${sample}_${String(number).padStart(3,'0')}`,unexpected};
 }
@@ -80,6 +80,12 @@ async function adjust(page:Page) {
   expect(after).toEqual([p[0]-3,p[1]-3]);
 }
 for(const viewport of [{width:1280,height:800},{width:1440,height:900}]) {
+  test(`published Add grain loads available pixels on demand at ${viewport.width}`,async({page})=>{
+    await page.setViewportSize(viewport);const {grain,unexpected}=await prepare(page,'on-demand');
+    await expect(page.getByTestId('add-mode-click')).toBeEnabled();
+    await preview(page,grain,'click');await expect(page.getByTestId('add-grain-accept')).toBeEnabled();
+    await page.getByTestId('add-grain-cancel').click();expect(unexpected).toEqual([]);
+  });
   test(`Add grain short-path recovery and keyboard review retain the draft at ${viewport.width}`,async({page})=>{
     await page.setViewportSize(viewport);const {grain,before,unexpected}=await prepare(page,false);
     const points=polygon(grain);

@@ -39,7 +39,9 @@
     // Build offscreen. The last decoded page stays mounted until this entire
     // replacement is ready, including images, labels and fonts.
     const staged=document.createElement('div');
-    if(!sharp)staged.innerHTML=`<style>:host{display:block}svg{width:100%;height:100%;display:block}image{image-rendering:auto}</style>${entry.svg}`;
+    // The rail paints a separate small page, never a second editable label.
+    const decorative=(svg:string)=>svg.replace(/\sdata-spot-label(?:-box)?=(?:"[^"]*"|'[^']*')/g,'');
+    if(!sharp)staged.innerHTML=`<style>:host{display:block}svg{width:100%;height:100%;display:block}image{image-rendering:auto}</style>${decorative(entry.svg)}`;
     const show=async()=>{
       if(sharp) {
         const rect=host!.getBoundingClientRect();
@@ -56,7 +58,7 @@
     };
     if(!root.childNodes.length) {
       const frame=document.createElement('div');
-      frame.innerHTML=`<style>:host{display:block;background:white}svg{width:100%;height:100%;display:block}</style>${entry.svg}`;
+      frame.innerHTML=`<style>:host{display:block;background:white}svg{width:100%;height:100%;display:block}</style>${sharp?entry.svg:decorative(entry.svg)}`;
       for(const image of frame.querySelectorAll('image'))image.remove();
       root.replaceChildren(...frame.childNodes);
     }

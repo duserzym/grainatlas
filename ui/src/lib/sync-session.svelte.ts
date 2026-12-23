@@ -9,7 +9,7 @@ import { catchUpAction } from './start-catch-up';
 import { staleOpenElements, automaticSpotRemovals, type MissingElements } from './stale-open';
 import { isHosted } from '@lab/bridge';
 import { BackgroundSync } from './background-sync';
-import { bundlePixels, saveBundleTones } from './bundle-tone';
+import { bundlePixels, livePixelProject } from './bundle-tone';
 import { deferredWrites, flushWrites } from './deferred-writes';
 import { oversightSession } from './oversight';
 import { canWrite } from './presentation';
@@ -315,7 +315,7 @@ export class SyncSession {
   get imageDecision() { return this.draft?.publish_job?.decision === 'ask'; }
   private get imagePending() {
     return this.automaticEnabled && this.reachable === true && !this.knownUnreachable && !this.backgroundPending && !this.busy && !this.imageBusy
-      && (this.pixelsChanged || !!this.draft?.publish_job?.result) && this.pixelKey !== null && !this.app.pixelsLoad && !this.imageDecision
+      && (this.pixelsChanged || !!this.draft?.publish_job?.result) && this.pixelKey !== null && (!!this.app.pkg || bundlePixels(this.app)) && !this.app.pixelsLoad && !this.imageDecision
       && !(this.draft?.publish_job?.decision === 'keep' && this.draft.publish_job.pixels_key === this.pixelKey);
   }
   private imageGates(foreground: boolean) {
@@ -522,19 +522,24 @@ export class SyncSession {
     const uuid = this.app.project?.uuid ?? null;
     if (this.toneHeld && uuid === this.previousPixelUUID) return this.previousPixelKey;
     this.previousPixelUUID = uuid;
-    if ((!this.app.pkg && !bundlePixels(this.app)) || !Object.keys(this.app.stitched).length || !this.app.project) return this.previousPixelKey = null;
+    if ((!this.app.pkg && !this.app.remote && !bundlePixels(this.app)) || !Object.keys(this.app.stitched).length || !this.app.project) return this.previousPixelKey = null;
     // Snapshot only pixel inputs. In particular, never visit grainatlas_ui geometry.
-    const adopted = $state.snapshot({ grainatlas_ui: {
+    const adopted = $state.snapshot({ areas:this.app.project.areas.map(a=>({id:a.id,mosaic:a.mosaic,params:{tone:a.params.tone}})),image_edits:this.app.project.image_edits,grainatlas_ui: {
       tone: (this.app.project.grainatlas_ui as { tone?: unknown } | undefined)?.tone,
       bundle_tone: (this.app.project.grainatlas_ui as { bundle_tone?: unknown } | undefined)?.bundle_tone,
+      tone_defaults: (this.app.project.grainatlas_ui as { tone_defaults?: unknown } | undefined)?.tone_defaults,
     } }) as unknown as import('./core/types').Project;
-    const p = $state.snapshot({ areas: this.app.project.areas.map(a => ({ id: a.id, mosaic: a.mosaic, params: { tone: a.params.tone } })), image_edits: this.app.project.image_edits, grainatlas_ui: { tone: this.app.tone, tone_defaults: this.app.toneState } }) as unknown as import('./core/types').Project;
-    saveBundleTones(p, $state.snapshot(this.app.bundle), $state.snapshot(Object.fromEntries(Object.entries(this.app.params).map(([id, params]) => [id, { tone: params.tone }])) ) as Record<string, import('./core/types').AreaParams>, $state.snapshot(this.app.tone), adopted);
-    if (!this.app.bundle) p.areas = p.areas.map(a => ({ ...a, params: this.app.params[a.id] ?? a.params, mosaic: this.app.stitched[a.id]?.mosaic ?? a.mosaic }));
+    const p=livePixelProject({project:adopted,remote:this.app.remote,bundle:$state.snapshot(this.app.bundle),publishedAreas:$state.snapshot(this.app.publishedAreas),
+      params:$state.snapshot(Object.fromEntries(Object.entries(this.app.params).map(([id,params])=>[id,{tone:params.tone}]))) as Record<string,import('./core/types').AreaParams>,
+      tone:$state.snapshot(this.app.tone),toneState:$state.snapshot(this.app.toneState),stitched:this.app.stitched});
     return this.previousPixelKey = pixelSignature(p);
   });
   private storedSyncStatus = $state.raw({ pixels: false, unlinked: false });
-  private cachedSyncStatus = $derived.by(() => this.draft ? draftSyncStatus(this.draft, undefined, { changes: this.counts, pixelsKey: this.pixelKey, stored: this.storedSyncStatus }) : null);
+  private get pixelStatusDraft() {
+    return this.draft?.pixels_base==null && this.app.remote?.pixelsSignature!==undefined
+      ? {...this.draft!,pixels_base:this.app.remote.pixelsSignature} : this.draft;
+  }
+  private cachedSyncStatus = $derived.by(() => this.draft ? draftSyncStatus(this.pixelStatusDraft!, undefined, { changes: this.counts, pixelsKey: this.pixelKey, stored: this.storedSyncStatus }) : null);
   get pixelsChanged(): boolean { return this.cachedSyncStatus?.pixels ?? false; }
   get state() {
     if (this.intentFailure) return 'local-changes';
@@ -582,7 +587,7 @@ export class SyncSession {
       && !!this.lastServerRead && this.registered === true && this.reachable === true
       && !!this.draft?.mount && this.draft.mount === this.status?.mount_id
       && this.draft.base_revision != null && this.draft.base_revision === this.elementsRevision
-      && (this.pixelKey === null || this.draft.pixels_base != null)
+      && (this.pixelKey === null || this.pixelStatusDraft?.pixels_base != null)
       && this.state === 'in-sync';
     return !!this.app.project && !this.app.readOnly && (!!this.intentFailure || KINDS.some(k => this.databaseMore[k].length) || (!this.draft?.synced && !checkedClean) || !this.draft?.base || !!this.draft?.pending_request || !!this.cachedSyncStatus?.pending || !!this.draft?.publish_job && this.draft.publish_job.decision !== 'keep');
   }
@@ -605,7 +610,7 @@ export class SyncSession {
     if (!this.draft || this.app.loadingProject || this.app.storedCopy) return;
     this.draft = { ...this.draft, ...copied };
     if ('pixels_base' in copied || 'mount' in copied || 'link_candidates' in copied) {
-      const status = draftSyncStatus(this.draft, undefined, { changes: this.counts, pixelsKey: this.pixelKey });
+      const status = draftSyncStatus(this.pixelStatusDraft!, undefined, { changes: this.counts, pixelsKey: this.pixelKey });
       this.storedSyncStatus = { pixels: status.pixels, unlinked: status.unlinked };
     }
     if (defer && canWrite() && !this.suppressDraft) {
@@ -639,7 +644,7 @@ export class SyncSession {
     const now = new Date().toISOString();
     // Storage readers flush queued writes. Resolve legacy copies here, outside
     // rendered getters, to keep status reads from serialising a project per edit.
-    const status = draftSyncStatus(this.draft, undefined, { changes: this.counts, pixelsKey: this.pixelKey });
+    const status = draftSyncStatus(this.pixelStatusDraft!, undefined, { changes: this.counts, pixelsKey: this.pixelKey });
     this.storedSyncStatus = { pixels: status.pixels, unlinked: status.unlinked };
     this.save({ ...draftPrintRecipe(p,this.draft), element_semantics: this.draft.element_semantics ?? (pending ? 1 : undefined), changes, pending, pending_at: pending ? now : null, ...(this.pixelKey !== null ? { pixels_key: this.pixelKey } : {}), pixels_changed: status.pixels, updated_at: edited ? now : this.draft.updated_at, source_keys: [...new Set([...(this.draft.source_keys ?? []), key])] });
     if (edited) this.imagesEdited();

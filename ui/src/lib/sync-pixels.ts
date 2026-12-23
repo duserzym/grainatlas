@@ -11,8 +11,9 @@ function displayKey(value:unknown):unknown {
 }
 // Reviewing/pinning records intent only; it must not make identical pixels dirty.
 function toneDefaultKey(value: unknown): unknown {
-  return value && typeof value === 'object' ? { default: (value as { default?: unknown }).default ?? null } : value;
+  return value && typeof value === 'object' ? { default: displayKey((value as { default?: unknown }).default ?? null) } : value;
 }
+const hasToneDefault=(value:unknown)=>!!value && typeof value==='object' && (value as {default?:unknown}).default!=null;
 /** Published pixels depend on mosaics and display tone. A re-stitch or correction
  * changes the mosaic hash; its controls alone do not change published images.
  * Excludes segmentation, spots, annotations and print settings. Published images can carry an additional tone overlay. */
@@ -43,6 +44,8 @@ export function comparablePixelKey(stored: string | null | undefined): string | 
       return { id: a.id, ...('tone_defaults' in a ? { tone_defaults: f32Numbers(toneDefaultKey(a.tone_defaults)) } : {}), ...('image_edits' in a ? { image_edits: a.image_edits } : {}), sha256: a.sha256, w: a.w, h: a.h, um_per_px: f32Numbers(a.um_per_px), tone: f32Numbers(displayKey(a.tone)),
         bundle_tone: a.bundle_tone ? f32Numbers({ curve: displayKey(a.bundle_tone.curve), display: displayKey(a.bundle_tone.display) }) : null };
     });
+    // A missing inheritance policy and the explicit empty policy are identical.
+    for(const key of keys)if(!hasToneDefault(key.tone_defaults))delete key.tone_defaults;
     return canonicalJson(keys.sort((a, b) => a.id.localeCompare(b.id)));
   } catch { return null; }
 }

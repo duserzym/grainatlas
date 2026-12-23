@@ -12,7 +12,7 @@ function compile(source,args=[]){return new Function(...args,ts.transpileModule(
 function model(requirePublishedAreas){
   const app={tool:'select',core:Promise.resolve({}),readOnly:false,project:{uuid:'invented',areas:[{id:'a'},{id:'b'}]},error:''},calls=[];
   const api=compile(`
-    const current=()=>app,ro=false,core={brushGrain:async(...args)=>{calls.push(args);return 'painted';}};
+    const current=()=>app,ro=false,addPixelsUnavailable=false,core={brushGrain:async(...args)=>{calls.push(args);return 'painted';}};
     let areaId='a',addMode='click',spotAfterGrain,vertexDrag,cursorScreen,snapHint,lastHover,imageTool;
     const clearOutlineProblem=()=>{},cancelAddPreview=()=>{},hoverFrame={clear(){}},dragFrame={clear(){}};
     const brushUm=17,$state={snapshot:structuredClone};
@@ -135,7 +135,7 @@ for(const kind of ['click','box','draw'])test(`Add grain ${kind} prepares just t
   let release;const calls=[],requests=[];
   const m=compile(`
     const app={remote:{},tool:'grain-add',project:{uuid:'invented'},settings:{outline_margin_um:5,outline_smooth:true}},areaId='a',ro=false,isViewer=false,state=app,current=()=>app,core={},segParams=null,addSensitivity=.5,k=1;
-    let addPreview={revision:0},addNeedsPixels=true;
+    let addPreview={revision:0},addNeedsPixels=true; const addPixelsUnavailable=false;
     const previewTransition=(old,event)=>({...old,...event,revision:event.type==='begin'?old.revision+1:old.revision}),clearOutlineProblem=()=>{},canvasPixels=ids=>{requests.push(ids);return new Promise(r=>release(r));},detectGrainPreview=async(...args)=>{calls.push(args);return null;};
     const $state={snapshot:structuredClone},outlineProblem=error=>{throw error;};
     ${fn('makeAddPreview')}

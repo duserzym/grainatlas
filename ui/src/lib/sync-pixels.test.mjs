@@ -78,3 +78,14 @@ test('missing and damaged signatures are unknown', () => {
     assert.equal(comparablePixelKey(value), null, String(value));
   }
 });
+test('missing empty inheritance and optional false range fields compare to their loaded defaults',()=>{
+  const p=project(),before=pixelSignature(p);
+  p.grainatlas_ui={tone_defaults:{default:null,own:[]}};
+  assert.equal(comparablePixelKey(pixelSignature(p)),comparablePixelKey(before));
+  p.grainatlas_ui.tone_defaults.default=neutralTone();
+  const inherited=pixelSignature(p);
+  p.grainatlas_ui.tone_defaults.default.extended_range=false;
+  assert.equal(comparablePixelKey(pixelSignature(p)),comparablePixelKey(inherited));
+  p.grainatlas_ui.tone_defaults.default.extended_range=true;
+  assert.notEqual(comparablePixelKey(pixelSignature(p)),comparablePixelKey(inherited));
+});

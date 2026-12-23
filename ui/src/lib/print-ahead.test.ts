@@ -45,3 +45,16 @@ it('reports an idle acquisition failure and keeps cancellation quiet',async()=>{
   const cancelled=warmPrintOpening(owner,'cancelled',async signal=>{await Promise.resolve();signal.throwIfAborted();throw Error('unreachable');},failed);
   cancelWarmOpening(owner);expect(await cancelled).toBeNull();expect(failed).toHaveBeenCalledOnce();
 });
+it('keeps an idle failure for the matching foreground opening, with an explicit successful retry',async()=>{
+  const {warmPrintOpening,takeWarmOpening}=await import('./print-ahead');
+  const owner={},error=new Error('503 invented crop');
+  expect(await warmPrintOpening(owner,'same',async()=>{throw error;})).toBeNull();
+  await expect(takeWarmOpening(owner,'other')).resolves.toBeNull();
+  await expect(takeWarmOpening(owner,'same')).rejects.toThrow('503 invented crop');
+  // The failure is consumed once by the foreground. Try again performs work.
+  await expect(takeWarmOpening(owner,'same')).resolves.toBeNull();
+  const ready={screen:{release:vi.fn()},core:{printTask:vi.fn()},result:{job_id:19,pages:['invented']}};
+  const retry=vi.fn(async()=>ready as any);
+  await warmPrintOpening(owner,'same',retry);
+  await expect(takeWarmOpening(owner,'same')).resolves.toBe(ready);expect(retry).toHaveBeenCalledOnce();
+});
