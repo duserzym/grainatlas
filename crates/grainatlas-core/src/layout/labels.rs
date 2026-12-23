@@ -558,9 +558,9 @@ impl std::hash::Hasher for GeometryHash {
     fn write_usize(&mut self,value:usize) {self.write_u64(value as u64);}
     fn write_i32(&mut self,value:i32) {self.write_u64(value as u32 as u64);}
     fn write(&mut self,bytes:&[u8]) {
-        let mut chunks=bytes.chunks_exact(8);
-        for c in &mut chunks {self.write_u64(u64::from_ne_bytes(c.try_into().unwrap()));}
-        for &c in chunks.remainder() {self.write_u64(c as u64);}
+        let (chunks,remainder)=bytes.as_chunks::<8>();
+        for c in chunks {self.write_u64(u64::from_ne_bytes(*c));}
+        for &c in remainder {self.write_u64(c as u64);}
     }
 }
 type GeometryMap<K,V> = HashMap<K,V,std::hash::BuildHasherDefault<GeometryHash>>;
@@ -3467,8 +3467,7 @@ pub fn place_background(page: Page, options: &Options) -> (Page, Report) {
     order.sort_by(|&a, &b| page.anchors[a].key().cmp(&page.anchors[b].key()));
     let mut unresolved = !options.pins.is_empty();
     for &i in order.iter().filter(|_| options.pins.is_empty()) {
-        let candidates = background_candidates(&search, i, sizes[i]);
-        if let Some(c) = candidates.into_iter().find(|c| search.conflicts(i, c) == 0) {
+        if let Some(c) = first_background(&search, i, sizes[i]) {
             search.set(i, c);
         } else {
             unresolved = true;
@@ -3487,9 +3486,7 @@ pub fn place_background(page: Page, options: &Options) -> (Page, Report) {
             }
             let old = search.current[i].clone().unwrap();
             search.remove(i);
-            let next = background_candidates(&search, i, sizes[i])
-                .into_iter()
-                .find(|c| search.conflicts(i, c) == 0);
+            let next = first_background(&search, i, sizes[i]);
             search.set(i, next.unwrap_or(old));
         }
     }
@@ -3497,7 +3494,19 @@ pub fn place_background(page: Page, options: &Options) -> (Page, Report) {
     (page, report)
 }
 
+fn first_background(search:&Search<'_>,i:usize,size:Point)->Option<Candidate> {
+    // A feasible radial candidate is an exact upper bound, never a changed
+    // preference. Still visit every outline edge, retaining all candidates
+    // whose lower-bound cost can beat or tie that witness, in original order.
+    let bound=background_candidates_search(search,i,size,false,f64::INFINITY)
+        .find(|c|search.conflicts(i,c)==0).map_or(f64::INFINITY,|c|c.cost);
+    background_candidates_search(search,i,size,true,bound).find(|c|search.conflicts(i,c)==0)
+}
+#[cfg(test)]
 fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -> BackgroundCandidates<'a,'p> {
+    background_candidates_search(search,i,size,true,f64::INFINITY)
+}
+fn background_candidates_search<'a,'p>(search: &'a Search<'p>, i: usize, size: Point, edges:bool, bound:f64) -> BackgroundCandidates<'a,'p> {
     let a = &search.page.anchors[i];
     let p = a.centre();
     // A sensible reach includes an exit from a large owning grain, plus 6 mm
@@ -3517,12 +3526,29 @@ fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -
         })
         .fold(0.0, f64::max);
     let reach = (exit + 6.0).clamp(12.0, 40.0);
+    let cutoff=reach.min(bound);
     let mut unique=std::collections::HashSet::<_,std::hash::BuildHasherDefault<GeometryHash>>::default();
     let mut out=Vec::new();
     let mut push=|rect:Rect| {
-        if !unique.insert(rect.map(|v|if v==0.0 {0}else{v.to_bits()})) || a.marker.box_distance(rect)>reach {return;}
+        // Most generated slots cannot reach the circle within the admitted
+        // gap. Reject only beyond a conservative rounding margin; selected
+        // connections still use the original hypot and coordinate arithmetic.
+        // Bounded ordinary paper coordinates make 1e-6 mm far larger than the
+        // accumulated f64 error. Exotic/nonfinite inputs retain the full path.
+        if let Marker::Circle(p,r)=&a.marker
+            && *r>=0. && *r<=1e6 && cutoff.is_finite()
+            && p.iter().chain(rect.iter()).all(|v|v.is_finite() && v.abs()<=1e6) {
+            let dx=(rect[0]-p[0]).max(p[0]-rect[2]).max(0.);
+            let dy=(rect[1]-p[1]).max(p[1]-rect[3]).max(0.);
+            let limit=r+cutoff+1e-6;
+            if dx*dx+dy*dy>limit*limit {return;}
+        }
+        if !unique.insert(rect.map(|v|if v==0.0 {0}else{v.to_bits()})) {return;}
         let path=a.marker.box_connection(rect);
-        let cost=distance(path[0],path[1])+distance(p,centre_of(rect))*0.001;
+        let gap=distance(path[0],path[1]);
+        if gap>reach {return;}
+        let cost=gap+distance(p,centre_of(rect))*0.001;
+        if cost>bound {return;}
         let sequence=out.len();out.push(BackgroundEntry {rect,path,cost,classified:false,sequence});
     };
     let b = a.marker.bounds();
@@ -3546,6 +3572,7 @@ fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -
             push([x, y, x + size[0], y + size[1]]);
         }
     }
+    if !edges {return BackgroundCandidates {search,origin:p,values:std::collections::BinaryHeap::from(out)};}
     // Exact outline/decorative edges expose narrow corridors and sloping
     // boundaries that the half-mm radial sweep could step over.
     let region = expand(bounds(&[p]), reach + size[0]);

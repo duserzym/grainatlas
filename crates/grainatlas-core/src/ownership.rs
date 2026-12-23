@@ -177,7 +177,7 @@ const GEOMETRY_BYTES:usize=64*1024*1024;
 struct GeometryBudget(std::sync::atomic::AtomicUsize);
 impl GeometryBudget {
     fn reserve(self:&Arc<Self>,bytes:usize)->Option<GeometryReservation> {
-        self.0.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|used|used.checked_add(bytes).filter(|&n|n<=GEOMETRY_BYTES)).ok()?;
+        self.0.try_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|used|used.checked_add(bytes).filter(|&n|n<=GEOMETRY_BYTES)).ok()?;
         Some(GeometryReservation {budget:self.clone(),bytes})
     }
 }
@@ -186,13 +186,11 @@ impl Drop for GeometryReservation {
     fn drop(&mut self) {self.budget.0.fetch_sub(self.bytes,std::sync::atomic::Ordering::Relaxed);}
 }
 struct DistanceField {data:Vec<f32>,_reservation:Option<GeometryReservation>}
-#[derive(Clone)]
+type GeometryEntry=Option<(Vec<u64>,Option<Arc<AreaGeometry>>)>;
+#[derive(Clone,Default)]
 pub struct GeometryCache {
-    entry:Arc<Mutex<Option<(Vec<u64>,Option<Arc<AreaGeometry>>)>>>,
+    entry:Arc<Mutex<GeometryEntry>>,
     budget:Arc<GeometryBudget>,
-}
-impl Default for GeometryCache {
-    fn default()->Self {Self {entry:Default::default(),budget:Default::default()}}
 }
 /// Allocate a fresh cache budget for one newly constructed/loaded project.
 pub(crate) fn project_geometry_budget(areas:&mut [AreaRecord]) {
@@ -230,7 +228,7 @@ pub struct AreaGeometry {
     gh: usize,
     /// Signed distance to the coverage edge (um; positive inside).
     uncovered: OnceLock<Vec<[usize;4]>>,
-    reference:OnceLock<Arc<DistanceField>>,
+    reference:[OnceLock<Arc<DistanceField>>;2],
     budget:Arc<GeometryBudget>,
     rectangles: Vec<[usize; 4]>,
 }
@@ -260,7 +258,7 @@ impl AreaGeometry {
             (((t.pos[0]+t.w as f64)*k/cell).floor().max(0.0) as usize).min(gw-2),
             (((t.pos[1]+t.h as f64)*k/cell).floor().max(0.0) as usize).min(gh-2),
         ]).filter(|r| r[0]<r[2] && r[1]<r[3]).collect();
-        Some(Self { tiles,sign:a.stage_sign,cell,gw,gh,uncovered:OnceLock::new(),reference:OnceLock::new(),budget:a.geometry_cache.budget.clone(),rectangles })
+        Some(Self { tiles,sign:a.stage_sign,cell,gw,gh,uncovered:OnceLock::new(),reference:Default::default(),budget:a.geometry_cache.budget.clone(),rectangles })
     }
 
     fn analytic(&self)->bool {
@@ -269,19 +267,21 @@ impl AreaGeometry {
         // geometric distance. Preserve those historical values, too.
         self.gw.saturating_mul(self.gw).saturating_add(self.gh.saturating_mul(self.gh)) < (1<<24)
     }
-    fn reference_field(&self)->Arc<DistanceField> {
-        if let Some(field)=self.reference.get() {return field.clone();}
+    fn reference_field(&self,covered:bool)->Arc<DistanceField> {
+        let slot=&self.reference[covered as usize];
+        if let Some(field)=slot.get() {return field.clone();}
         let reservation=self.budget.reserve(self.gw*self.gh*std::mem::size_of::<f32>());
         let make=|| {
             let mut cov=vec![false;self.gw*self.gh];
             for &[x0,y0,x1,y1] in &self.rectangles {for y in y0..y1 {cov[(y+1)*self.gw+x0+1..(y+1)*self.gw+x1+1].fill(true);}}
-            let mut inside=crate::segment::morph::distance_reusing(&cov,self.gw,self.gh);
-            let outside=crate::segment::morph::distance_reusing(&cov.iter().map(|v|!v).collect::<Vec<_>>(),self.gw,self.gh);
-            for (i,value) in inside.iter_mut().enumerate() {*value=if cov[i] {(*value-0.5)*4.}else{-(outside[i]-0.5)*4.};}
-            inside
+            let mut edges=vec![0,self.gw];
+            for r in &self.rectangles {edges.extend([r[0]+1,r[2]+1]);}
+            edges.sort_unstable();edges.dedup();
+            if !covered {for value in &mut cov {*value = !*value;}}
+            crate::segment::morph::distance_rectangles(&cov,self.gw,self.gh,&edges)
         };
         if reservation.is_some() {
-            self.reference.get_or_init(||Arc::new(DistanceField {data:make(),_reservation:reservation})).clone()
+            slot.get_or_init(||Arc::new(DistanceField {data:make(),_reservation:reservation})).clone()
         }else {
             // Oversized/many-area projects retain the same output, without
             // exceeding the project raster cache budget. One box reuses this
@@ -300,7 +300,7 @@ impl AreaGeometry {
             let mut out=Vec::new();let mut spans=Vec::new();
             for pair in ys.windows(2) {
                 let (y,end)=(pair[0],pair[1]);spans.clear();
-                for r in &self.rectangles {if y>=r[1]+1 && y<r[3]+1 {spans.push((r[0]+1,r[2]+1));}}
+                for r in &self.rectangles {if y>r[1] && y<r[3]+1 {spans.push((r[0]+1,r[2]+1));}}
                 spans.sort_unstable();let mut x=0;
                 for &(start,end) in &spans {
                     if start>x {out.push([x,y,start-1,pair[1]-1]);}
@@ -335,8 +335,8 @@ impl AreaGeometry {
     }
 
     #[cfg(test)]
-    fn sdf_at(&self,x:f64,y:f64)->f64 {self.sdf_at_with(x,y,None)}
-    fn sdf_at_with(&self, x: f64, y: f64, reference:Option<&DistanceField>) -> f64 {
+    fn sdf_at(&self,x:f64,y:f64)->f64 {self.sdf_at_with(x,y,&mut [None,None])}
+    fn sdf_at_with(&self, x: f64, y: f64, fields:&mut [Option<Arc<DistanceField>>;2]) -> f64 {
         let gx = (x / self.cell).floor() as i64 + 1;
         let gy = (y / self.cell).floor() as i64 + 1;
         if gx < 0 || gy < 0 || gx >= self.gw as i64 || gy >= self.gh as i64 {
@@ -344,10 +344,10 @@ impl AreaGeometry {
             let dy = (-y).max(y - (self.gh - 2) as f64 * self.cell).max(0.0);
             return -dx.hypot(dy) - self.cell;
         }
-        if !self.analytic() {return reference.map_or_else(||self.reference_field().data[gy as usize*self.gw+gx as usize],|f|f.data[gy as usize*self.gw+gx as usize]) as f64;}
-        let p=[gx,gy,gx,gy];
         let covered=self.rectangles.iter().any(|&[x0,y0,x1,y1]|gx>x0 as i64 && gx<=x1 as i64 && gy>y0 as i64 && gy<=y1 as i64);
-        let distance=if covered {Self::rectangle_distance(p,self.uncovered().iter().copied())}
+        let p=[gx,gy,gx,gy];
+        let distance=if !self.analytic() {fields[covered as usize].get_or_insert_with(||self.reference_field(covered)).data[gy as usize*self.gw+gx as usize]}
+            else if covered {Self::rectangle_distance(p,self.uncovered().iter().copied())}
             else {Self::rectangle_distance(p,self.rectangles.iter().map(|&[x0,y0,x1,y1]|[x0+1,y0+1,x1,y1]))};
         (if covered {(distance-0.5)*self.cell as f32}else{-(distance-0.5)*self.cell as f32}) as f64
     }
@@ -367,13 +367,13 @@ impl AreaGeometry {
             return ((Self::rectangle_distance(grid,self.uncovered().iter().copied())-0.5)*self.cell as f32) as f64;
         }
         let n = (((b[2] - b[0]).max(b[3] - b[1]) / self.cell).ceil() as usize).max(1);
-        let reference=(!self.analytic()).then(||self.reference_field());
+        let mut fields=[None,None];
         let mut m = f64::INFINITY;
         for i in 0..=n {
             let t = i as f64 / n as f64;
             let (x, y) = (b[0] + t * (b[2] - b[0]), b[1] + t * (b[3] - b[1]));
             for (px, py) in [(x, b[1]), (x, b[3]), (b[0], y), (b[2], y)] {
-                m = m.min(self.sdf_at_with(px, py,reference.as_deref()));
+                m = m.min(self.sdf_at_with(px, py,&mut fields));
             }
         }
         m
@@ -564,7 +564,7 @@ mod geometry_tests {
         let mut rand=||{seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);(seed>>32) as usize};
         for case in 0..400 {
             let mut a=record();a.pixel_size_nm=[500.,1000.,1240.,1654.,4000.][case%5];
-            a.stage_sign=if case%2==0 {[-1.,1.]}else{[1.,-1.]};
+            a.stage_sign=[if case&1==0 {-1.}else{1.},if case&2==0 {-1.}else{1.}];
             for t in 0..case%13+1 {
                 let pos=[(rand()%160) as f64-30.25,(rand()%120) as f64-20.75];
                 tile(&mut a,pos,rand()%90,rand()%70,if case%17==0 {None}else{Some([t as f64*10000.,-300.])});
@@ -600,6 +600,16 @@ mod geometry_tests {
             let (_,sdf,gw,gh)=original(&a).unwrap();let got=AreaGeometry::new(&a).unwrap();
             for y in 0..gh {for x in 0..gw {assert_eq!(got.sdf_at((x as f64-1.)*4.,(y as f64-1.)*4.).to_bits(),(sdf[y*gw+x] as f64).to_bits());}}
         }
+        for case in 0..24 {
+            let (w,h)=if case%2==0 {(18000,60)}else{(60,18000)};
+            let mut a=record();
+            for _ in 0..1+rand()%20 {
+                tile(&mut a,[(rand()%(w+20)) as f64-10.31,(rand()%(h+20)) as f64-10.17],rand()%(w/2+1),rand()%(h/2+1),Some([0.,0.]));
+            }
+            let pl=a.placement.as_mut().unwrap();pl.width=w;pl.height=h;
+            let (_,sdf,gw,gh)=original(&a).unwrap();let got=AreaGeometry::new(&a).unwrap();
+            for y in 0..gh {for x in 0..gw {assert_eq!(got.sdf_at((x as f64-1.)*4.,(y as f64-1.)*4.).to_bits(),(sdf[y*gw+x] as f64).to_bits(),"wide random {case}, {x},{y}");}}
+        }
     }
     #[test]
     fn cache_is_exact_bounded_unserialized_and_project_local() {
@@ -612,17 +622,37 @@ mod geometry_tests {
         let independent:AreaRecord=serde_json::from_str(&original_json).unwrap();
         assert!(!Arc::ptr_eq(&first,&AreaGeometry::new(&independent).unwrap()));
         let mut previous=first;
-        for change in 0..9 {
+        for change in 0..12 {
             match change {
                 0=>a.pixel_size_nm+=1.,1=>a.stage_sign[0] = -1.,2=>a.tiles[0].stage_nm.as_mut().unwrap()[0]+=1.,
                 3=>a.tiles[0].stage_nm.as_mut().unwrap()[1]+=1.,4=>a.placement.as_mut().unwrap().width+=1,
                 5=>a.placement.as_mut().unwrap().height+=1,6=>a.placement.as_mut().unwrap().tiles[0].pos[0]+=0.01,
-                7=>a.placement.as_mut().unwrap().tiles[0].pos[1]+=0.01,_=>a.placement.as_mut().unwrap().tiles[0].w+=1,
+                7=>a.placement.as_mut().unwrap().tiles[0].pos[1]+=0.01,8=>a.placement.as_mut().unwrap().tiles[0].w+=1,
+                9=>a.placement.as_mut().unwrap().tiles[0].h+=1,10=>a.stage_sign[1]=1.,_=>tile(&mut a,[50.,2.],20,30,None),
             }
             let next=AreaGeometry::new(&a).unwrap();assert!(!Arc::ptr_eq(&previous,&next));
             let weak=Arc::downgrade(&previous);drop(previous);assert!(weak.upgrade().is_none(),"old entry retained");previous=next;
         }
         let weak=Arc::downgrade(&previous);drop(previous);drop(a);assert!(weak.upgrade().is_none());
         assert!(AreaGeometry::new(&record()).is_none());
+    }
+
+    #[test]
+    fn wide_fields_are_lazy_and_share_a_released_project_budget() {
+        let mut a=record();tile(&mut a,[0.,0.],18000,80,Some([0.,0.]));
+        a.placement.as_mut().unwrap().width=18000;
+        let mut areas=vec![a.clone(),a];project_geometry_budget(&mut areas);
+        assert!(Arc::ptr_eq(&areas[0].geometry_cache.budget,&areas[1].geometry_cache.budget));
+        let geo=AreaGeometry::new(&areas[0]).unwrap();assert!(!geo.analytic());
+        geo.to_stage([10.,10.]);
+        assert!(geo.reference.iter().all(|f|f.get().is_none()),"stage mappings must not construct either field");
+        geo.interior([100.,20.,110.,30.]);
+        assert!(geo.reference[1].get().is_some());assert!(geo.reference[0].get().is_none(),"unused outside transform");
+        let budget=areas[0].geometry_cache.budget.clone();
+        let used=budget.0.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(used,geo.gw*geo.gh*4);
+        let rest=budget.reserve(GEOMETRY_BYTES-used).unwrap();assert!(budget.reserve(1).is_none());
+        drop(rest);drop(geo);drop(areas);assert_eq!(budget.0.load(std::sync::atomic::Ordering::Relaxed),0);
+        let reservation=budget.reserve(GEOMETRY_BYTES).unwrap();drop(reservation);
     }
 }

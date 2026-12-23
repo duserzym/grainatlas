@@ -292,6 +292,9 @@ impl Session {
         let styles: Vec<_> = areas.iter().map(|a| image_style(&edited.plan.params.enhance, &a.img, grains.get(&a.rec.id).map_or(&[], Vec::as_slice))).collect();
         ctl.check()?;
         let mut frame_cache=self.sheet_images.frames.lock().unwrap();
+        // Removing the visible last sheet moves the screen to its predecessor.
+        // The page is a display hint; the edit and saved plan remain unchanged.
+        let requested=requested.map(|page|if edited.summary.sheets_removed>0 {page.min(edited.plan.sheet_bodies.len().saturating_sub(1))}else{page});
         // Legacy grain-label counts are aggregate render statistics. Keep the
         // eager path for this optional mode until those counts are page-local.
         frame_cache.requested=requested.filter(|_|!edited.plan.params.grain_labels);
@@ -444,7 +447,6 @@ impl Session {
                 let plan = &mut screen_plan;
                 sheets::items::prepare_spots_page(plan, &areas, &job.grains, Some(page+1));
                 if let Some(context)=&mut plan.item_context {context.spot_pages.retain(|p|p.sheet==page+1 || job.screen.contains_key(&(p.sheet-1)));}
-                let own = serde_json::from_value(job.result["ownership"].clone()).map_err(invalid)?;
                 // A materialized geometry frame is immutable for this job. Only
                 // replace its item layer after label placement; no registration,
                 // masks or project-wide audit is needed for this screen reply.
@@ -455,6 +457,7 @@ impl Session {
                     let reports=plan.item_context.as_ref().and_then(|c|(!c.spot_pages.is_empty()).then(||c.spot_pages.iter().map(|p|p.report.clone()).collect::<Vec<_>>()));
                     (svg,Some(items),reports)
                 }else {
+                    let own = serde_json::from_value(job.result["ownership"].clone()).map_err(invalid)?;
                     let r=sheets::render_plan_frames_page(plan,&areas,&job.grains,&own,page);
                     (r.pages.get(page).ok_or_else(||invalid("invalid screen page"))?.clone(),r.items.into_iter().next(),r.stats.spot_labels)
                 };

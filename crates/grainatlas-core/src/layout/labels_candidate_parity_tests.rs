@@ -142,6 +142,9 @@ fn dense_outlines_keep_the_original_candidate_order() {
             let size=[18.26,3.38];
             let expected=reference_candidates(&search,i,size);
             let actual:Vec<_>=background_candidates(&search,i,size).collect();
+            let expected_first=expected.iter().find(|c|search.conflicts(i,c)==0);
+            let bounded=first_background(&search,i,size);
+            assert_eq!(bounded.as_ref().map(|c|(c.rect,c.cost,&c.path)),expected_first.map(|c|(c.rect,c.cost,&c.path)),"bounded vertices {n}, anchor {i}");
             assert_eq!(actual.len(),expected.len(),"vertices {n}, anchor {i}");
             for (index,(a,b)) in actual.iter().zip(&expected).enumerate() {assert_eq!((a.rect,a.cost,&a.path),(b.rect,b.cost,&b.path),"vertices {n}, anchor {i}, candidate {index}");}
             if let Some(c)=actual.into_iter().find(|c|search.conflicts(i,c)==0){search.set(i,c);}

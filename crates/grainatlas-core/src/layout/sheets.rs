@@ -1346,12 +1346,13 @@ pub fn plan_sheets_controlled(p: &SheetParams, areas: &[SheetArea], grains: &BTr
         let mut params=p.clone();
         if p.template.is_some() {params.item_details_empty=Some(areas.iter().all(|a|automatic::details(meta,a.img.sample).1.trim().is_empty()));}
         let p=&params;
-        let mut plan=automatic::plan_with_ctl(p,areas,grains,ownership,meta,ctl)?;
+        let key_cache=automatic::KeyScaleCache::default();
+        let mut plan=automatic::plan_with_key_cache(p,areas,grains,ownership,meta,ctl,&key_cache)?;
         if p.template.is_some() {
             let key_scale=plan.sample_scales.values().map(|s|s.um_per_mm).fold(f64::INFINITY,f64::min);
             if key_scale.is_finite() && key_scale < p.item_scale_um_per_mm.unwrap_or(8.0)-1e-7 {
                 let mut adjusted=p.clone();adjusted.item_scale_um_per_mm=Some(key_scale);
-                plan=automatic::plan_with_ctl(&adjusted,areas,grains,ownership,meta,ctl)?;
+                plan=automatic::plan_with_key_cache(&adjusted,areas,grains,ownership,meta,ctl,&key_cache)?;
             }
             plan.item_context=Some(items::context(areas,grains));items::assign_keys(&mut plan);
             if items::parse(p.print_items.as_ref()).is_ok_and(|i|i.fit_grains_around_items) && let Ok(fitted)=items::reflow(&plan,areas,grains,ownership) {plan=fitted;}

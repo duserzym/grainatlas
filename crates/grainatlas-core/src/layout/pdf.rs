@@ -734,7 +734,7 @@ mod batch_tests {
         let pages=pages();let mut pdf=PdfBuilder::new();for page in &pages {pdf.prepare(page).unwrap();}
         pdf.push_window(&[&pages[0],"<broken",&pages[2]]).unwrap();assert_eq!(pdf.len(),1);
         assert!(pdf.push_window(&["<broken",&pages[2]]).is_err());assert_eq!(pdf.len(),1);
-        for page in 1..pages.len() {pdf.push_window(&[&pages[page]]).unwrap();}
+        for page in pages.iter().skip(1) {pdf.push_window(&[page]).unwrap();}
         assert_eq!(pdf.len(),pages.len());
         let mut fonts=PdfBuilder::new();fonts.prepare_window(&[&pages[0],"<broken",&pages[2]]).unwrap();
         assert!(fonts.prepare_window(&["<broken",&pages[2]]).is_err());assert_eq!(fonts.prepared(),1);

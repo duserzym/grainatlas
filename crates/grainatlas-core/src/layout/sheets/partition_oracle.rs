@@ -8,7 +8,7 @@ fn scale_partition(
 ) -> Option<Vec<(usize, usize)>> {
     scale_partition_range(widths,heights,n,f,None,&mut Vec::new())
 }
-fn scale_partition_range(widths:&[Vec<f64>],heights:&[Vec<f64>],n:usize,f:FitSearch,counts:Option<(&[usize],usize,usize)>,workspace:&mut Vec<Vec<(f64,usize)>>)->Option<Vec<(usize,usize)>> {
+pub(super) fn scale_partition_range(widths:&[Vec<f64>],heights:&[Vec<f64>],n:usize,f:FitSearch,counts:Option<(&[usize],usize,usize)>,workspace:&mut Vec<Vec<(f64,usize)>>)->Option<Vec<(usize,usize)>> {
     let len = widths.len();
     let per = n.div_ceil(f.pages);
     if f.height - f.gap * (per - 1) as f64 <= 0.0 {

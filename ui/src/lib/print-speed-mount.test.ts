@@ -8,6 +8,14 @@ wasm.initSync({module:readFileSync(new URL('./core/pkg/grainatlas_bg.wasm',impor
 it('plans 33 sheets from the six-area invented mount with the real default controls',()=>{
   const project=printSpeedMount(JSON.parse(wasm.default_params())),session=new wasm.Session(project.name);
   try {
+    const areas=project.areas as any[];
+    expect(areas.reduce((sum,a)=>sum+a.tiles.length,0)).toBe(95);
+    expect(areas.every(a=>a.placement.tiles.length===a.tiles.length && a.tiles.every((t:any)=>t.stage_nm?.every(Number.isFinite)))).toBe(true);
+    // Stage footprints overlap while retaining two irregular rows of tiles.
+    for(let i=1;i<areas.length;i++) {
+      const bounds=(a:any)=>a.tiles.map((t:any)=>[t.stage_nm[1]-t.h*a.pixel_size_nm/2,t.stage_nm[1]+t.h*a.pixel_size_nm/2]);
+      expect(Math.min(...bounds(areas[i]).map((b:number[])=>b[0]))).toBeLessThan(Math.max(...bounds(areas[i-1]).map((b:number[])=>b[1])));
+    }
     session.load_project(JSON.stringify(project));
     const ui=project.grainatlas_ui as any,params=printFileParams(defaultPrintSheet(project),project.package.name);
     const start=performance.now(),result=JSON.parse(session.print_sheets_open(JSON.stringify(params),JSON.stringify(ui.grains),JSON.stringify(ui.tone),''));
