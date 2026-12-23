@@ -6,17 +6,17 @@ import type {Core} from './core/core';
 function fixture() {
   const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1cAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
   const bytes=new Uint8Array(4+png.length*2);new DataView(bytes.buffer).setUint32(0,png.length,true);bytes.set(png,4);bytes.set(png,4+png.length);
-  const printTask=vi.fn(async(_job:number,action:string)=>action==='screen'?new TextEncoder().encode(JSON.stringify({svg:'ready',items:{sheet:1}})):bytes);
+  const printTask=vi.fn(async(_job:number,action:string)=>action==='screen'?new TextEncoder().encode(JSON.stringify({svg:'grainatlas-band:0 grainatlas-frame:0',items:{sheet:1}})):bytes);
   return {printTask,core:{printTask} as unknown as Core};
 }
 describe('visible print images',()=>{
   it('shares band blobs and requests no full-quality work',async()=>{
     const {core,printTask}=fixture(),screen=new PrintScreen(core,1),updated=vi.fn();
     await screen.show('grainatlas-band:0 grainatlas-band:0',0,33,updated);
-    expect(printTask.mock.calls.map(c=>c[1])).toEqual(['sharp','screen']);
+    expect(printTask.mock.calls.map(c=>c[1])).toEqual(['screen','sharp']);
     const url=screen.image('grainatlas-band:0');expect(url).toMatch(/^blob:/);
     await screen.show('grainatlas-band:0',0,33,updated);
-    expect(printTask.mock.calls.map(c=>c[1])).toEqual(['sharp','screen']);
+    expect(printTask.mock.calls.map(c=>c[1])).toEqual(['screen','sharp']);
     expect(screen.image('grainatlas-band:0')).toBe(url);expect(screen.residentBytes).toBe(136);
     screen.release();expect(screen.residentBytes).toBe(0);
   });
@@ -114,4 +114,26 @@ it('keeps small visited pages and evicts by bytes, including edited page content
     expect(()=>screen.updateItems({items:[{sheet:7,svg:'x'.repeat(SCREEN_PAGE_BUDGET)}]} as any)).toThrow('memory limit');
     expect(screen.page(6)).toBe(before);
   } finally {screen.release();}
+});
+
+it('frames a deferred page before requesting its actual bands, keeps other pages and export data intact',async()=>{
+  const {core,printTask}=fixture();
+  const initial={pages:['<svg data-print-deferred-sheet="1"/>','<svg data-print-deferred-sheet="2"/>'],plan:{params:{},strips:[],item_context:{spot_pages:[{sheet:2,spots:['invented']}]}}} as any;
+  const before=JSON.stringify(initial),screen=new PrintScreen(core,1,()=>{},initial);
+  await screen.complete(initial.pages[0]);
+  expect(printTask.mock.calls.map(c=>c[1])).toEqual(['screen','sharp']);
+  expect((printTask.mock.calls as any[])[0][2]).toBe(0);
+  expect(screen.image('grainatlas-band:0')).toMatch(/^blob:/);
+  expect(screen.page(1)).toBeUndefined();
+  expect(screen.display(initial).plan.item_context?.spot_pages).toEqual(initial.plan.item_context.spot_pages);
+  expect(JSON.stringify(initial)).toBe(before);screen.release();
+});
+it('upgrades a visited deferred sheet when zoom uses its original placeholder',async()=>{
+  const {core,printTask}=fixture(),placeholder='<svg data-print-deferred-sheet="1"/>';
+  const screen=new PrintScreen(core,1,()=>{},{pages:[placeholder],plan:{params:{},strips:[]}} as any);
+  await screen.complete(placeholder,160);
+  const calls=printTask.mock.calls.length;
+  await screen.ready(placeholder,3200);
+  expect(printTask.mock.calls.slice(calls).map(c=>c[1])).toEqual(['sharp:3200']);
+  expect(screen.image('grainatlas-band:0')).toMatch(/^blob:/);screen.release();
 });

@@ -448,3 +448,46 @@ test('retry preserves a selective failed demand and background reads never flush
   assert.deepEqual(assembled,['b']);assert.ok(paths.every(p=>p.includes('/b/0/')));
   assert.equal(app.bundle,null);assert.ok(app.publishedAreas.b);assert.equal(app.publishedAreas.a,undefined);
 });
+
+test('full-area arrival preserves the remote identity and does not reconnect a ready TIMS store',async t=>{
+  const {app}=setup(t,1),remote=app.remote,store={fractions:[{id:'invented'}]};
+  app.tims={store};
+  t.mock.method(globalThis,'fetch',async()=>new Response(new Uint8Array([42])));
+  await loadPublishedPixels(app,undefined,['b']);
+  assert.equal(app.remote,remote,'TIMS tracks remote; pixel readiness must not replace it');
+  assert.equal(app.tims.store,store);assert.ok(app.publishedAreas.b);assert.equal(app.bundle,null);
+});
+
+test('foreground area promotion survives background input cancellation without fetching the rest of the mount',async t=>{
+  const {requirePublishedAreas}=await import('./published-pixels.ts');
+  const {app}=setup(t,1),network=heldNetwork(t,1),idle=new AbortController();
+  const background=requirePublishedAreas(app,['b'],idle.signal).catch(error=>error);
+  await network.started;
+  const tool=requirePublishedAreas(app,['b']);
+  idle.abort();network.release();
+  await tool;await background;
+  assert.ok(app.publishedAreas.b);assert.equal(app.publishedAreas.a,undefined);
+  assert.equal(network.paths.length,1);assert.ok(network.paths[0].includes('/b/0/'));
+});
+
+test('foreground demand preempts an unrelated idle area and loads only its requested source',async t=>{
+  const {requirePublishedAreas}=await import('./published-pixels.ts');
+  const {app}=setup(t,1),network=heldNetwork(t,1),idle=new AbortController();
+  const background=requirePublishedAreas(app,['a'],idle.signal).catch(error=>error);
+  await network.started;
+  const tool=requirePublishedAreas(app,['b']);network.release();
+  await tool;await background;
+  assert.ok(app.publishedAreas.b);assert.equal(app.publishedAreas.a,undefined);
+  assert.ok(network.paths.at(-1).includes('/b/0/'));
+});
+
+test('an explicit full export demand survives cancellation of idle work it joined',async t=>{
+  const {requirePublishedAreas}=await import('./published-pixels.ts');
+  const {app}=setup(t,1),network=heldNetwork(t,1),idle=new AbortController();
+  const background=requirePublishedAreas(app,['b'],idle.signal).catch(error=>error);
+  await network.started;
+  const exported=loadPublishedPixels(app);
+  idle.abort();network.release();
+  assert.equal(await exported,true);await background;
+  assert.ok(app.bundle.a);assert.ok(app.bundle.b);
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildPickListRows, renderPickList, type PickListOptions } from './tims-picklist';
+import { buildPickListRows, renderPickList, preparePickListSnapshot, type PickListOptions } from './tims-picklist';
 import type { Grain, MosaicJson, Project, Spot, ToneParams } from './core/types';
 import type { BatchDetail, CapsuleOut, FractionOut } from './tims';
 import type { OutboxEntry } from './tims-outbox';
@@ -99,4 +99,22 @@ describe('pick-list print pages', () => {
     expect(r.items).toBe(15); expect(cropImage).toHaveBeenCalledTimes(1); expect(core.pyramidTile).not.toHaveBeenCalled();
     expect(performance.now() - start).toBeLessThan(1000);
   });
+});
+
+it('captures ready rows and options at click time and reads them only once without an input change',async()=>{
+  let release!:()=>void;
+  const rows=buildPickListRows(input()),read=vi.fn(()=>({rows:structuredClone(rows),options:structuredClone(options)}));
+  const preparing=preparePickListSnapshot(()=> 'stable',read,()=>new Promise<void>(resolve=>release=resolve));
+  expect(read).toHaveBeenCalledOnce();release();
+  const ready=await preparing;
+  expect(read).toHaveBeenCalledOnce();expect(ready.rows).toHaveLength(3);expect(ready.options).toEqual(options);
+});
+it('re-reads changed rows/options and prepares their areas before returning, or rejects project changes',async()=>{
+  let version=0;
+  const read=vi.fn(()=>({rows:buildPickListRows({...input(),filter:{set:version?'missing':'',batch:''}}),options:{...options,cropSize:35+version}}));
+  const prepare=vi.fn(async()=>{if(!version)version++;});
+  const ready=await preparePickListSnapshot(()=>String(version),read,prepare);
+  expect(read).toHaveBeenCalledTimes(2);expect(prepare).toHaveBeenCalledTimes(2);
+  expect(ready.rows).toEqual([]);expect(ready.options.cropSize).toBe(36);
+  await expect(preparePickListSnapshot(()=> 'same',read,async()=>{},()=>false)).rejects.toThrow('changed projects');
 });

@@ -134,14 +134,17 @@ test('read-only and missing-pixel tool eligibility survives the regrouping', asy
   await expect(page.getByRole('button', { name: 'Add grain', exact: true })).toBeEnabled();
   await page.keyboard.press('g');
   await active(page.getByTestId('tool-add-grain'));
-  await expect(page.getByTestId('add-mode-draw')).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByTestId('add-grain-pixels-hint')).toBeVisible();
+  await expect(page.getByTestId('add-mode-click')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('add-mode-click')).toBeEnabled();
+  await expect(page.getByTestId('add-mode-box')).toBeEnabled();
   const more = page.getByRole('button', { name: 'More tools', exact: true });
-  await more.click(); await expect(page.getByTestId('tool-brush')).toBeDisabled();
+  await more.click(); await expect(page.getByTestId('tool-brush')).toBeEnabled();
+  await expect(page.getByTestId('tool-brush')).not.toHaveAttribute('title', /Open the raw package/);
   await expect(page.getByTestId('tool-outline')).toBeEnabled(); await expect(page.getByTestId('tool-pluck')).toBeEnabled();
   await page.keyboard.press('Escape');
   for (const key of ['b']) {
-    await page.getByTestId('tool-select').click(); await page.keyboard.press(key); await active(page.getByTestId('tool-select'));
+    await page.getByTestId('tool-select').click(); await page.keyboard.press(key);
+    await more.click(); await active(page.getByTestId('tool-brush')); await page.keyboard.press('Escape');
   }
   await page.keyboard.press('o'); await more.click(); await active(page.getByTestId('tool-outline'));
   expect(unexpected).toEqual([]);
@@ -282,3 +285,35 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
     expect(unexpected).toEqual([]);
   });
 }
+
+test('published Brush selects before its pixels arrive and foreground loading survives subsequent input', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const unexpected = await mockImageServer(page, { syncOnSave: false });
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>(resolve => release = resolve);
+  const tileStarted = new Promise<void>(resolve => started = resolve);
+  await page.route(`${server}/atlas/projects/${projectId}/**/0/**`, async route => {
+    started(); await gate; await route.fallback();
+  });
+  try {
+    await page.goto(projectURL);
+    await page.getByTestId('edit-copy').click();
+    const more = page.getByRole('button', { name: 'More tools', exact: true });
+    await more.click();
+    const brush = page.getByTestId('tool-brush');
+    await expect(brush).toBeEnabled(); await brush.click();
+    await tileStarted;
+    await more.click(); await active(brush); await page.keyboard.press('Escape');
+    await expect(page.getByTestId('pixels-loading')).toContainText('Loading full-resolution images');
+    await page.keyboard.press('Shift'); await page.mouse.wheel(0, 20);
+    await expect(page.getByTestId('pixels-loading')).not.toContainText('Stopped');
+    await page.keyboard.press('o');
+    await expect(page.getByTestId('snap-edges')).toBeVisible();
+    await page.getByTestId('snap-edges').check();
+    release();
+    await expect(page.getByTestId('pixels-loading')).toHaveCount(0);
+    await page.getByTestId('tool-select').click(); await page.keyboard.press('b');
+    await more.click(); await active(brush);
+    expect(unexpected).toEqual([]);
+  } finally { release(); }
+});

@@ -169,3 +169,17 @@ function imageOverlay(e: import('./core/types').AreaImageEdits, [w, h]: [number,
   }
   return `<g transform="matrix(${transform.join(' ')})">${overlay}</g>`;
 }
+
+/** Capture a click before yielding. Re-read only when a real input revision
+ * changes, and prepare the new rows before allowing any crop/render work. */
+export async function preparePickListSnapshot<T>(version: () => string, read: () => T, prepare: (value: T) => Promise<void>, valid = () => true): Promise<T> {
+  let key = version(), value = read();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await prepare(value);
+    if (!valid()) throw new Error('The pick list changed projects or permissions. Open it again.');
+    const next = version();
+    if (next === key) return value;
+    key = next; value = read();
+  }
+  throw new Error('The pick list is still changing. Preview it again when the edits finish.');
+}

@@ -10,6 +10,24 @@
   import {spotDisplay} from '../lib/print-labels';
   import {loadRemainingPublished} from '../lib/published-pixels';
   import {readPrintEdits} from '../lib/strip-edit';
+  // Pixel warming has its own lifecycle: a warm preview and an empty grain list
+  // must not prevent remaining areas from resuming after the last input.
+  $effect(()=>{
+    const state=current();state.remote?.atlas;state.readOnly;state.loadingProject;state.busy;
+    if(state.screen!=='canvas' || !state.remote || state.readOnly || state.loadingProject || state.busy)return;
+    let controller=new AbortController(),timer:ReturnType<typeof setTimeout>,idle:number|undefined;
+    const run=()=>{const signal=controller.signal;if(signal.aborted || current()!==state)return;void loadRemainingPublished(state,()=>state.areaId?[state.areaId]:[],signal).catch(error=>{
+      if(!signal.aborted)state.error=String(error);
+      else if(state.pixelsLoad?.error==='Stopped.')state.pixelsLoad=null;
+    });};
+    const schedule=()=>{timer=setTimeout(()=>{if('requestIdleCallback' in window)idle=window.requestIdleCallback(run);else run();},500);};
+    const stop=()=>{clearTimeout(timer);if(idle!==undefined)window.cancelIdleCallback(idle);controller.abort();};
+    const input=()=>{stop();controller=new AbortController();schedule();};
+    schedule();
+    document.addEventListener('pointerdown',input,true);document.addEventListener('keydown',input,true);
+    document.addEventListener('wheel',input,{capture:true,passive:true});window.addEventListener('pagehide',stop);
+    return ()=>{stop();document.removeEventListener('pointerdown',input,true);document.removeEventListener('keydown',input,true);document.removeEventListener('wheel',input,true);window.removeEventListener('pagehide',stop);};
+  });
   $effect(()=>{
     const state=current(),owner=printAhead(state),screen=state.screen;
     if(screen==='layout')return; // Foreground claims the existing ticket.
@@ -21,9 +39,7 @@
     if(!state.project.areas.some(a=>grains[a.id]?.some(g=>!g.artifact)) || state.project.areas.some(a=>grains[a.id]?.some(g=>!g.artifact) && !a.mosaic)) {owner.clear();cancelWarmOpening(state);return;}
     if(warmOpeningMatches(state,key))return;
     owner.clear();cancelWarmOpening(state);
-    let idle:number|undefined,timer:ReturnType<typeof setTimeout>|undefined,remainingTimer:ReturnType<typeof setTimeout>|undefined;
-    let remainder=new AbortController();
-    const stopRemainder=()=>{clearTimeout(remainingTimer);remainder.abort();};
+    let idle:number|undefined,timer:ReturnType<typeof setTimeout>|undefined;
     const start=()=>untrack(()=>void warmPrintOpening(state,key,async signal=>{
       signal.throwIfAborted();
       await preparePublishedPrintTones(state,signal);
@@ -35,13 +51,13 @@
         const core=await state.core;
         await core.loadProject(printProjectJson(state.project!,state.spots,state.printLabels,value=>$state.snapshot(value)));signal.throwIfAborted();
         const p={...$state.snapshot(params),printed:new Date().toISOString().slice(0,16).replace('T',' ')+' UTC'};
-        const first=await core.printSheets(p,grains,$state.snapshot(preparedTone));
+        const first=await core.printSheets(p,grains,$state.snapshot(preparedTone),undefined,0);
         if(signal.aborted){if(first.job_id)void core.printTask(first.job_id,'cancel').catch(()=>{});signal.throwIfAborted();}
         const base=spotDisplay(first.plan,!!p.template && p.spots!=='none',$state.snapshot(state.spots),$state.snapshot(state.printLabels));
         const stored=readPrintEdits(state.project?.print_sheets);
         let result=first;
         if(stored?.edits.length) {
-          try {result=await core.printPlanRender(base,stored,grains,$state.snapshot(preparedTone));}
+          try {result=await core.printPlanRender(base,stored,grains,$state.snapshot(preparedTone),0);}
           finally {if(first.job_id)void core.printTask(first.job_id,'cancel').catch(()=>{});}
         }
         if(signal.aborted){if(result.job_id)await core.printTask(result.job_id,'cancel');signal.throwIfAborted();}
@@ -50,16 +66,6 @@
         try {
           if(result.pages[0])await preview.complete(result.pages[0]);
           signal.throwIfAborted();
-          // Full-area assembly follows the finished first page. It is disposable
-          // idle work: foreground input and a tab/screen switch stop it.
-          const rest=remainder;
-          remainingTimer=setTimeout(()=>{
-            if(rest.signal.aborted || current()!==state || state.screen!=='canvas')return;
-            void loadRemainingPublished(state,()=>result.plan.strips.filter(s=>s.sheet===0).map(s=>s.area),rest.signal).catch(error=>{
-              if(!rest.signal.aborted)state.error=String(error);
-              else if(state.pixelsLoad?.error==='Stopped.')state.pixelsLoad=null;
-            });
-          },100);
           return {core,base,result,screen:preview};
         } catch(error) {preview.release();if(result.job_id)void core.printTask(result.job_id,'cancel').catch(()=>{});throw error;}
         finally {signal.removeEventListener('abort',cancel);}
@@ -72,16 +78,15 @@
     const input=(event:Event)=>{
       const target=event.target as Element|null;
       if(target?.closest('nav[aria-label="Screens"] button')?.textContent?.trim()==='Print Layout')return;
-      owner.clear();cancelWarmOpening(state);stopRemainder();remainder=new AbortController();
+      owner.clear();cancelWarmOpening(state);
       if(idle!==undefined)window.cancelIdleCallback(idle);clearTimeout(timer);
       timer=setTimeout(schedule,250);
     };
-    const close=()=>{owner.clear();cancelWarmOpening(state,true);stopRemainder();};
+    const close=()=>{owner.clear();cancelWarmOpening(state,true);};
     window.addEventListener('pagehide',close);
     document.addEventListener('pointerdown',input,true);document.addEventListener('keydown',input,true);
     document.addEventListener('wheel',input,{capture:true,passive:true});
     return ()=>{
-      stopRemainder();
       if(idle!==undefined)window.cancelIdleCallback(idle);clearTimeout(timer);
       window.removeEventListener('pagehide',close);
       document.removeEventListener('pointerdown',input,true);document.removeEventListener('keydown',input,true);

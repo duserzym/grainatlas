@@ -661,7 +661,11 @@
       </div>
     {/if}
     <div class="screen">
-    {#if app.remote && !app.readOnly && app.pixelsLoad && (app.screen === 'area' || app.screen === 'layout')}<PixelsLoading />{/if}
+    {#if app.remote && !app.readOnly && app.pixelsLoad}
+      {#if app.screen === 'canvas'}
+        <div style="position:absolute;z-index:12;bottom:4rem;left:var(--space-2);width:min(28rem,calc(100% - 2 * var(--space-2)))"><PixelsLoading /></div>
+      {:else if app.screen === 'area' || app.screen === 'layout'}<PixelsLoading />{/if}
+    {/if}
     {#if isViewer}
       {#if hasMosaic}<Canvas />{:else}<p class="faint small">{app.error || app.notice || 'Waiting for a project.'}</p>{/if}
     {:else if app.screen === 'open'}

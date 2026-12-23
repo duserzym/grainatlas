@@ -10,7 +10,6 @@
   import ProgressBar from '../lib/ui/ProgressBar.svelte';
   import StatusChip from '../lib/ui/StatusChip.svelte';
   import ImageEditPanel, { type ImageTool } from '../components/ImageEditPanel.svelte';
-  import PixelsLoading from '../components/PixelsLoading.svelte';
   import { publishedAreaReady, requirePublishedAreas } from '../lib/published-pixels';
   import ImageEditOverlay from '../components/ImageEditOverlay.svelte';
   import { areaImageEdits, imagePointVisible, levelsLut, overviewHistogram, pointBounds, inverseAffine, storeImageEdits, type Point } from '../lib/image-edits';
@@ -195,7 +194,21 @@
   let publicationOpen = $state(false);
   const namedSpotCount = $derived(app.spots.filter(s => s.name.trim()).length);
   const publishStage = $derived(publicationOpen || app.sync.imageBusy ? 2 : !app.checksRan ? 0 : namedSpotCount !== app.spots.length ? 1 : 2);
-  function activateTool(tool: Tool) { clearOutlineProblem(); if (tool !== app.tool) { cancelAddPreview(); spotAfterGrain = null; } hoverFrame.clear(); dragFrame.clear(); vertexDrag = null; cursorScreen = null; snapHint = null; lastHover = null; imageTool = null; app.tool = tool; }
+  async function canvasPixels(ids: readonly string[]) {
+    const state=current(),session=state.core,uuid=state.project?.uuid;
+    await requirePublishedAreas(state,ids);
+    if(current()!==state || session!==state.core || uuid!==state.project?.uuid || state.readOnly)
+      throw new Error('The image changed while loading. Choose the tool again.');
+  }
+  async function withCanvasPixels(work:()=>unknown, all=false) {
+    const id=areaId;
+    try {
+      await canvasPixels(all?(app.project?.areas ?? []).map(a=>a.id):id?[id]:[]);
+      if(id!==areaId)throw new Error('The selected area changed. Try again.');
+      await work();
+    } catch(error) {app.error=String(error);}
+  }
+  function activateTool(tool: Tool) { clearOutlineProblem(); if (tool !== app.tool) { cancelAddPreview(); spotAfterGrain = null; } hoverFrame.clear(); dragFrame.clear(); vertexDrag = null; cursorScreen = null; snapHint = null; lastHover = null; imageTool = null; app.tool = tool; if (!ro && areaId && ['grain-brush','grain-outline','grain-split','grain-add'].includes(tool)) void canvasPixels([areaId]).catch(error=>{app.error=String(error);}); }
   function editOutline() {
     if (ro || app.busy) return;
     if (app.tool === 'grain-add' && addPreview.grain) return; // Its corners are already editable.
@@ -538,6 +551,7 @@
   /** A bundle from a server shown read-only; `noPixels`: no stitched mosaic in the core (server tiles). */
   const ro = $derived(app.readOnly);
   const noPixels = $derived(!publishedAreaReady(current(),areaId));
+  const pixelsUnavailable = $derived(noPixels && (!app.remote || ro));
   const tiles = $derived(app.remote && app.remoteTiles && noPixels ? app.remoteTiles : core);
   const areaView = $derived(canvasArea(areaId, app.project?.areas ?? [], app.stitched));
   const area = $derived(areaView.area);
@@ -663,7 +677,7 @@
       return;
     }
     confirmAll = false;
-    void findAllGrains(current());
+    void withCanvasPixels(()=>findAllGrains(current()),true);
   }
   let metadataSignal = $state<{ id: string; signal: 'cl' | 'bse' } | null>(null);
   const resolvedSignal = $derived(metadataSignal?.id === areaId ? metadataSignal.signal : 'cl');
@@ -736,11 +750,11 @@
   let spotAfterGrain = $state<{ area: string; id: string } | null>(null);
   let thenSpot = $state(appStorage.getItem('grainatlas.add-grain-spot') === 'true');
   const addNeedsPixels = $derived(noPixels || !!app.remote && !(app.bundle?.[areaId ?? ''] ?? app.publishedAreas[areaId ?? '']) || !mosaic || !Number.isFinite(umPerPx));
-  const effectiveAddMode = $derived(addNeedsPixels ? 'draw' : addMode);
+  const effectiveAddMode = $derived(addNeedsPixels && (!app.remote || ro) ? 'draw' : addMode);
   const addModeOptions = $derived([
-    { value: 'click', label: 'Click', testid: 'add-mode-click', disabled: addNeedsPixels, title: addNeedsPixels ? 'Click needs image pixels. Use Draw.' : 'Click' },
+    { value: 'click', label: 'Click', testid: 'add-mode-click', disabled: addNeedsPixels && (!app.remote || ro), title: addNeedsPixels && (!app.remote || ro) ? 'Click needs image pixels. Use Draw.' : 'Click' },
     { value: 'draw', label: 'Draw', testid: 'add-mode-draw' },
-    { value: 'box', label: 'Box', testid: 'add-mode-box', disabled: addNeedsPixels, title: addNeedsPixels ? 'Box needs image pixels. Use Draw.' : 'Box' },
+    { value: 'box', label: 'Box', testid: 'add-mode-box', disabled: addNeedsPixels && (!app.remote || ro), title: addNeedsPixels && (!app.remote || ro) ? 'Box needs image pixels. Use Draw.' : 'Box' },
   ]);
   const addName = $derived(nextGrainName(detections, sample, patternFor(areaId ?? '')));
   const addOverlaps = $derived(addPreview.grain ? overlappingGrains(addPreview.grain, detections) : []);
@@ -762,8 +776,8 @@
     clearOutlineProblem();
   }
   function changeAddMode(value: string) {
-    if (addNeedsPixels && value !== 'draw') return;
-    cancelAddPreview(); addMode = value as AddMode;
+    if (addNeedsPixels && (!app.remote || ro) && value !== 'draw') return;
+    cancelAddPreview(); addMode = value as AddMode; if(value!=='draw' && areaId)void canvasPixels([areaId]).catch(error=>{app.error=String(error);});
   }
   function rememberThenSpot(value: boolean) { thenSpot = value; appStorage.setItem('grainatlas.add-grain-spot', String(value)); }
   $effect(() => {
@@ -772,7 +786,7 @@
     untrack(() => { cancelAddPreview(); spotAfterGrain = null; });
   });
   $effect(() => { app.tool; app.grains; untrack(() => { cancelAddPreview(); if (app.tool !== 'spot') spotAfterGrain = null; }); });
-  $effect(() => { if (addNeedsPixels) untrack(cancelAddPreview); });
+  $effect(() => { if (addNeedsPixels && (!app.remote || ro)) untrack(cancelAddPreview); });
   $effect(() => {
     if (spotAfterGrain && !(app.grains[spotAfterGrain.area] ?? []).some(g => g.id === spotAfterGrain?.id)) {
       spotAfterGrain = null;
@@ -786,6 +800,7 @@
     addPreview = previewTransition(addPreview, { type: 'begin', source });
     const revision = addPreview.revision;
     try {
+      if(app.remote) {await canvasPixels([id]);if(areaId!==id || app.tool!=='grain-add' || revision!==addPreview.revision)return;}
       const geometry = await detectGrainPreview(core, id, source, segParams ? $state.snapshot(segParams) as SegmentParams : null,
         addSensitivity, !addNeedsPixels, { margin_um: app.settings.outline_margin_um, smooth: app.settings.outline_smooth }, Math.max(3, 10 * k));
       if (current() !== state || areaId !== id || app.project?.uuid !== project || ro || isViewer || app.tool !== 'grain-add') return;
@@ -1083,10 +1098,10 @@
 
   // ---- grains -----------------------------------------------------------------
   async function findGrains() {
-    if (areaId) await findGrainsInArea(current(), areaId);
+    if (areaId) {const id=areaId;await withCanvasPixels(()=>findGrainsInArea(current(),id),true);}
   }
   async function findMissedGrains() {
-    if (areaId) await findGrainsInArea(current(), areaId, true);
+    if (areaId) {const id=areaId;await withCanvasPixels(()=>findGrainsInArea(current(),id,true),true);}
   }
   function acceptAdded(ids?: string[]) {
     if (!areaId || app.busy) return;
@@ -1125,8 +1140,11 @@
   async function refine() {
     if (!core || !areaId) return;
     const id = areaId;
+    const chosen=grains.filter(g=>selectedGrainIds.has(g.id)),before=grains;
+    try {await canvasPixels([id]);}catch(error){app.error=String(error);return;}
+    if(id!==areaId || before!==grains){app.error='The grains changed while loading. Select them again.';return;}
     const out: Grain[] = [];
-    for (const g of grains.filter((g) => selectedGrainIds.has(g.id))) {
+    for (const g of chosen) {
       const r = await app.run('Refining grain', () => core!.refineGrain(id, $state.snapshot(g) as Grain));
       if (r) out.push({ ...g, ...r });
     }
@@ -1140,6 +1158,7 @@
     try {
       // Check topology in either mode; pixel merge still supplies pixel measurements.
       const polygon = mergePolygons(targets.map(g => g.polygon_um));
+      const before=detections;await canvasPixels([id]);if(id!==areaId || before!==detections)throw new Error('The grains changed while loading. Select them again.');
       const geometry = noPixels ? polygonGrain(polygon) : await app.run('Merging grains', () => core!.mergeGrains(id, targets));
       if (!geometry) { outlineProblem('No merged outline was produced.', 'Select touching grains, then Merge again. Select leaves this operation.'); return; }
       const child = mergedChild(targets, geometry, id);
@@ -1749,6 +1768,7 @@
     try {
       const g = grainForCut(grains, path, selGrains);
       if (!g) { outlineProblem('Draw the cut all the way across the grain.', 'Start outside one edge and finish outside the opposite edge. Hold Shift for a straight cut; Esc cancels.'); return; }
+      const before=detections;await canvasPixels([id]);if(id!==areaId || before!==detections)throw new Error('The grains changed while loading. Draw the cut again.');
       const parts = noPixels
         ? splitPolygon(g.polygon_um, path).map(p => polygonGrain(p, $state.snapshot(g) as Grain))
         : await app.run('Splitting grain', () => core!.splitGrain(id, $state.snapshot(g) as Grain, path));
@@ -1842,19 +1862,25 @@
     if (!core) return;
     const id = areaId;
     let poly = $state.snapshot(l.pts) as [number, number][];
-    if (!noPixels && snapEdges && !l.free) {
-      // Edges within ~10 screen pixels of the drawn path pull the outline onto them.
-      const snapped = await app.run('Snapping to edges', () => core!.snapOutline(id, poly, Math.max(3, 10 * k), 0.08));
-      if (snapped && snapped.length >= 3) poly = snapped;
-    }
-    await applyEdit(l.op, poly[0], (base, op) => noPixels ? Promise.resolve(polygonGrain(base && op !== 'new' ? polygonBoolean([base.polygon_um, poly], op === 'cut' ? 'difference' : 'union') : poly, base)) : core!.outlineGrain(id, poly, base, op, snapEdges && !l.free && op !== 'cut' ? { margin_um: app.settings.outline_margin_um, smooth: app.settings.outline_smooth } : { margin_um: 0, smooth: false }), 'Outlining grain');
+    const snap=snapEdges && !l.free, tolerance=Math.max(3,10*k);
+    const options={margin_um:app.settings.outline_margin_um,smooth:app.settings.outline_smooth};
+    // Capture the target in applyEdit before waiting, just as a brush stroke does.
+    await applyEdit(l.op,poly[0],async(base,op)=>{
+      await canvasPixels([id]);
+      if(!noPixels && snap) {
+        const snapped=await core!.snapOutline(id,poly,tolerance,0.08);
+        if(snapped && snapped.length>=3)poly=snapped;
+      }
+      return noPixels ? polygonGrain(base && op!=='new' ? polygonBoolean([base.polygon_um,poly],op==='cut'?'difference':'union') : poly,base)
+        : core!.outlineGrain(id,poly,base,op,snap && op!=='cut' ? options : {margin_um:0,smooth:false});
+    },'Outlining grain');
   }
   async function finishStroke(st: { pts: [number, number][]; op: EditOp }) {
     if (!core || !areaId) return;
     const id = areaId;
     const pts = $state.snapshot(st.pts) as [number, number][];
     const size = brushUm;
-    await applyEdit(st.op, pts[0], (base, op) => core!.brushGrain(id, pts, size, base, op), st.op === 'cut' ? 'Erasing' : 'Painting grain');
+    await applyEdit(st.op, pts[0], async (base, op) => { await canvasPixels([id]); return core!.brushGrain(id, pts, size, base, op); }, st.op === 'cut' ? 'Erasing' : 'Painting grain');
   }
   /**
    * Applies a drawn outline or brush stroke. The grain edited is the one under the start of the
@@ -1863,6 +1889,7 @@
    * number of the first of them so its spots stay linked.
    */
   async function applyEdit(op: EditOp, at: [number, number], run: (base: Grain | null, op: EditOp) => Promise<Grain | null>, label: string) {
+    const id=areaId,before=detections;
     const sel = selGrains.length === 1 ? (detections.find((g) => g.id === selGrains[0]) ?? null) : null;
     const base = op === 'new' ? null : (grainAt(detections, at[0], at[1], true) ?? sel ?? null);
     if (op === 'cut' && !base) {
@@ -1871,6 +1898,7 @@
     }
     const eff: EditOp = op === 'add' && !base ? 'new' : op;
     const r = await app.run(label, () => run(base ? ($state.snapshot(base) as Grain) : null, eff));
+    if(id!==areaId || before!==detections) {outlineProblem('The grains changed while preparing the edit.','The stroke was not applied. Draw it again.');return;}
     if (r === undefined) { outlineProblem(app.error || 'The outline could not be applied.', 'The previous outline is kept. Draw a simple outline without crossing edges and try again. Esc cancels the path.'); return; }
     if (!r) {
       outlineProblem(eff === 'cut' ? 'That cut would remove the whole grain: use Delete for that.' : 'Nothing to outline there.', 'Draw a smaller cut or a new outline with an area, then Enter. Esc cancels the path.');
@@ -1995,7 +2023,7 @@
     const tools: Record<string, Tool> = { v: 'select', s: 'spot', l: 'line', r: 'raster', m: 'measure', t: 'label', d: 'delete', g: 'grain-add', k: 'grain-split', o: 'grain-outline', b: 'grain-brush' };
     if (key === 'e') { editOutline(); return true; }
     if (key === 'p' && canPluck) { activateTool('pluck'); return true; }
-    if (!tools[key] || noPixels && key === 'b') return false;
+    if (!tools[key] || pixelsUnavailable && key === 'b') return false;
     activateTool(tools[key]); return true;
   }
   function key(e: KeyboardEvent) {
@@ -2495,8 +2523,8 @@
         <IconButton icon="undo" label="Undo" title={`Undo (${modName}+Z)`} disabled={!!app.busy || !app.canUndo} onclick={() => app.undo()} />
         <IconButton icon="redo" label="Redo" title={`Redo (Shift+${modName}+Z)`} disabled={!!app.busy || !app.canRedo} onclick={() => app.redo()} />
         {#snippet extraTools()}
-        <button class="icon" role={editImage ? undefined : 'menuitemradio'} tabindex={editImage ? undefined : -1} aria-checked={editImage ? undefined : app.tool === 'grain-outline'} aria-label="Outline" title={(noPixels ? "Outline a grain (O): uses your drawn path without edge snapping. Shift extends; Alt cuts." : `Outline a grain (O): drag or click corners; Shift extends, Alt cuts, ${modName} draws without snapping.`) + ' Switch to Select (V) to box-select.'} aria-pressed={editImage ? app.tool === 'grain-outline' : undefined} onclick={() => activateTool('grain-outline')} data-testid="tool-outline">Outline</button>
-        <button class="icon" role={editImage ? undefined : 'menuitemradio'} tabindex={editImage ? undefined : -1} aria-checked={editImage ? undefined : app.tool === 'grain-brush'} aria-label="Brush" disabled={noPixels} title={(noPixels ? "Brush needs raw image pixels. Open the raw package to paint grain edges." : "Grain brush (B): paint to add, Alt to erase.") + ' Switch to Select (V) to box-select.'} aria-pressed={editImage ? app.tool === 'grain-brush' : undefined} onclick={() => activateTool('grain-brush')} data-testid="tool-brush">Brush</button>
+        <button class="icon" role={editImage ? undefined : 'menuitemradio'} tabindex={editImage ? undefined : -1} aria-checked={editImage ? undefined : app.tool === 'grain-outline'} aria-label="Outline" title={(pixelsUnavailable ? "Outline a grain (O): uses your drawn path without edge snapping. Shift extends; Alt cuts." : `Outline a grain (O): drag or click corners; Shift extends, Alt cuts, ${modName} draws without snapping.`) + ' Switch to Select (V) to box-select.'} aria-pressed={editImage ? app.tool === 'grain-outline' : undefined} onclick={() => activateTool('grain-outline')} data-testid="tool-outline">Outline</button>
+        <button class="icon" role={editImage ? undefined : 'menuitemradio'} tabindex={editImage ? undefined : -1} aria-checked={editImage ? undefined : app.tool === 'grain-brush'} aria-label="Brush" disabled={pixelsUnavailable} title={(pixelsUnavailable ? "Brush needs raw image pixels. Open the raw package to paint grain edges." : "Grain brush (B): paint to add, Alt to erase.") + ' Switch to Select (V) to box-select.'} aria-pressed={editImage ? app.tool === 'grain-brush' : undefined} onclick={() => activateTool('grain-brush')} data-testid="tool-brush">Brush</button>
         {#if canPluck}<button class="icon" role={editImage ? undefined : 'menuitemradio'} tabindex={editImage ? undefined : -1} aria-checked={editImage ? undefined : app.tool === 'pluck'} aria-label="Pluck" aria-pressed={editImage ? app.tool === 'pluck' : undefined} title="Pluck grains for TIMS; Shift-click adds grains (P)" data-testid="tool-pluck" onclick={() => activateTool('pluck')}>Pluck</button>{/if}
         {/snippet}
         {#if editImage}{@render extraTools()}{:else}<MoreMenu label="More tools" title={canPluck ? 'More: Outline, Brush, Pluck' : 'More: Outline, Brush'}>{@render extraTools()}</MoreMenu>{/if}
@@ -2532,7 +2560,7 @@
           <label class="check"><input type="checkbox" checked={thenSpot} onchange={e => rememberThenSpot(e.currentTarget.checked)} data-testid="add-then-spot" /> then place a spot</label>
           <button class="primary" disabled={addPreview.status !== 'ready'} onclick={acceptGrainPreview} data-testid="add-grain-accept">Accept</button>
           <button onclick={cancelAddPreview} data-testid="add-grain-cancel">Cancel</button>
-          {#if addNeedsPixels}<span class="faint small" data-testid="add-grain-pixels-hint">Image pixels are unavailable. Use Draw; Click and Box need pixels.</span>{/if}
+          {#if addNeedsPixels}<span class="faint small" data-testid="add-grain-pixels-hint">{app.remote && !ro ? 'Click and Box load this area’s full-resolution images when needed.' : 'Image pixels are unavailable. Use Draw; Click and Box need pixels.'}</span>{/if}
           {#if addPreview.error}<span class="clash" role="status">{addPreview.error}</span>{/if}
           {#if addOverlaps.length}<span class="clash" role="status" data-testid="add-grain-overlap">Overlaps {addOverlaps.map(g => g.label || `Grain ${g.number}`).join(', ')}. Existing grains stay unchanged.</span>{/if}
         {/if}
@@ -2543,11 +2571,11 @@
       <div class="tool-options" data-testid="outline-edit-options">
         <span>Drag corners. Click an edge to add. Alt-click a corner to remove.</span>
         <button onclick={() => activateTool('grain-outline')} title="Redraw (O); Shift adds a region, Alt removes a region">Redraw</button>
-        <button onclick={() => activateTool('grain-brush')} disabled={noPixels} title="Brush (B); Alt erases">Brush</button>
+        <button onclick={() => activateTool('grain-brush')} disabled={pixelsUnavailable} title="Brush (B); Alt erases">Brush</button>
         <button onclick={cancelOutlineTool}>Done</button>
       </div>
     {/if}
-    {#if !ro && (app.tool === 'grain-outline' && !noPixels || app.tool === 'grain-brush')}
+    {#if !ro && (app.tool === 'grain-outline' && !pixelsUnavailable || app.tool === 'grain-brush')}
       <div class="tool-options">
         {#if app.tool === 'grain-outline'}<label class="check" title="Pull the outline onto the grain edges near the path"><input type="checkbox" bind:checked={snapEdges} data-testid="snap-edges" /> snap to edges</label>
         {:else}<label class="diam" title="Brush diameter (µm)">⌀ <input type="number" min="2" step="2" bind:value={brushUm} aria-label="Brush µm" />µm</label>{/if}
@@ -2701,7 +2729,7 @@
     {#if editImage}
       <aside class="glass side image-editor" data-ui data-mount-inset-right aria-label="Edit image controls">
         {#if noPixels}
-          <PixelsLoading />
+          <p class="faint small">Loading this area’s full-resolution images.</p>
         {:else}
         <ImageEditPanel edits={imageEdits} bind:tool={imageTool} bind:radius={brushRadius} hist={rawImageHist} tone={app.tone[areaId]??app.params[areaId].tone} lut={imageLut} bind:more={app.layout.toneMore} bind:before bind:showClipping {gpu} autoDisabled={!!app.busy||!mosaic} autoTone={()=>void autoTone(areaId)} toneStart={()=>app.checkpoint()} toneEnd={(carry=true)=>app.rememberTone(areaId,carry)} leftOff={cropExcluded.size} registered={cropRegistered} canUndo={app.canUndo} canRedo={app.canRedo} change={changeImage} undo={()=>app.undo()} redo={()=>app.redo()} close={()=>{editImage=false;imageTool=null;polygonPoints=[];}} finishPolygon={finishImagePolygon} polygonCount={polygonPoints.length} readOnly={ro} />
         {/if}
@@ -2737,7 +2765,7 @@
           {#if grains.length}<div class="row"><button onclick={() => (randomOpen = true)} disabled={!!app.busy} title="Place spots on grains drawn at random" data-testid="random-spots">Random spots…</button></div>{/if}
         {/if}
         {#if missingSizes}<p class="faint small" data-testid="spots-no-size">{missingSizes} {missingSizes === 1 ? 'spot has' : 'spots have'} no size{#if !ro} <button onclick={fixSizes}>Fix sizes…</button>{/if}</p>{/if}
-        {#if !ro && !noPixels && areaId && !grains.length}
+        {#if !ro && !pixelsUnavailable && areaId && !grains.length}
           <p class="faint small-text" role="status" data-testid="spots-grain-status">{detections.length ? 'No grains found; only flagged outlines. Open Grains to review them.' : segmentationStatus.message}</p>
           <div class="row">
             <button class="primary" onclick={findGrains} disabled={!!app.busy} data-testid="spots-find-grains">{app.grains[areaId] !== undefined ? 'Find again' : 'Find grains'}</button>
@@ -2820,8 +2848,8 @@
         <h3 class="sub">Atlas bundle</h3>
         <p class="faint small-text">The corrected mosaic as 256 px WebP tiles ({app.link.quality >= 100 ? 'lossless' : `near-lossless ${app.link.quality}`}), grains, spots, scale bars and this project, with a hash of every file. The raw SEM package is not included.</p>
         <div class="row">
-          <button onclick={() => saveAtlas(false)} disabled={noPixels || (core?.kind !== 'tauri' && !canSaveFolder())} title={core?.kind === 'tauri' || canSaveFolder() ? 'Write a <project id>.atlas folder' : 'This browser cannot write folders: save the zip'} data-testid="save-atlas-folder">Save folder</button>
-          <button onclick={() => saveAtlas(true)} disabled={noPixels} title={noPixels ? 'Needs the stitched mosaic: open the raw package' : ''} data-testid="save-atlas-zip">Save zip</button>
+          <button onclick={() => withCanvasPixels(()=>saveAtlas(false),true)} disabled={pixelsUnavailable || (core?.kind !== 'tauri' && !canSaveFolder())} title={core?.kind === 'tauri' || canSaveFolder() ? 'Write a <project id>.atlas folder' : 'This browser cannot write folders: save the zip'} data-testid="save-atlas-folder">Save folder</button>
+          <button onclick={() => withCanvasPixels(()=>saveAtlas(true),true)} disabled={pixelsUnavailable} title={pixelsUnavailable ? 'Needs the stitched mosaic: open the raw package' : ''} data-testid="save-atlas-zip">Save zip</button>
 
         </div>
         <Stepper label="Publishing steps" steps={[
@@ -2831,8 +2859,8 @@
         ]} onselect={index => { if (index === 0) tab = 'checks'; else if (index === 1) tab = 'spots'; else publicationOpen = true; }} />
         {#if app.sync.imageBusy}<ProgressBar value={app.sync.imageProgress?.done} total={app.sync.imageProgress?.total ?? 0} noun="Image files synced" />{/if}
         <details bind:open={publicationOpen}><summary>Advanced</summary><div class="row">
-          <button onclick={() => publish()} disabled={oversightSession.readOnly || noPixels || !app.server || !app.project?.upbdb.mount_id} data-testid="publish"
-            title={noPixels ? 'New pixels need the raw package: open it to re-stitch and publish' : !app.server ? 'Set the UPbDB server in Settings' : !app.project?.upbdb.mount_id ? 'Link the project to a mount first' : 'POST the bundle to /v1/mounts/{mount}/atlas'}>Publish to UPbDB</button>
+          <button onclick={() => withCanvasPixels(()=>publish(),true)} disabled={oversightSession.readOnly || pixelsUnavailable || !app.server || !app.project?.upbdb.mount_id} data-testid="publish"
+            title={pixelsUnavailable ? 'New pixels need the raw package: open it to re-stitch and publish' : !app.server ? 'Set the UPbDB server in Settings' : !app.project?.upbdb.mount_id ? 'Link the project to a mount first' : 'POST the bundle to /v1/mounts/{mount}/atlas'}>Publish to UPbDB</button>
         </div></details>
         {#if app.project?.upbdb.published?.length}
           <table class="data" data-testid="published">
@@ -2935,18 +2963,18 @@
           <p class="faint small-text" style:color={segmentationStatus.warning ? 'var(--warning)' : undefined} data-testid="grain-status" role="status">{segmentationStatus.message}</p>
         {/if}
         <div class="row" data-testid="grain-actions">
-          <button class="primary" onclick={findGrains} disabled={noPixels || !!app.busy} title={noPixels ? 'Needs the stitched mosaic: open the raw package' : ''} data-testid="find-grains">{app.grains[areaId] !== undefined ? 'Find again' : 'Find grains'}</button>
+          <button class="primary" onclick={findGrains} disabled={pixelsUnavailable || !!app.busy} title={pixelsUnavailable ? 'Needs the stitched mosaic: open the raw package' : ''} data-testid="find-grains">{app.grains[areaId] !== undefined ? 'Find again' : 'Find grains'}</button>
           {#if app.grains[areaId] !== undefined}
-            <button onclick={findMissedGrains} disabled={noPixels || !!app.busy} title="Adds grains that no outline covers; existing grains, numbers and spots stay as they are" data-testid="find-missed-grains">Find missed grains</button>
+            <button onclick={findMissedGrains} disabled={pixelsUnavailable || !!app.busy} title="Adds grains that no outline covers; existing grains, numbers and spots stay as they are" data-testid="find-missed-grains">Find missed grains</button>
           {/if}
-          <button class:danger={confirmAll} onclick={findAll} disabled={noPixels || !!app.busy} title={missingGrainAreas ? 'Areas that already have grains are left as they are' : 'Finds grains again in every area; hand edits to outlines are replaced'} data-testid="find-all-grains">{allGrainsLabel}</button>
+          <button class:danger={confirmAll} onclick={findAll} disabled={pixelsUnavailable || !!app.busy} title={missingGrainAreas ? 'Areas that already have grains are left as they are' : 'Finds grains again in every area; hand edits to outlines are replaced'} data-testid="find-all-grains">{allGrainsLabel}</button>
           <button onclick={() => app.grainExportPrompt = true} disabled={!Object.values(app.grains).some(gs => gs.some(g => !g.artifact)) || !!app.busy}>Export grains...</button>
           <button onclick={() => app.mosaicExportPrompt = true} disabled={!app.project?.areas.length || !!app.busy}>Export mosaic...</button>
           <button onclick={exportGrains} disabled={!grains.length}>Grain CSV</button>
         </div>
         <div class="row">
           {#if selGrains.length}<span data-testid="grain-sel-count">{selGrains.length} selected</span>{/if}
-          <button onclick={refine} disabled={!selGrains.length || noPixels} title="GrabCut on the selected grains">Refine</button>
+          <button onclick={refine} disabled={!selGrains.length || pixelsUnavailable} title="GrabCut on the selected grains">Refine</button>
           <button onclick={merge} disabled={selectedGrains.filter((g) => !g.artifact).length < 2} title="Shift-click grains to select several">Merge</button>
           <button onclick={markArtifact} disabled={!selGrains.some((id) => grains.some((g) => g.id === id))} title="Not a grain: unnumbered, left off print sheets and spots" data-testid="mark-artifact">Not a grain</button>
           <button onclick={() => keepAsGrains(selGrains)} disabled={!selectedGrains.some((g) => g.artifact)}>Keep as grain</button>

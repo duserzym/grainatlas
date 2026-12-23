@@ -11,7 +11,8 @@ export interface PublishedFullArea { kind: 'full'; areaId: string; mosaic: Mosai
 export type FullAreaReady = (event: PublishedFullArea) => void | Promise<void>;
 
 // One background load per tab, independent of the modal task runner.
-const loading = new WeakMap<AppState, { remote: Remote; promise: Promise<boolean>; cancel: () => void; listeners: Set<FullAreaReady>; selective: boolean; cancelled: () => boolean }>();
+const loading = new WeakMap<AppState, { remote: Remote; promise: Promise<boolean>; cancel: () => void; listeners: Set<FullAreaReady>; selective: boolean; foreground: boolean; areas: readonly string[] | undefined; cancelled: () => boolean }>();
+const foreground = new WeakMap<AppState, number>();
 const lastDemand=new WeakMap<AppState,{atlas:Remote['atlas'];areas?:readonly string[]}>();
 export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaIds?: readonly string[], signal?:AbortSignal): Promise<boolean> {
   if(signal?.aborted)return Promise.resolve(false);
@@ -28,6 +29,7 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
   const pending = loading.get(app);
   if (pending) {
     if (pending.remote.atlas === remote.atlas) {
+      if (!signal) pending.foreground = true;
       if (onArea) pending.listeners.add(onArea);
       if (!areaIds && !pending.selective) return pending.promise;
       return pending.promise.then(ok => {
@@ -146,9 +148,8 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
       const complete = remote.atlas.areas.every(a => app.publishedAreas[a.id]);
       if (complete) app.bundle = app.publishedAreas;
       if (complete) app.remoteTiles = null;
-      // remoteTiles is not reactive. Refresh the remote reference so an already
-      // mounted Canvas also switches its tile provider to the completed core.
-      app.remote = { ...app.remote! };
+      // publishedAreas/bundle are the reactive readiness boundary. Replacing
+      // remote here also reconnects TIMS and briefly empties its ready rows.
       app.liveKeys = {};
       app.pixelsVersion++;
       app.pixelsLoad = null;
@@ -168,7 +169,7 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
     if (app.cancelPixelsLoad === cancel) app.cancelPixelsLoad = null;
   });
   const unregister = registerPublishedReader(() => { cancel(); return promise; });
-  loading.set(app, { remote, promise, cancel, listeners, selective: !!areaIds, cancelled:()=>cancelled });
+  loading.set(app, { remote, promise, cancel, listeners, selective: !!areaIds, foreground: !signal, areas: areaIds, cancelled:()=>cancelled });
   return promise;
 }
 
@@ -193,12 +194,24 @@ export async function requirePublishedAreas(app: AppState, ids: readonly string[
   if (!missing.length) return;
   const unknown=missing.find(id=>!app.remote!.atlas.areas.some(area=>area.id===id));
   if(unknown)throw new Error(`Published area ${unknown} is missing from the bundle.`);
-  const stop = () => app.cancelPixelsLoad?.();
+  // Input may discard idle work, but must not cancel a tool that joined it.
+  const interactive = !signal;
+  if (interactive) foreground.set(app, (foreground.get(app) ?? 0) + 1);
+  const stop = () => { if (!foreground.get(app) && !loading.get(app)?.foreground) app.cancelPixelsLoad?.(); };
   signal?.addEventListener('abort', stop, {once:true});
   try {
+    const pending = loading.get(app);
+    // A foreground tool requests its own area, never queues behind an unrelated
+    // idle area (or a whole-mount background download).
+    if (interactive && foreground.get(app) === 1 && pending && !pending.foreground && (!pending.areas || missing.some(id => !pending.areas!.includes(id)))) {
+      pending.cancel(); await pending.promise;
+    }
     if (!await loadPublishedPixels(app, undefined, missing,signal)) throw new Error(app.pixelsLoad?.error ?? 'Published images could not be loaded.');
     signal?.throwIfAborted();
-  } finally { signal?.removeEventListener('abort', stop); }
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    if (interactive) { const n = (foreground.get(app) ?? 1) - 1; if (n) foreground.set(app,n); else foreground.delete(app); }
+  }
 }
 export function publishedAreaReady(app: Pick<AppState,'remote'|'readOnly'|'bundle'|'publishedAreas'>, id: string | null): boolean {
   return !app.remote || !!id && !app.readOnly && !!(app.bundle?.[id] ?? app.publishedAreas?.[id]);
@@ -216,7 +229,7 @@ export function loadRemainingPublished(app:AppState,priority:()=>readonly string
       signal?.throwIfAborted();
       const ids=[...new Set([...priority(),...remote.atlas.areas.map(a=>a.id)])];
       const next=ids.find(id=>!app.publishedAreas?.[id]);
-      if(!next) {if(!bundlePixels(app) && !await loadPublishedPixels(app))throw new Error(app.pixelsLoad?.error??'Published images could not be loaded.');return;}
+      if(!next) {if(!bundlePixels(app) && !await loadPublishedPixels(app,undefined,undefined,signal))throw new Error(app.pixelsLoad?.error??'Published images could not be loaded.');return;}
       await requirePublishedAreas(app,[next],signal);
       await new Promise<void>(resolve=>setTimeout(resolve,0));
     }

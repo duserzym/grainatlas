@@ -32,7 +32,7 @@ const preparing=new WeakMap<object,PrintAhead>();
 export function printAhead(owner:object) {let v=preparing.get(owner);if(!v){v=new PrintAhead();preparing.set(owner,v);}return v;}
 export async function prepareIsolatedPrint(create:()=>Promise<Core>,project:Project,params:SheetParams,grains:Record<string,Grain[]>,tone:Record<string,ToneParams>,install:(cancel:()=>void)=>void) {
   const core=await create();install(()=>void core.dispose());
-  try {await core.blank('print planning');await core.loadProject(JSON.stringify(project));return (await core.printSheets(params,grains,tone)).plan;}
+  try {await core.blank('print planning');await core.loadProject(JSON.stringify(project));return (await core.printSheets(params,grains,tone,undefined,0)).plan;}
   finally {await core.dispose();}
 }
 

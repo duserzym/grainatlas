@@ -87,10 +87,11 @@ export class PrintScreen {
   page(page: number) { return this.sheets.get(page); }
   /** An ephemeral view for editors; the original plan/registration/stats stay intact. */
   display(result: SheetResult): SheetResult {
-    const spotPages = [...this.sheets.values()].flatMap(p => p.spot_page ? [p.spot_page] : []).sort((a,b) => a.sheet-b.sheet);
+    const spotPages = new Map((result.plan.item_context?.spot_pages ?? []).map(p=>[p.sheet,p]));
+    for(const page of this.sheets.values())if(page.spot_page)spotPages.set(page.spot_page.sheet,page.spot_page);
     return {...result, pages:result.pages.map((svg,i)=>this.page(i)?.svg ?? svg),
       items:result.items?.map((items,i)=>this.page(i)?.items ?? items),
-      plan:{...result.plan, ...(result.plan.item_context ? {item_context:{...result.plan.item_context,spot_pages:spotPages}} : {})}};
+      plan:{...result.plan, ...(result.plan.item_context ? {item_context:{...result.plan.item_context,spot_pages:[...spotPages.values()].sort((a,b)=>a.sheet-b.sheet)}} : {})}};
   }
   fail(error:unknown) {if(!this.disposed){this.error=error instanceof Error?error.message:String(error);this.notify();}}
   updateItems(result: SheetResult) {
@@ -160,6 +161,13 @@ export class PrintScreen {
   }
   /** Main-page callers request their current device size, never a rough pass. */
   async ready(svg: string, pixels = 1600, accept = () => true) {
+    if(this.disposed || !accept())return;
+    const page=this.pageIndices.get(svg),cached=page===undefined?undefined:this.sheets.get(page);
+    if(cached)svg=cached.svg;
+    else if(svg.includes('data-print-deferred-sheet=')) {
+      if(page===undefined)throw new Error('The deferred sheet is missing from this print job.');
+      await this.loadPage(svg,page,pixels);return;
+    }
     for(const band of bandsIn(svg)) {if(this.disposed || !accept()) return;await this.band(band,pixels,accept);}
   }
   async complete(svg: string, pixels=1600): Promise<string> {
@@ -176,13 +184,12 @@ export class PrintScreen {
     const epoch=this.cancelEpoch;
     const check=()=>{if(this.disposed || epoch!==this.cancelEpoch)throw new Error('Print preview paused. The previous sheet is still shown.');};
     const task=(async()=>{
-      // Start tile demand before font work. Font decoding and tile I/O can
-      // progress together; neither waits for all other pages or full areas.
-      const pictures=this.ready(svg,pixels), fonts=loadFonts(this.core);
-      await Promise.all([pictures,fonts]);check();
+      await loadFonts(this.core);check();
       const bytes=await this.core.printTask(this.job,'screen',page);
       check();
       const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
+      // Lazy frames are present in the labelled reply, not the placeholder.
+      await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch);check();
       if(!this.disposed) {
         this.cacheSheet(page,value,bytes.length*2);
       }
@@ -192,10 +199,8 @@ export class PrintScreen {
   }
   retain(key: string) {const p=this.images.get(key);if(p)p.refs++;return p;}
   dimensions(key: string) {const p=this.images.get(key);return p ? [p.width,p.height] as const : null;}
-  /** Visible thumbnails need pictures, but no page labels or sharp image work. */
-  async pictures(svg: string) {
-    for (const band of bandsIn(svg)) { if (this.disposed) return; await this.band(band,640); }
-  }
+  /** Deferred thumbnails resolve their own frame, at thumbnail density only. */
+  async pictures(svg: string) { await this.ready(svg,640); }
   stop(stopped = false) { this.token++; this.cancelEpoch++; this.stage = ''; this.stopped = stopped; this.notify(); }
   release() { this.disposed = true; this.controller.abort(); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
   async show(svg: string, page: number, total: number, update: (value: ScreenSheet) => void) {

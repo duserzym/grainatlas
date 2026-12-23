@@ -50,7 +50,7 @@
   import type { SpotLabelReport } from '../lib/core/types';
 
   import PickListImport from '../components/PickListImport.svelte';
-  import { buildPickListRows, renderPickList, type PickListOptions } from '../lib/tims-picklist';
+  import { buildPickListRows, renderPickList, preparePickListSnapshot, type PickListOptions } from '../lib/tims-picklist';
   import { overlayFor } from '../lib/bundle-tone';
   import { requirePublishedAreas, loadRemainingPublished, publishedAreaReady } from '../lib/published-pixels';
   import { bundlePixels } from '../lib/bundle-tone';
@@ -149,7 +149,7 @@
       if (style === 'spots') { delete base.params.template; delete base.params.print_items; base.params.planner_version = 2; base.params.grain_labels = true; }
       const stored = readPrintEdits($state.snapshot(app.project?.print_sheets));
       const input = history.count ? makePrintEdits(base, $state.snapshot(history.edits), $state.snapshot(sheets?.plan ?? base), stored?.anchors, stored?.version === 3) : [];
-      const r = await core.printPlanRender(base, input, app.grains, $state.snapshot(publishedPrintTones(app)));
+      const r = await core.printPlanRender(base, input, app.grains, $state.snapshot(publishedPrintTones(app)), pageIdx);
       if (destroyed || token !== displayRequest || key !== displayKey()) { if(r.job_id) await core.printTask(r.job_id,'cancel').catch(()=>{}); return; }
       automaticPlan = base; showSheets(r,core); madeControls = c; madeWith = generationKey; renderedDisplay = key;
     } catch (error) { app.error = String(error); }
@@ -330,12 +330,12 @@
     jobCore = core;
     if (r.job_id && core) {
       if(warmedScreen) {screen=warmedScreen;warmedScreen=null;}
-      else if (r.pages.some(p => /grainatlas-(band|frame):/.test(p))) screen = new PrintScreen(core,r.job_id,()=>{},'plan' in r ? r as SheetResult : undefined,printScreenIdentities(app),previousScreen,printScreenSource(app));
+      else if (r.pages.some(p => /grainatlas-(band|frame):|data-print-deferred-sheet=/.test(p))) screen = new PrintScreen(core,r.job_id,()=>{},'plan' in r ? r as SheetResult : undefined,printScreenIdentities(app),previousScreen,printScreenSource(app));
       quality = new PrintQuality(core,r.job_id,r.pages.length,r.pages.reduce((n,p)=>n+p.length*3,0));
     }
     previousScreen?.release();
     const owner=screen, first=r.pages[opening.busy ? 0 : Math.min(pageIdx,r.pages.length-1)];
-    if(owner && first)void owner.ready(first).catch(error=>owner.fail(error));
+    if(owner && first)void owner.complete(first).catch(error=>owner.fail(error));
     watchQuality();
   }
   function cancelQuality() { qualityCancelled = true; quality?.stop(); qualityRevision++; }
@@ -443,7 +443,7 @@
     thumbnailRetry;
     const pages = result.pages, owner=screen;
     const errors=new Set<number>();
-    const queue=new PrintThumbnails(pages.length,index=>printThumbnail(pages[index],owner), (index,url)=>{
+    const queue=new PrintThumbnails(pages.length,async index=>printThumbnail(owner && pages[index].includes('data-print-deferred-sheet=') ? await owner.complete(pages[index],160) : pages[index],owner), (index,url)=>{
       if(destroyed || result?.pages!==pages || screen!==owner){URL.revokeObjectURL(url);return;}
       const previous=thumbnailUrls.get(index);
       thumbnailUrls.set(index,url);
@@ -593,17 +593,32 @@
   }
   async function generatePickList() {
     if (app.busy || !app.project || !pickStore || !pickPixelsReady) return;
-    try {await requirePublishedAreas(app,[...new Set(pickRows.flatMap(r=>r.grains.map(g=>g.area)).filter((id):id is string=>!!id))]);}catch(error){app.error=String(error);return;}
-    const { liveIdle } = await import('../lib/actions');
-    for (const id of new Set(pickRows.flatMap(r => r.grains.map(g => g.area)))) if (id) await liveIdle(id, app);
-    const core = await app.core;
-    const project = $state.snapshot({ ...app.project, grainatlas_ui: undefined });
-    await core.loadProject(JSON.stringify(project));
-    const generationControls = controls(), generationKey = fingerprint(generationControls);
-    const rows = $state.snapshot(pickRows), options = $state.snapshot(pick);
+    const session=app.core, uuid=app.project.uuid, store=pickStore;
+    const valid=()=>!destroyed && app.core===session && app.project?.uuid===uuid && !app.readOnly && pickStore===store;
+    const version=()=>JSON.stringify([app.tims.version,revision(app.grains),revision(app.spots),revision(app.project?.areas),app.project?.image_edits,pick]);
+    let captured;
+    try {
+      captured=await preparePickListSnapshot(version,()=>({rows:$state.snapshot(pickRows),options:$state.snapshot(pick),
+        project:$state.snapshot({...app.project!,grainatlas_ui:undefined}),generationControls:controls(),generationKey:fingerprint(),inputVersion:version()}),async value=>{
+        const ids=[...new Set(value.rows.flatMap(r=>r.grains.map(g=>g.area)).filter(Boolean))];
+        await requirePublishedAreas(app,ids);
+        const {liveIdle}=await import('../lib/actions');
+        for(const id of ids)await liveIdle(id,app);
+      },valid);
+    } catch(error) {app.error=String(error);return;}
+    const {rows,options,project,generationControls,generationKey,inputVersion}=captured;
+    let core:Awaited<typeof session>;
+    try {
+      core=await session;
+      if(!valid())throw new Error('The pick list changed projects or permissions. Open it again.');
+      await core.loadProject(JSON.stringify(project));
+    } catch(error) {app.error=String(error);return;}
+    if(!valid()) {app.error="The pick list changed projects or permissions. Open it again.";return;}
+    if(version()!==inputVersion || fingerprint()!==generationKey) {app.error="The pick list changed while preparing. Preview it again.";return;}
     const rendered = await app.run('Laying out pick list', () => renderPickList({ core, project, rows, options,
       mosaics: Object.fromEntries(Object.entries(app.stitched).map(([id, s]) => [id, $state.snapshot(s.mosaic)])), tone: $state.snapshot(app.tone), mount: app.pkg?.name ?? project.package.name }));
     if (!rendered) return;
+    if(!valid() || version()!==inputVersion || fingerprint()!==generationKey) {app.error="The pick list changed while rendering. Preview it again.";return;}
     sheets = null; whole = null; result = rendered; beginQuality(rendered,core);
     replacePages(rendered.pages); pageIdx = 0; madeWith = generationKey; madeControls = generationControls;
   }
@@ -683,9 +698,9 @@
         const request: Promise<WholeResult | SheetResult> = warmed ? Promise.resolve(warmed.result) : sheetMode === 'whole'
           ? core.printWhole({ ...wholePrintOptions(p, { areaId: wholeArea, orientation, scale: wholeScale, grid }), ...(style === 'spots' ? { print_spots: $state.snapshot(app.spots), print_labels: $state.snapshot(app.printLabels), print_grains: $state.snapshot(app.grains[wholeArea] ?? []) } : {}) }, tones)
           : stored?.edits.length && previousPlan && p.template
-            ? core.printPlanRender({...$state.snapshot(previousPlan),params:{...p},print_spots:$state.snapshot(app.spots)}, [], app.grains, tones)
-            : prepared ? core.printPlanRender({...prepared,params:p,meta:preparedMeta!}, [], app.grains,tones)
-            : core.printSheets(p, app.grains, tones);
+            ? core.printPlanRender({...$state.snapshot(previousPlan),params:{...p},print_spots:$state.snapshot(app.spots)}, [], app.grains, tones, 0)
+            : prepared ? core.printPlanRender({...prepared,params:p,meta:preparedMeta!}, [], app.grains,tones, 0)
+            : core.printSheets(p, app.grains, tones, undefined, 0);
         const tracked = <T extends {job_id?:number}>(request: Promise<T>) => {
           void request.then(r=>{let active=valid();try{job.check();}catch{active=false;}if(r.job_id) { if(active) jobs.add(r.job_id); else void core.printTask(r.job_id,'cancel').catch(()=>{}); }},()=>{});
           return job.wait(request);
@@ -698,7 +713,7 @@
           app.ownership = r.ownership;
           whole = null;
           const replayed = !warmed && (stored?.edits.length || style === 'spots')
-            ? await tracked(core.printPlanRender($state.snapshot(r.plan) as SheetPlan, (stored ?? []) as Parameters<typeof core.printPlanRender>[1], app.grains, tones))
+            ? await tracked(core.printPlanRender($state.snapshot(r.plan) as SheetPlan, (stored ?? []) as Parameters<typeof core.printPlanRender>[1], app.grains, tones, 0))
             : r;
           if (replayed !== r && r.job_id) { await core.printTask(r.job_id,'cancel').catch(()=>{}); jobs.delete(r.job_id); }
           check();
@@ -734,18 +749,18 @@
     timing.finish();
     if (regenerateRequested && !destroyed && !opening.stopped && !opening.error) await generateSheets();
   }
-  async function outputPixels() {
-    const ids=sheets ? [...new Set(sheets.plan.strips.filter(s=>!s.hidden).map(s=>s.area))]
+  function outputAreaIds() {
+    return sheets ? [...new Set(sheets.plan.strips.filter(s=>!s.hidden).map(s=>s.area))]
       : whole ? [wholeArea] : params.area_ids.length ? params.area_ids : stitchedIds;
-    await requirePublishedAreas(app,ids);
   }
+  async function outputPixels(ids:readonly string[]=outputAreaIds()) { await requirePublishedAreas(app,ids); }
   async function registration() {
     if (exportBlocked) return;
-    const exportResult = result, exportQuality = quality;
+    const exportResult = result, exportQuality = quality, exportAreas = outputAreaIds();
     let cancelled = false;
     app.cancelTask = () => { cancelled = true; cancelQuality(); app.cancelPixelsLoad?.(); };
     try {
-      const ready = await app.run('Preparing registration', async progress => exportResult ? (await outputPixels(), printExport(exportResult,exportQuality,progress,()=>cancelled || destroyed || stale || result !== exportResult)) : null);
+      const ready = await app.run('Preparing registration', async progress => exportResult ? (await outputPixels(exportAreas), printExport(exportResult,exportQuality,progress,()=>cancelled || destroyed || stale || result !== exportResult)) : null);
       const registration=ready?.summary?.registration ?? (!exportResult?.job_id ? (whole ?? sheets)?.registration : null);
       if(ready && registration && !cancelled && !destroyed && !stale) download(JSON.stringify(registration,null,1),registration.registration_file || registration.package+'_print_registration.json','application/json');
     } finally { app.cancelTask = null; }
@@ -753,17 +768,23 @@
 
   async function generate() {
     if (app.busy) return;
-    const { liveIdle } = await import('../lib/actions');
-    for (const id of stitchedIds) await liveIdle(id);
-    try {await requirePublishedAreas(app,params.area_ids.length ? params.area_ids : stitchedIds);}catch(error){app.error=String(error);return;}
-    const core = await app.core;
-    if (app.project) await core.loadProject(printProjectJson(app.project,app.spots,app.printLabels,value=>$state.snapshot(value)));
     const p = $state.snapshot(params) as LayoutParams;
-    if (!p.area_ids.length) p.area_ids = stitchedIds;
+    if (!p.area_ids.length) p.area_ids = [...stitchedIds];
+    const generationControls = controls(), generationKey = fingerprint(generationControls), session=app.core;
+    try {
+      await requirePublishedAreas(app,p.area_ids);
+      const { liveIdle } = await import('../lib/actions');
+      for (const id of p.area_ids) await liveIdle(id,app);
+    } catch(error){app.error=String(error);return;}
+    let core:Awaited<typeof session>;
+    try {
+      core=await session;
+      if(destroyed || session!==app.core || generationKey!==fingerprint())throw new Error('The layout changed while preparing. Preview it again.');
+      if(app.project)await core.loadProject(printProjectJson(app.project,app.spots,app.printLabels,value=>$state.snapshot(value)));
+    } catch(error) {app.error=String(error);return;}
+    if(destroyed || session!==app.core || generationKey!==fingerprint()) {app.error='The layout changed while preparing. Preview it again.';return;}
     sheets = null;
     whole = null;
-    const generationControls = controls();
-    const generationKey = fingerprint(generationControls);
     const r = await app.run('Laying out pages', () =>
       core.layout(p, app.grains, $state.snapshot(app.spots) as Spot[], $state.snapshot(app.labels) as Label[], $state.snapshot(publishedPrintTones(app)) as Record<string, ToneParams>),
     );
@@ -778,13 +799,13 @@
 
   async function pdf() {
     if (!result || exportBlocked) return;
-    const exportResult = result, exportQuality = quality;
+    const exportResult = result, exportQuality = quality, exportAreas = outputAreaIds();
     const core = await app.core;
     let cancelled = false;
     app.cancelTask = () => { cancelled = true; cancelQuality(); app.cancelPixelsLoad?.(); };
     try {
       await app.run('Exporting PDF', async progress => {
-        await outputPixels();
+        await outputPixels(exportAreas);
         const source = await printExport(exportResult!,exportQuality,progress,()=>cancelled || destroyed || stale || result !== exportResult);
         const bytes = source.quality ? await source.quality.pdf(progress,()=>cancelled || destroyed || stale || result !== exportResult,outputPaper()) : await core.pdf(await core.paperOutput(source.pages,outputPaper()));
         if (cancelled || destroyed || stale) throw new Error('cancelled');
@@ -798,13 +819,13 @@
     if (!result || exportBlocked) return;
     printDocument?.cleanup();
     printDocument = undefined;
-    const exportResult = result, exportQuality = quality;
+    const exportResult = result, exportQuality = quality, exportAreas = outputAreaIds();
     let cancelled = false;
     app.cancelTask = () => { cancelled = true; cancelQuality(); app.cancelPixelsLoad?.(); };
     try {
       const core = await app.core;
       const pages = await app.run('Preparing print quality', async progress => {
-        await outputPixels();
+        await outputPixels(exportAreas);
         return (await printExport(exportResult!,exportQuality,progress,()=>cancelled || destroyed || stale || result !== exportResult)).pages;
       });
       if (!pages || cancelled || destroyed || stale) return;
