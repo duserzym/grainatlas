@@ -379,9 +379,13 @@
       schedule();
     });
   });
+  // The size is a placeholder until the first layout; fitting to it would open
+  // the image at the wrong zoom, so the first fit belongs to the size observer.
+  let measured = false;
   $effect(() => {
     sceneKey;
     untrack(() => {
+      if (!measured) return;
       navigation.clear();
       camera.immediate(view ?? fittedView());
       ringPixels.clear();
@@ -434,7 +438,8 @@
       if (!r) return;
       const old = size;
       const next = { w: Math.max(1, r.width), h: Math.max(1, r.height) };
-      if (old.w === next.w && old.h === next.h) return;
+      if (measured && old.w === next.w && old.h === next.h) return;
+      measured = true;
       size = next;
       navigation.clear();
       camera.immediate(view ? { ...view, w: size.w, h: size.h } : fittedView());
