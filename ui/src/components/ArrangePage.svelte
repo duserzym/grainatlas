@@ -1,5 +1,8 @@
 <script lang="ts">
   import PrintPage from './PrintPage.svelte';
+  import type {PrintPageFrame} from '../lib/print-page-frame';
+  import type {PrintScreen} from '../lib/print-screen';
+  import {untrack} from 'svelte';
   import { screenPage } from '../lib/print-page-urls';
   import { bindScreenImages } from '../lib/print-screen-images';
   import PanZoom from '../lib/canvas/PanZoom.svelte';
@@ -7,16 +10,30 @@
   import type { PiecePlacement, SheetPlan, SheetStrip, StripEdit, StripKey } from '../lib/core/types';
   import { sameKey, contains, intersects, keyId, firstFreePlace } from '../lib/strip-edit';
   import { align, chosen, clampGroup, distribute, groupMove, groupRect, groupScale, pieceLabels, pieceMatrix, pieceRect, placed, snapGroup, type Guide, type Point } from '../lib/arrange';
-  let { plan, pages, urls, page=$bindable(0), selections, select, edit, snap, setSnap, undo, redo, canUndo, canRedo, automatic }: {
+  let { pageFrame, screen, plan, pages, urls, page=$bindable(0), selections, select, edit, snap, setSnap, undo, redo, canUndo, canRedo, automatic }: {
+    pageFrame?:PrintPageFrame; screen?:PrintScreen|null;
     plan:SheetPlan; pages:string[]; urls:string[]; page?:number; selections:StripKey[]; select:(keys:StripKey[])=>void;
     edit:(e:StripEdit,destination?:number)=>void; snap:boolean; setSnap:(v:boolean)=>void;
     undo:()=>void;redo:()=>void;canUndo:boolean;canRedo:boolean;automatic:()=>void;
   }=$props();
   let paper = $state<SVGSVGElement>();
+  let prepared=$state.raw<{svg:string;source:string;page:number;plan:SheetPlan;owner?:PrintScreen}|null>(null);
+  $effect(() => {
+    const source=pages[page],index=page,layout=plan,owner=screen ?? screenPage(urls[page])?.screen;
+    if(!source)return;
+    const install=(svg:string)=>{prepared={svg,source,page:index,plan:layout,owner};if(owner)untrack(()=>pageFrame?.remember(`<style>:host{display:block}svg{display:block;width:100%;height:100%}</style>${svg}`,owner,`Page ${index+1}`));};
+    const cached=owner?.resolved(source);
+    if(cached!==undefined){install(cached);return;}
+    if(!owner){if(!/grainatlas-(band|frame):|data-print-deferred-sheet=/.test(source))install(source);return;}
+    let cancelled=false;
+    void owner.complete(source).then(svg=>{if(!cancelled)install(svg);}).catch(error=>{if(!cancelled)owner.fail(error);});
+    return ()=>{cancelled=true;};
+  });
+  const pageReady=$derived(prepared?.source===pages[page] && prepared?.plan===plan);
   $effect(() => {
     // Rebind after page/transform markup changes; pixel arrivals never rebuild it.
     svg;
-    const owner = screenPage(urls[page])?.screen;
+    const owner = prepared?.owner;
     if (paper && owner) return bindScreenImages(paper,owner);
   });
   const PX=6;
@@ -28,14 +45,15 @@
   type Drag={ start:Point; current:Point; screen:Point; strips:SheetStrip[]; corner?:number; box:boolean; moved:boolean; add:boolean };
   let drag=$state<Drag|null>(null);
   const strips=$derived(plan.strips.filter(s=>!s.hidden&&s.sheet===page));
+  const displayedStrips=$derived.by(()=>{const frame=prepared;return frame?.plan.strips.filter(s=>!s.hidden&&s.sheet===frame.page) ?? [];});
   const selected=$derived(chosen(plan,selections).filter(s=>s.sheet===page));
   const labels=$derived(pieceLabels(plan.strips));
   const selectionLabel=$derived(selected.length===1?labels.get(keyId(selected[0].key))??'':`${selected.length} pieces selected`);
-  const shown=$derived.by(()=>{const ps=new Map(preview.map(p=>[keyId(p.strip),p]));return strips.map(s=>{const p=ps.get(keyId(s.key));return p?placed(s,p):s;});});
+  const shown=$derived.by(()=>{const ps=new Map((pageReady?preview:[]).map(p=>[keyId(p.strip),p]));return displayedStrips.map(s=>{const p=ps.get(keyId(s.key));return p?placed(s,p):s;});});
   const group=$derived(groupRect(shown.filter(s=>selections.some(k=>sameKey(k,s.key)))));
   // Keep the renderer's exact imagery, labels, reference circles and geometry.
   const svg=$derived.by(()=>{
-    const doc=new DOMParser().parseFromString(pages[page]??'<svg/>','image/svg+xml');
+    const doc=new DOMParser().parseFromString(prepared?.svg??'<svg/>','image/svg+xml');
     const pieces:Record<string,string>={};
     for(const g of doc.querySelectorAll('g[data-piece]')) { pieces[g.getAttribute('data-piece')!]=g.innerHTML; g.remove(); }
     return {header:doc.documentElement.innerHTML,pieces};
@@ -98,7 +116,7 @@
 </script>
 
 <div class="arrange-view">
-  <div class="toolbar glass" data-testid="arrange-toolbar" data-ui>
+  <div class="toolbar glass" data-testid="arrange-toolbar" data-ui inert={!pageReady}>
     <div class="row">
       <button onclick={autoArrange}>Auto-arrange</button><select aria-label="Auto-arrange scope" bind:value={scope}><option value="all">All pieces</option><option value="selected">Selected</option><option value="unselected">Unselected</option></select>
       <button aria-pressed={snap} onclick={()=>setSnap(!snap)}>Snap {snap?'on':'off'}</button>
@@ -112,16 +130,17 @@
   <div class="workspace">
     <nav class="thumbs" aria-label="Print pages" data-ui>{#each urls as url,i}<button data-testid="page-thumb" data-sheet={i} aria-label="Page {i+1}" aria-current={page===i?'page':undefined} onclick={()=>{page=i;select([]);}}><PrintPage src={url} alt="" class="thumbnail"/><span>{i+1}</span></button>{/each}</nav>
     <div class="paper-view">
-      <PanZoom bind:this={view} w={plan.paper_mm[0]*PX} h={plan.paper_mm[1]*PX} fitKey={plan.paper_mm.join(',')} label="Arrange pieces" gestures={{onpress:press,ondrag:update,onrelease:release,oncancel:cancel,canNudge:()=>false}}>
-        <svg bind:this={paper} data-testid="page" width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} viewBox={`0 0 ${plan.paper_mm.join(' ')}`} xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, sans-serif" aria-label="Print sheet">
+      <PanZoom bind:this={view} w={plan.paper_mm[0]*PX} h={plan.paper_mm[1]*PX} fitKey={plan.paper_mm.join(',')} label="Arrange pieces" gestures={{onpress:p=>pageReady?press(p):true,ondrag:p=>{if(pageReady)update(p);},onrelease:p=>{if(pageReady)release(p);},oncancel:cancel,canNudge:()=>false}}>
+        {#if prepared}
+        <svg bind:this={paper} data-testid="page" data-print-ready={pageReady} aria-busy={!pageReady} width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} viewBox={`0 0 ${prepared.plan.paper_mm.join(' ')}`} xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, sans-serif" aria-label={pageReady?`Page ${page+1}`:`Page ${prepared.page+1}; preparing Page ${page+1}`}>
           {@html svg.header}
           {#each shown as s,i (keyId(s.key))}
-            {@const original=strips[i]}
+            {@const original=displayedStrips[i]}
             <g data-piece={keyId(s.key)} transform={`matrix(${pieceMatrix(s).join(' ')})`}><g transform={`translate(${-original.origin_mm[0]} ${-original.origin_mm[1]})`}>{@html svg.pieces[keyId(s.key)]??''}</g></g>
             {@const r=pieceRect(s)}
             <rect data-strip={keyId(s.key)} data-testid="strip-block" class="block" class:selected={selections.some(k=>sameKey(k,s.key))} x={r[0]} y={r[1]} width={r[2]-r[0]} height={r[3]-r[1]}/>
           {/each}
-          {#if selected.length}
+          {#if pageReady && selected.length}
             {@const labelWidth=Math.min(plan.paper_mm[0]-8,selectionLabel.length*1.5+4)}
             {@const labelX=Math.max(4,Math.min(group[0],plan.paper_mm[0]-labelWidth-4))}
             <g class="selection-readout" data-testid="piece-selection-readout" transform={`translate(${labelX} ${Math.max(1,group[1]-7)})`}>
@@ -134,8 +153,11 @@
           {#if drag?.box&&drag.moved}<rect class="box" x={Math.min(drag.start[0],drag.current[0])} y={Math.min(drag.start[1],drag.current[1])} width={Math.abs(drag.current[0]-drag.start[0])} height={Math.abs(drag.current[1]-drag.start[1])}/>{/if}
           {#each guides as g}<line data-testid="snap-guide" class="guide" x1={g.axis===0?g.at:0} x2={g.axis===0?g.at:plan.paper_mm[0]} y1={g.axis===1?g.at:0} y2={g.axis===1?g.at:plan.paper_mm[1]}/>{/each}
         </svg>
+        {:else}
+          <PrintPage frame={pageFrame} src={urls[page]} alt="Page {page+1}" width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} data-testid="page"/>
+        {/if}
       </PanZoom>
-      <div class="tools glass" data-ui><button aria-label="Zoom out" title="Zoom out" onclick={()=>view.zoomBy(1/1.5)}>−</button><button aria-label="Zoom in" title="Zoom in" onclick={()=>view.zoomBy(1.5)}>+</button><button onclick={()=>view.fitAll()} title="Fit" aria-label="Fit">Fit</button><span class="small">{page+1} / {urls.length}</span></div>
+      <div class="tools glass" data-ui><button aria-label="Zoom out" title="Zoom out" onclick={()=>view.zoomBy(1/1.5)}>−</button><button aria-label="Zoom in" title="Zoom in" onclick={()=>view.zoomBy(1.5)}>+</button><button onclick={()=>view.fitAll()} title="Fit" aria-label="Fit">Fit</button><span class="small">{page+1} / {urls.length}{pageReady?'':' (preparing)'}</span></div>
       {#if hint}<p class="hint glass small" role="status">{hint}</p>{/if}
     </div>
   </div>

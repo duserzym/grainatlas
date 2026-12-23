@@ -36,10 +36,10 @@
     const state=current(),owner=printAhead(state),screen=state.screen;
     // A cleanup sees the values from before the change, so it would throw the
     // ticket away on the very click that claims it. Decide here instead.
-    if(prepared && prepared!==state){printAhead(prepared).clear();cancelWarmOpening(prepared);}
+    if(prepared && prepared!==state){printAhead(prepared).clear();cancelWarmOpening(prepared,true);}
     prepared=state;
-    if(screen==='layout')return; // Foreground claims the existing ticket.
-    if(screen!=='canvas' || !state.project || state.readOnly || state.loadingProject || state.busy) {owner.clear();cancelWarmOpening(state);return;}
+    if(screen==='layout' && state.project && !state.readOnly && !state.loadingProject)return; // Foreground claims the existing ticket.
+    if(screen!=='canvas' || !state.project || state.readOnly || state.loadingProject || state.busy) {owner.clear();cancelWarmOpening(state,true);return;}
     // Layout validates this retained result when it is mounted again. Do not
     // start a duplicate engine job during a short visit to Canvas.
     if(printCache.has(String(state.id)))return;

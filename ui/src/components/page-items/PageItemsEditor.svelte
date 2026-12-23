@@ -57,7 +57,12 @@
   const selectionBounds = $derived(bounds([...chosen.filter(movable), ...selectedBands.map(i => ({ ...i, ...draft[i.id] }))].filter(i => i.kind !== 'marks')));
   const key = $derived(measured?.key ?? '');
   const layers = $derived(measured ? separatePage(result.pages[page], itemPages(result).find(p => p.sheet === page + 1) ?? measured) : null);
-  $effect(() => { onbackground(layers?.separated ? layers.background : null, result.pages[page]); });
+  let releaseBackground=()=>{};
+  $effect(() => {
+    const notify=onbackground,source=result.pages[page];
+    notify(layers?.separated ? layers.background : null, source);
+    releaseBackground=()=>notify(null,source);
+  });
   const basePage = $derived(livePage);
   const pageFieldValues = $derived(Object.assign({}, ...(measured?.items ?? []).map(item => fieldValues(item))));
   export function status() { return editing ? 'Enter adds a line; Cmd/Ctrl+Enter or click outside finishes; Escape cancels.' : selected.length ? 'Drag to move; double-click text to edit; arrows nudge; Escape clears.' : ''; }
@@ -146,7 +151,7 @@
     document.addEventListener('keydown', key, true);
     return () => { cancelAnimationFrame(toolbarFrame); window.removeEventListener('keydown', modifiers, true); window.removeEventListener('keyup', modifiers, true); window.removeEventListener('blur', clearModifiers); window.removeEventListener('wheel', scheduleToolbar); window.removeEventListener('pointermove', scheduleToolbar); window.removeEventListener('scroll', scheduleToolbar, true); window.removeEventListener('resize', scheduleToolbar); inspector.remove(); toolbarHost.remove(); document.removeEventListener('keydown', key, true); };
   });
-  onDestroy(() => { disposed = true; sequence++; clearTimeout(previewTimer); onbackground(null, result.pages[page]); onbandpreview([], [0,0]); });
+  onDestroy(() => { disposed = true; sequence++; clearTimeout(previewTimer); releaseBackground(); onbandpreview([], [0,0]); });
   function save(next: PrintItems, actions: StripEdit[] = []) {
     if (unreadable || app.readOnly || (!actions.length && JSON.stringify(next) === JSON.stringify(data))) return;
     desired=next;

@@ -26,5 +26,8 @@ it('screen pages share synthetic handles without SVG blobs; legacy pages retain 
   const key=createScreenPage('<svg><image href="grainatlas-frame:0"/></svg>',owner);
   expect(key).toMatch(/^grainatlas-page:/);expect(create).not.toHaveBeenCalled();expect(screenPage(key)?.screen).toBe(owner);
   revokeScreenPage(key);expect(screenPage(key)).toBeUndefined();
+  const deferred=createScreenPage('<svg data-print-deferred-sheet="2"/>',owner);
+  expect(deferred).toMatch(/^grainatlas-page:/);expect(create).not.toHaveBeenCalled();
+  expect(screenPage(deferred)?.screen).toBe(owner);revokeScreenPage(deferred);
   const old=createScreenPage('<svg/>');expect(old).toMatch(/^blob:/);revokeScreenPage(old);create.mockRestore();
 });

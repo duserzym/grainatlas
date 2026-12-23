@@ -51,7 +51,9 @@ for(const action of ['findGrains','findMissedGrains'])test(`${action} waits only
 
 test('pixel idle work resumes after every input even with no grains or an already retained preview',async()=>{
   const component=readFileSync(new URL('../components/PrintAhead.svelte',import.meta.url),'utf8');
-  const effect=component.slice(component.indexOf('  $effect('),component.indexOf('  $effect(',component.indexOf('  $effect(')+1));
+  const script=component.slice(component.indexOf('>')+1,component.indexOf('</script>'));
+  const tree=ts.createSourceFile('PrintAhead.ts',script,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const effect=tree.statements.find(n=>ts.isExpressionStatement(n)&&n.expression.expression?.getText(tree)==='$effect'&&n.getText(tree).includes('loadRemainingPublished')).getText(tree);
   for(const grains of [{},{a:[{id:'invented'}]}]){
     const app={screen:'canvas',remote:{atlas:{}},readOnly:false,loadingProject:false,busy:false,grains,areaId:'a'},doc=new EventTarget(),win=new EventTarget(),timers=new Map(),signals=[];
     let seq=0,cleanup;

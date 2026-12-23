@@ -1,5 +1,7 @@
 <script lang="ts">
   import {idlePrintNotices} from '../lib/print-notices';
+  import {idlePrintNeighbours} from '../lib/print-neighbours';
+  import {PrintPageFrame} from '../lib/print-page-frame';
   import { printPreview, focusPrintPreview } from '../lib/print-preview';
   import { printExport } from '../lib/print-export';
   import { defaultPrintSheet } from '../lib/print-defaults';
@@ -258,6 +260,8 @@
   let pageIdx = $state(0);
   let urls = $state<string[]>([]);
   let visibleUrl = $state('');
+  const pageFrame=new PrintPageFrame();
+  let pageReady=$state(false);
   let thumbnailUrls = new Map<number,string>();
   let thumbnailError = $state('');
   let thumbnailRetry = $state(0);
@@ -387,6 +391,7 @@
   restoreCached();
   watchQuality();
   onDestroy(() => {
+    pageFrame.clear();
     clearTimeout(displayTimer); displayRequest++;
     for(const [index,url] of thumbnailUrls)if(urls[index]!==url)URL.revokeObjectURL(url);
     printDocument?.cleanup();
@@ -490,11 +495,18 @@
       }
       screenRevision++;
     }));
-    return ()=>{cancelled=true;owner.stop();};
+    // Only this callback belongs to the effect. The replacement may still be
+    // joining the same page request; stop belongs to Cancel and destruction.
+    return ()=>{cancelled=true;};
   });
   $effect(() => screen?.subscribe(()=>screenRevision++));
   const noticesPaused=$derived(!!screenState?.stopped || !!screenState?.error);
   const sharpPageReady=$derived.by(()=>{screenRevision;return !!screen?.sharpReady(pageIdx);});
+  $effect(()=>{
+    screenRetry;
+    if(!screen || noticesPaused || !sharpPageReady || pending || app.busy || openingState.busy || !result)return;
+    return idlePrintNeighbours(screen,result.pages,pageIdx);
+  });
   $effect(()=>{
     screenRetry;
     if(!screen || noticesPaused || !sharpPageReady || pending || app.busy || openingState.busy || !result)return;
@@ -1185,21 +1197,21 @@
     <div class="preview-paper">
     {#if sheets && automaticPlan && editorControls && isSheetsStyle(style) && sheetMode === 'grains'}
 
-        <StripEditor placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
+        <StripEditor {pageFrame} {screen} placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
 
     {/if}
     {#if result && visibleUrl && !stripEditing}
       {@const pw = result.paper_mm[0] * PX_PER_MM}
       {@const ph = result.paper_mm[1] * PX_PER_MM}
       <PanZoom bind:this={panzoom} w={pw} h={ph} fitKey={result.paper_mm.join(',')} label="Page preview">
-        <PrintPage class="page" src={visibleUrl} alt="Page {pageIdx + 1}" width={pw} height={ph} data-testid="page" />
+        <PrintPage frame={pageFrame} onready={v=>pageReady=v} class="page" src={visibleUrl} alt="Page {pageIdx + 1}" width={pw} height={ph} data-testid="page" />
         {#if style === 'spots' && moveLabels}
           <SpotLabelOverlay report={visibleLabelReports.find(p => p.sheet === pageIdx + 1)} paper={result.paper_mm} pixelsPerMM={PX_PER_MM} onpin={savePin} />
         {/if}
       </PanZoom>
       <div class="pager glass" data-ui inert={openingState.busy}>
         <button class="icon" aria-label="Previous page" title="Previous page" disabled={pageIdx === 0} onclick={() => pageIdx--}>‹</button>
-        <span class="num">{pageIdx + 1} / {result.pages.length}</span>
+        <span class="num" aria-live="polite">{pageIdx + 1} / {result.pages.length}{pageReady ? '' : ' (preparing)'}</span>
         <button class="icon" aria-label="Next page" title="Next page" data-testid="next-page" disabled={pageIdx >= result.pages.length - 1} onclick={() => pageIdx++}>›</button>
         <button class="icon" title="Zoom out" aria-label="Zoom out" onclick={() => panzoom?.zoomBy(1 / 1.5)}>−</button>
         <button class="icon" title="Zoom in" aria-label="Zoom in" onclick={() => panzoom?.zoomBy(1.5)}>+</button>

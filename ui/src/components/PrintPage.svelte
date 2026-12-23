@@ -1,23 +1,37 @@
 <script lang="ts">
   import {isCancellation} from '../lib/cancellation';
-  import {onDestroy} from 'svelte';
+  import {onDestroy,untrack} from 'svelte';
+  import type {PrintScreen} from '../lib/print-screen';
+  import type {PrintPageFrame} from '../lib/print-page-frame';
   import { bindScreenImages } from '../lib/print-screen-images';
   import { screenPage } from '../lib/print-page-urls';
-  let { src, width, height, alt = '', class: className = '', ...attributes }: {src: string; width?: number; height?: number; alt?: string; class?: string; [key: string]: unknown} = $props();
+  import {EMPTY_PRINT_THUMBNAIL} from '../lib/print-opening-pages';
+  let { src, width, height, alt = '', frame, onready=()=>{}, class: className = '', ...attributes }: {src: string; width?: number; height?: number; alt?: string; frame?:PrintPageFrame; onready?:(ready:boolean)=>void; class?: string; [key: string]: unknown} = $props();
   let host = $state<HTMLDivElement>();
-  let ready = $state(false);
-  $effect(()=>{void src;ready=false;});
+  let ready = $state(false),shownSrc=$state(''),shownLabel=$state('');
+  const settled=$derived(ready && shownSrc===src && shownLabel===alt);
+  $effect(()=>onready(settled));
+  const label=$derived(!settled && shownLabel && shownLabel!==alt ? `${shownLabel}; preparing ${alt}` : alt);
   const entry = $derived(screenPage(src));
   const aspect = $derived(entry?.svg.match(/viewBox=["']\s*0\s+0\s+([\d.]+)\s+([\d.]+)/)?.slice(1).join(' / '));
   let releaseMounted=()=>{};
+  let mountedMarkup='',mountedScreen:PrintScreen|undefined;
   onDestroy(()=>releaseMounted());
   $effect(() => {
-    if (!host || (!entry && !alt) || !src) return;
+    if (!host || !src) return;
     // Core-generated, escaped markup. A shadow root isolates SVG ids and styles
     // between page thumbnails and allows shared blob image references.
     const root = host.shadowRoot ?? host.attachShadow({mode:'open'});
+    const requestedSrc=src,requestedLabel=alt;
+    ready=false;
+    if(!root.childNodes.length && alt) {
+      const retained=untrack(()=>frame?.mount(root));
+      if(retained){releaseMounted();releaseMounted=retained.release;shownLabel=retained.label;}
+    }
+    const committed=()=>{shownSrc=requestedSrc;shownLabel=requestedLabel;ready=true;};
     let cancelled=false;
     const sharp=!!alt;
+    if(sharp && src===EMPTY_PRINT_THUMBNAIL)return;
     if(!entry) {
       // A page switch can briefly hand us the rail's tiny PNG before Layout
       // installs its page handle. Keep the old sharp DOM through that turn.
@@ -26,11 +40,11 @@
       void (async()=>{
         const response=await fetch(src,{signal:controller.signal});
         if(!response.ok)throw new Error(`Print page: ${response.status}`);
-        if(response.headers.get('content-type')?.startsWith('image/png'))return;
+        if(sharp && response.headers.get('content-type')?.startsWith('image/png'))return;
         const image=new Image();image.alt=alt;image.src=src;await image.decode();
         if(cancelled)return;
         const style=document.createElement('style');style.textContent=':host{display:block}img{width:100%;height:100%;display:block}';
-        root.replaceChildren(style,image);releaseMounted();releaseMounted=()=>{};ready=true;
+        root.replaceChildren(style,image);releaseMounted();releaseMounted=()=>{};mountedMarkup='';mountedScreen=undefined;committed();
       })().catch(error=>{
         if(cancelled || isCancellation(error))return;
         const notice=document.createElement('p');notice.setAttribute('role','alert');notice.textContent=`Print page could not load: ${error instanceof Error ? error.message : String(error)}`;root.append(notice);
@@ -42,29 +56,35 @@
     const staged=document.createElement('div');
     // The rail paints a separate small page, never a second editable label.
     const decorative=(svg:string)=>svg.replace(/\sdata-spot-label(?:-box)?=(?:"[^"]*"|'[^']*')/g,'');
-    if(!sharp)staged.innerHTML=`<style>:host{display:block}svg{width:100%;height:100%;display:block}image{image-rendering:auto}</style>${decorative(entry.svg)}`;
-    const show=async()=>{
-      if(sharp) {
-        const rect=host!.getBoundingClientRect();
-        const svg=await entry.screen.complete(entry.svg,Math.max(1600,Math.ceil(Math.max(rect.width,rect.height)*devicePixelRatio)));
-        if(cancelled)return;
-        staged.innerHTML=`<style>:host{display:block}svg{width:100%;height:100%;display:block}image{image-rendering:auto}</style>${svg}`;
-      }
+    const style='<style>:host{display:block}svg{width:100%;height:100%;display:block}image{image-rendering:auto}</style>';
+    const rect=host.getBoundingClientRect();
+    const pixels=sharp?Math.max(1600,Math.ceil(Math.max(rect.width,rect.height)*devicePixelRatio)):160;
+    const install=(svg:string)=>{
       if(cancelled)return;
+      if(svg.includes('data-print-deferred-sheet='))throw new Error('The labelled print sheet is not ready.');
+      const markup=style+(sharp?svg:decorative(svg));
+      // A deferred handle becoming a labelled handle is the same frame. Keep
+      // its DOM and subscriptions instead of parsing/binding it a second time.
+      if(markup===mountedMarkup && entry.screen===mountedScreen){committed();return;}
+      staged.innerHTML=markup;
       const release=bindScreenImages(staged,entry.screen);
       if(cancelled){release();return;}
       root.replaceChildren(...staged.childNodes);
-      ready=true;
       releaseMounted();releaseMounted=release;
+      mountedMarkup=markup;mountedScreen=entry.screen;
+      if(sharp)untrack(()=>frame?.remember(markup,entry.screen,requestedLabel));
+      committed();
     };
-    if(!root.childNodes.length) {
-      const frame=document.createElement('div');
-      frame.innerHTML=`<style>:host{display:block;background:white}svg{width:100%;height:100%;display:block}</style>${sharp?entry.svg:decorative(entry.svg)}`;
-      for(const image of frame.querySelectorAll('image'))image.remove();
-      root.replaceChildren(...frame.childNodes);
-    }
+    const show=()=>{
+      const cached=entry.screen.resolved(entry.svg,pixels);
+      if(cached!==undefined){install(cached);return Promise.resolve();}
+      return entry.screen.complete(entry.svg,pixels).then(install);
+    };
+    // A new mode mounts the already decoded current page in this same turn.
+    // Otherwise its shared last frame stays on screen until completion.
+    if(sharp)void show().catch(error=>entry.screen.fail(error));
     const observer=new IntersectionObserver(entries=>{
-      if(entries.some(e=>e.isIntersecting)) {observer.disconnect();void (sharp?show():entry.screen.pictures(entry.svg).then(show)).catch(error=>entry.screen.fail(error));}
+      if(entries.some(e=>e.isIntersecting)) {observer.disconnect();if(!sharp)void show().catch(error=>entry.screen.fail(error));}
     });
     observer.observe(host);
     let viewportTimer:ReturnType<typeof setTimeout>;
@@ -80,8 +100,4 @@
     return ()=>{cancelled=true;observer.disconnect();clearTimeout(viewportTimer);window.removeEventListener('print-viewport',sharpen);};
   });
 </script>
-{#if entry || alt}
-  <div {...{alt}} bind:this={host} data-print-ready={ready} class={className} role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>
-{:else}
-  <img {src} {width} {height} {alt} data-print-ready={ready} onload={()=>ready=true} aria-hidden={alt ? undefined : true} class={className} {...attributes} />
-{/if}
+<div {...{alt:label}} bind:this={host} data-print-ready={settled} aria-busy={!settled} class={className} role={alt ? 'img' : undefined} aria-label={label || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>

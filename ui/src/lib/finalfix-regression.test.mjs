@@ -40,17 +40,18 @@ test('foreground never discards a joined plan at a minute boundary',()=>{
 });
 test('Canvas visit does not prepare a second job while a completed layout is cached',async()=>{
  const component=readFileSync(new URL('../components/PrintAhead.svelte',import.meta.url),'utf8');
- const effect=component.slice(component.indexOf('  $effect(()=>{',component.indexOf('  $effect(()=>{')+1),component.lastIndexOf('</script>'));
+ const tree=ts.createSourceFile('PrintAhead.ts',component.split('</script>')[0].replace('<script lang="ts">',''),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const effect=tree.statements.filter(n=>ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>d.name.getText(tree)==='prepared') || ts.isExpressionStatement(n)&&(n.expression.expression?.getText(tree)==='onDestroy' || n.expression.expression?.getText(tree)==='$effect'&&n.getText(tree).includes('warmPrintOpening'))).map(n=>n.getText(tree)).join('\n');
  let warms=0;
  const state={id:73,screen:'canvas',project:{uuid:'invented',package:{name:'Invented'},areas:[{id:'a',mosaic:{}}]},grains:{a:[{}]},spots:[],printLabels:{pins:{}},readOnly:false};
  printCache.put('73',73,{},0);
- const run=new Function('current','printCache','printAhead','cancelWarmOpening','printProject','publishedPrintTones','printFileParams','defaultPrintSheet','preparationKey','warmOpeningMatches','warmPrintOpening','window','document',js(`const $effect=f=>f(),untrack=f=>f();${effect}`));
+ const run=new Function('current','printCache','printAhead','cancelWarmOpening','printProject','publishedPrintTones','printFileParams','defaultPrintSheet','preparationKey','warmOpeningMatches','warmPrintOpening','window','document',js(`const onDestroy=()=>{},$effect=f=>f(),untrack=f=>f();${effect}`));
  try{run(()=>state,printCache,()=>({clear(){}}),()=>{},()=>state.project,()=>({}),printFileParams,defaultPrintSheet,preparationKey,()=>false,()=>{warms++;},{requestIdleCallback:fn=>{fn();return 1;},addEventListener(){}},new EventTarget());assert.equal(warms,0);}finally{printCache.take('73');}
 });
 test('legacy PrintPage keeps the same alt attribute and accessible name as main',()=>{
  const page=readFileSync(new URL('../components/PrintPage.svelte',import.meta.url),'utf8');
- assert.match(page,/<div\s[^>]*\{\.\.\.\{alt\}\}/);
- assert.match(page,/aria-label=\{alt \|\| undefined\}/);
+ assert.match(page,/<div\s[^>]*\{\.\.\.\{alt:label\}\}/);
+ assert.match(page,/aria-label=\{label \|\| undefined\}/);
 });
 test('real AppState filters native and legacy cancellations centrally, retaining real failures',async()=>{
  const {current}=await import('./store.svelte.ts');const app=current();

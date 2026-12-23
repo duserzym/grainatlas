@@ -9,6 +9,7 @@ const source=readFileSync(new URL('../components/PrintPage.svelte',import.meta.u
 const code=compile(source,{filename:'PrintPage.svelte',generate:'server'}).js.code
   .replaceAll("'svelte'",JSON.stringify(import.meta.resolve('svelte')))
   .replaceAll("'svelte/internal/server'",JSON.stringify(import.meta.resolve('svelte/internal/server')))
+  .replaceAll("'../lib/print-opening-pages'",JSON.stringify(new URL('./print-opening-pages.ts',import.meta.url).href))
   .replaceAll("'../lib/cancellation'",JSON.stringify(new URL('./cancellation.ts',import.meta.url).href))
   .replaceAll("'../lib/print-screen-images'",JSON.stringify(new URL('./print-screen-images.ts',import.meta.url).href))
   .replaceAll("'../lib/print-page-urls'",JSON.stringify(new URL('./print-page-urls.ts',import.meta.url).href));
@@ -26,11 +27,11 @@ test('shared screen thumbnails are decorative; named pages keep their accessible
 const {bindScreenImages}=await import('./print-screen-images.ts');
 test('the real Arrange mount effect binds its inline SVG to the page image source',()=>{
  const source=readFileSync(new URL('../components/ArrangePage.svelte',import.meta.url),'utf8');
- const effect=source.match(/\$effect\(\(\) => \{([\s\S]*?)\n  \}\);/)[1];
+ const effect=[...source.matchAll(/\$effect\(\(\) => \{([\s\S]*?)\n  \}\);/g)].find(m=>m[1].includes('bindScreenImages(paper'))[1];
  const attrs=new Map([['href','grainatlas-band:2']]);
  const image={getAttribute:k=>attrs.get(k)??null,getAttributeNS:()=>null,setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),setAttributeNS:(_n,k,v)=>attrs.set(k,v)};
  const paper={querySelectorAll:()=>[image]},screen={image:()=> 'blob:picture',subscribeImages:()=>()=>{}};
- new Function('paper','screenPage','bindScreenImages',`const svg={},shown=[],urls=['page-key'],page=0;${effect}`)(paper,()=>({screen}),bindScreenImages);
+ new Function('paper','screenPage','bindScreenImages',`const svg={},shown=[],prepared={owner:screenPage().screen};${effect}`)(paper,()=>({screen}),bindScreenImages);
  assert.equal(attrs.get('href'),'blob:picture');
 });
 
@@ -39,11 +40,11 @@ test('a thumbnail handoff keeps the old sharp main host; legacy SVG replacement 
  const start=source.indexOf('  $effect(() => {\n    if (!host'),end=source.indexOf('</script>',start);
  assert.ok(start>=0&&end>start);
  const effect=ts.default.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.default.ScriptTarget.ESNext}}).outputText;
- const root={shown:['old sharp page'],replaceChildren(...nodes){this.shown=nodes;},append(node){this.shown.push(node);}};
+ const root={childNodes:['old sharp page'],shown:['old sharp page'],replaceChildren(...nodes){this.shown=nodes;},append(node){this.shown.push(node);}};
  const host={shadowRoot:root};let releases=0,decode,decodes=0;
  class Image {async decode(){decodes++;await new Promise(resolve=>decode=resolve);}}
  const document={createElement:()=>({setAttribute(){}})};
- const run=new Function('host','src','fetch','Image','document','release',`let entry=null,alt='Page 2',ready=false,cleanup;let releaseMounted=release;const $effect=fn=>cleanup=fn();${effect}return {cancel:()=>cleanup(),get ready(){return ready;}};`);
+ const run=new Function('host','src','fetch','Image','document','release',`let entry=null,alt='Page 2',ready=false,shownSrc='',shownLabel='',frame=null,mountedMarkup='',mountedScreen,cleanup;const EMPTY_PRINT_THUMBNAIL='',untrack=f=>f();let releaseMounted=release;const $effect=fn=>cleanup=fn();${effect}return {cancel:()=>cleanup(),get ready(){return ready;}};`);
  const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
  const tiny=run(host,'blob:tiny',async()=>new Response('tiny',{headers:{'content-type':'image/png'}}),Image,document,()=>releases++);
  await flush();assert.deepEqual(root.shown,['old sharp page']);assert.equal(decodes,0);assert.equal(tiny.ready,false);tiny.cancel();
@@ -54,10 +55,10 @@ test('a thumbnail handoff keeps the old sharp main host; legacy SVG replacement 
 
 test('the actual decorative thumbnail markup carries no main-page spot-label identity',async()=>{
  const ts=await import('typescript');
- const start=source.indexOf('    const staged=document.createElement'),end=source.indexOf('    const show=async()',start);
+ const start=source.indexOf('    const decorative='),end=source.indexOf('    const rect=',start);
  const fragment=ts.default.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.default.ScriptTarget.ESNext}}).outputText;
  const svg='<svg><text data-spot-label="invented-spot" x="2">Invented</text></svg>';
- const actual=new Function('document','entry',`const sharp=false;${fragment};return staged.innerHTML;`)({createElement:()=>({innerHTML:''})},{svg});
+ const actual=new Function('svg',`${fragment};return style+decorative(svg);`)(svg);
  assert.doesNotMatch(actual,/data-spot-label=/,'a rail thumbnail cannot become a second main-page label');
  assert.match(actual,/>Invented<\/text>/,'the thumbnail still paints its small copy');
 });

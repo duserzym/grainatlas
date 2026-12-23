@@ -123,6 +123,14 @@ export class PrintScreen {
     this.sheets.set(index,value);this.sheetCosts.set(index,cost);
   }
   page(page: number) { return this.sheets.get(page); }
+  /** A labelled, already decoded frame can mount synchronously on a mode change. */
+  resolved(svg:string,pixels=1600):string|undefined {
+    const index=this.pageIndices.get(svg);
+    const labelled=index===undefined?undefined:this.sheets.get(index);
+    if(index!==undefined && !labelled)return;
+    const frame=labelled?.svg ?? svg;
+    return !this.disposed && !frame.includes('data-print-deferred-sheet=') && bandsIn(frame).every(band=>(this.levels.get(band) ?? 0)>=pixels) ? frame : undefined;
+  }
   sharpReady(page:number) {const sheet=this.sheets.get(page);return !!sheet && bandsIn(sheet.svg).every(band=>(this.levels.get(band) ?? 0)>=1600);}
   /** An ephemeral view for editors; the original plan/registration/stats stay intact. */
   display(result: SheetResult): SheetResult {
@@ -162,22 +170,42 @@ export class PrintScreen {
     }
     for(const kind of ['band','frame']) for(const listener of this.imageListeners) listener(`grainatlas-${kind}:${band}`);
   }
-  private band(band: number, pixels: number, accept = () => true): Promise<void> {
+  private roomForPictures(reserve:number,requestedBand:number) {
+    trimHistory(reserve);
+    // Pictures held by a mounted page or its mode handoff have extra refs and
+    // cannot be evicted. Unmounted old pages can be decoded again on demand.
+    for(const key of this.images.keys()) {
+      if(pictureResidentBytes()+reserve<=PRINT_PICTURE_BUDGET)break;
+      const band=Number(key.split(':')[1]);if(band===requestedBand)continue;
+      const keys=[`grainatlas-band:${band}`,`grainatlas-frame:${band}`];
+      if(keys.some(k=>(this.images.get(k)?.refs ?? 0)>1))continue;
+      for(const k of keys) {const picture=this.images.get(k);if(picture){this.images.delete(k);this.bytes-=picture.bytes;releasePicture(picture);}}
+      this.levels.delete(band);
+    }
+  }
+  private band(band: number, pixels: number, accept = () => true, signal?:AbortSignal): Promise<void> {
     if(pixels>1600)pixels=1600*2**Math.ceil(Math.log2(pixels/1600));
     if ((this.levels.get(band) ?? 0) >= pixels) return Promise.resolve();
-    const key=`${pixels}:${band}`,pending=this.requests.get(key);if(pending)return pending;
+    const key=`${pixels}:${band}`,pending=this.requests.get(key);
+    if(pending)return pending.catch(error=>{
+      if(!isCancellation(error) || this.disposed || !accept() || signal?.aborted)throw error;
+    }).then(()=>{if(!this.disposed && accept() && (this.levels.get(band) ?? 0)<pixels)return this.band(band,pixels,accept,signal);});
     this.work.requests++;
     const epoch=this.cancelEpoch;
+    const requestSignal=signal?AbortSignal.any([signal,this.controller.signal]):this.controller.signal;
     const getPictures=async()=>{
+      requestSignal.throwIfAborted();
       const bandPlan=this.bandPlans[band];
       if(!this.crops || !bandPlan)return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band);
       const enhanced=this.enhanced;
       if(enhanced) {
-        await this.crops.requireArea?.(bandPlan.area,'Print enhancement needs full-resolution images',this.controller.signal);
+        await this.crops.requireArea?.(bandPlan.area,'Print enhancement needs full-resolution images',requestSignal);
+        requestSignal.throwIfAborted();
         return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band);
       }
       const request=this.crops.request(bandPlan.area,bandPlan.rect,bandPlan.k/pixels);
-      const image=await this.crops.provider.crop(request,this.controller.signal);
+      const image=await this.crops.provider.crop(request,requestSignal);
+      requestSignal.throwIfAborted();
       return this.core.printCropPictures(image,bandPlan.rect,this.crops.grains(bandPlan.area).map(g=>({...g,polygon_um:[]})));
     };
     const task=getPictures().then(async bytes=>{
@@ -188,9 +216,10 @@ export class PrintScreen {
       if(n>bytes.length-4)throw new Error('Invalid print preview image');
       const pictures:PrintPicture[]=[];
       const cost=(data:Uint8Array)=>data.length>=24 ? data.length+new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(16)*new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(20)*4 : 0;
-      trimHistory(cost(bytes.subarray(4,4+n))+cost(bytes.subarray(4+n)));
+      this.roomForPictures(cost(bytes.subarray(4,4+n))+cost(bytes.subarray(4+n)),band);
       try {
         pictures.push(await decodePrintPicture(bytes.subarray(4,4+n)));
+        if(this.disposed || epoch!==this.cancelEpoch || !accept()){pictures.forEach(releasePicture);return;}
         pictures.push(await decodePrintPicture(bytes.subarray(4+n)));
         this.work.decoded+=2;
         if(this.disposed || epoch!==this.cancelEpoch || !accept() || (this.levels.get(band) ?? 0)>pixels) {pictures.forEach(releasePicture);return;}
@@ -200,36 +229,52 @@ export class PrintScreen {
     this.requests.set(key,task);return task;
   }
   /** Main-page callers request their current device size, never a rough pass. */
-  async ready(svg: string, pixels = 1600, accept = () => true) {
+  async ready(svg: string, pixels = 1600, accept = () => true, signal?:AbortSignal) {
     if(this.disposed || !accept())return;
     const page=this.pageIndices.get(svg),cached=page===undefined?undefined:this.sheets.get(page);
     if(cached)svg=cached.svg;
     else if(svg.includes('data-print-deferred-sheet=')) {
       if(page===undefined)throw new Error('The deferred sheet is missing from this print job.');
-      await this.loadPage(svg,page,pixels);return;
+      await this.loadPage(svg,page,pixels,accept,signal);return;
     }
-    for(const band of bandsIn(svg)) {if(this.disposed || !accept()) return;await this.band(band,pixels,accept);}
+    for(const band of bandsIn(svg)) {if(this.disposed || !accept()) return;await this.band(band,pixels,accept,signal);}
   }
   async complete(svg: string, pixels=1600): Promise<string> {
     const page=this.pageIndices.get(svg);
     if(page===undefined){await this.ready(svg,pixels);return svg;}
     const epoch=this.cancelEpoch,value=await this.loadPage(svg,page,pixels);
-    if(this.disposed || epoch!==this.cancelEpoch)throw new Error('Print preview paused. The previous sheet is still shown.');
+    if(this.disposed || epoch!==this.cancelEpoch)throw new DOMException('Print preview cancelled or superseded','AbortError');
     return value.svg;
   }
-  private loadPage(svg: string, page: number, pixels=1600): Promise<ScreenSheet> {
-    const cached=this.sheets.get(page);
-    if(cached){this.sheets.delete(page);this.sheets.set(page,cached);return this.ready(cached.svg,pixels).then(()=>cached);}
-    const pending=this.pageRequests.get(page);if(pending)return pending.then(value=>this.ready(value.svg,pixels).then(()=>value));
+  /** Idle work shares foreground requests but stops at the next async boundary. */
+  async warm(svg:string,pixels:number,signal:AbortSignal) {
+    signal.throwIfAborted();
+    const page=this.pageIndices.get(svg);
+    if(page===undefined)await this.ready(svg,pixels,()=>!signal.aborted,signal);
+    else await this.loadPage(svg,page,pixels,()=>!signal.aborted,signal);
+    signal.throwIfAborted();
+  }
+  // Leave a third of the existing cap free for the user's next foreground page.
+  get canPrefetch(){return pictureResidentBytes()<PRINT_PICTURE_BUDGET*2/3;}
+  private loadPage(svg: string, page: number, pixels=1600, accept=()=>true, signal?:AbortSignal): Promise<ScreenSheet> {
     const epoch=this.cancelEpoch;
-    const check=()=>{if(this.disposed || epoch!==this.cancelEpoch)throw new Error('Print preview paused. The previous sheet is still shown.');};
+    const check=()=>{if(this.disposed || epoch!==this.cancelEpoch || !accept())throw new DOMException('Print preview cancelled or superseded','AbortError');};
+    const cached=this.sheets.get(page);
+    if(cached){this.sheets.delete(page);this.sheets.set(page,cached);return this.ready(cached.svg,pixels,accept,signal).then(()=>{check();return cached;});}
+    const pending=this.pageRequests.get(page);
+    if(pending)return pending.catch(error=>{
+      check();
+      if(isCancellation(error))return this.loadPage(svg,page,pixels,accept,signal);
+      throw error;
+    }).then(value=>this.ready(value.svg,pixels,accept,signal).then(()=>{check();return value;}));
     const task=(async()=>{
-      await loadFonts(this.core);check();
+      check();await loadFonts(this.core);check();
       const bytes=await this.core.printTask(this.job,'screen',page);
       check();
       const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
       // Lazy frames are present in the labelled reply, not the placeholder.
-      await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch);check();
+      if(value.svg.includes('data-print-deferred-sheet='))throw new Error(`Print sheet ${page+1} has no labelled frame. The previous sheet is still shown.`);
+      await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch && accept(),signal);check();
       if(!this.disposed) {
         this.cacheSheet(page,value,bytes.length*2);
         this.recordNotice(page,value);
@@ -250,7 +295,7 @@ export class PrintScreen {
     const hadStatus=!!this.stage || this.stopped || !!this.error;
     this.stopped = false; this.error = '';
     const cached = this.sheets.get(page);
-    if (cached) { this.stage=''; update(cached); if(hadStatus)this.notify(); return; }
+    if (cached && this.resolved(cached.svg)!==undefined) { this.stage=''; update(cached); if(hadStatus)this.notify(); return; }
     const timer = setTimeout(()=>{if(current()){this.stage=this.crops && !this.sharpReady(page) ? 'Waiting for mount images…' : `Preparing sheet ${page+1} of ${total}`;this.notify();}},150);
     try {
       const value=await this.loadPage(svg,page);

@@ -6,7 +6,7 @@ import type {Core} from './core/core';
 function fixture() {
   const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1cAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
   const bytes=new Uint8Array(4+png.length*2);new DataView(bytes.buffer).setUint32(0,png.length,true);bytes.set(png,4);bytes.set(png,4+png.length);
-  const printTask=vi.fn(async(_job:number,action:string)=>action==='screen'?new TextEncoder().encode(JSON.stringify({svg:'grainatlas-band:0 grainatlas-frame:0',items:{sheet:1}})):bytes);
+  const printTask=vi.fn(async(_job:number,action:string,_page?:number)=>action==='screen'?new TextEncoder().encode(JSON.stringify({svg:'grainatlas-band:0 grainatlas-frame:0',items:{sheet:1}})):bytes);
   return {printTask,core:{printTask} as unknown as Core};
 }
 describe('visible print images',()=>{
@@ -184,4 +184,81 @@ it('held sharp mount pictures show an explicit wait, and cancellation never beco
     screen.fail(new DOMException('Superseded page','AbortError'));expect(screen.error).toBe('');
     screen.fail(new Error('503 invented tile'));expect(screen.error).toBe('503 invented tile');
   }finally{screen.release();vi.useRealTimers();}
+});
+
+it('foreground joins a cancelled neighbour request without inheriting its cancellation',async()=>{
+  clearPrintPictureHistory();
+  const {core,printTask}=fixture(),placeholder='<svg data-print-deferred-sheet="2"/>';
+  const screen=new PrintScreen(core,1,()=>{},{pages:['first',placeholder],plan:{params:{},strips:[]}} as any);
+  let finish!:(bytes:Uint8Array<ArrayBuffer>)=>void;
+  printTask.mockImplementationOnce(()=>new Promise(resolve=>finish=resolve));
+  const controller=new AbortController(),warm=screen.warm(placeholder,1600,controller.signal).catch(error=>error);
+  try {
+    await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));
+    controller.abort(new DOMException('Input','AbortError'));
+    const foreground=screen.complete(placeholder);
+    finish(new TextEncoder().encode(JSON.stringify({svg:'grainatlas-band:0 grainatlas-frame:0'})));
+    expect((await warm).name).toBe('AbortError');
+    expect(await foreground).toContain('grainatlas-band:0');
+    expect(screen.sharpReady(1)).toBe(true);expect(screen.error).toBe('');
+    expect(printTask.mock.calls.map(c=>c[1])).toEqual(['screen','screen','sharp']);
+  }finally{screen.release();clearPrintPictureHistory();}
+});
+it('retains the old display and publishes only the last of rapid foreground page requests',async()=>{
+  const {core,printTask}=fixture();
+  const frames=new Map<number,(value:Uint8Array<ArrayBuffer>)=>void>();
+  const original=printTask.getMockImplementation()!;
+  printTask.mockImplementation((job:number,action:string,page?:number)=>action==='screen'?new Promise<Uint8Array<ArrayBuffer>>(resolve=>frames.set(page!,resolve)):original(job,action));
+  const screen=new PrintScreen(core,1),shown=vi.fn();
+  try {
+    const second=screen.show('second',1,33,shown),third=screen.show('third',2,33,shown);
+    await vi.waitFor(()=>expect(frames.size).toBe(2));
+    expect(shown).not.toHaveBeenCalled();
+    frames.get(2)!(new TextEncoder().encode(JSON.stringify({svg:'grainatlas-band:2'})));await third;
+    expect(shown).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({svg:'grainatlas-band:2'}));
+    frames.get(1)!(new TextEncoder().encode(JSON.stringify({svg:'grainatlas-band:1'})));await second;
+    expect(shown).toHaveBeenCalledTimes(1);
+  }finally{screen.release();clearPrintPictureHistory();}
+});
+it('evicts only unmounted old pictures within the existing decoded-byte cap, retaining the displayed frame',async()=>{
+  const {pictureResidentBytes,PRINT_PICTURE_BUDGET,releasePicture}=await import('./print-picture');
+  clearPrintPictureHistory();
+  // Procedurally generated PNG headers exercise reserved decoded memory in Node,
+  // whose Image decoder is absent. No real images or fixture files are used.
+  const header=(w:number,h:number)=>{const b=new Uint8Array(24),v=new DataView(b.buffer);v.setUint32(0,0x89504e47);v.setUint32(16,w);v.setUint32(20,h);return b;};
+  const image=header(1280,800),frame=header(1,1),bytes=new Uint8Array(4+image.length+frame.length);
+  new DataView(bytes.buffer).setUint32(0,image.length,true);bytes.set(image,4);bytes.set(frame,4+image.length);
+  const screen=new PrintScreen({printTask:async()=>bytes} as unknown as Core,1);
+  let held:ReturnType<PrintScreen['retain']>;
+  try {
+    await screen.ready('grainatlas-band:0');held=screen.retain('grainatlas-band:0');
+    for(let band=1;band<35;band++)await screen.ready(`grainatlas-band:${band}`);
+    expect(pictureResidentBytes()).toBeLessThanOrEqual(PRINT_PICTURE_BUDGET);
+    expect(screen.resolved('grainatlas-band:0')).toBe('grainatlas-band:0');
+    expect(screen.resolved('grainatlas-band:1')).toBeUndefined();
+    await screen.ready('grainatlas-band:1');expect(screen.resolved('grainatlas-band:1')).toBe('grainatlas-band:1');
+    expect(pictureResidentBytes()).toBeLessThanOrEqual(PRINT_PICTURE_BUDGET);
+  }finally{if(held)releasePicture(held);screen.release();clearPrintPictureHistory();}
+  expect(pictureResidentBytes()).toBe(0);
+});
+it('input aborts the actual idle crop signal and a foreground join retries with its own live signal',async()=>{
+  clearPrintPictureHistory();
+  const {core,printTask}=fixture(),pictures=await printTask(1,'sharp'),signals:AbortSignal[]=[];
+  Object.assign(core,{printCropPictures:async()=>pictures});
+  const placeholder='<svg data-print-deferred-sheet="1"/>',initial={pages:[placeholder],plan:{paper_mm:[100,100],um_per_mm:1,params:{},strips:[{area:'invented',bands:[{mosaic_rect_um:[0,0,10,10]}]}]}} as any;
+  const source={request:()=>({}),grains:()=>[],provider:{crop:async(_request:unknown,signal:AbortSignal)=>{
+    signals.push(signal);
+    if(signals.length===1)await new Promise<void>((_resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+    return {w:1,h:1,data:new Uint8Array([123])};
+  }}} as any;
+  const screen=new PrintScreen(core,1,()=>{},initial,'',null,source),controller=new AbortController();
+  const warm=screen.warm(placeholder,1600,controller.signal).catch(error=>error);
+  try {
+    await vi.waitFor(()=>expect(signals).toHaveLength(1));
+    const foreground=screen.complete(placeholder);
+    controller.abort(new DOMException('Pointer input','AbortError'));
+    expect(signals[0].aborted).toBe(true);expect((await warm).name).toBe('AbortError');
+    expect(await foreground).toContain('grainatlas-band:0');expect(signals).toHaveLength(2);expect(signals[1].aborted).toBe(false);
+    expect(screen.sharpReady(0)).toBe(true);expect(screen.error).toBe('');
+  }finally{screen.release();clearPrintPictureHistory();}
 });

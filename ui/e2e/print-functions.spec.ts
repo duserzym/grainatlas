@@ -31,7 +31,7 @@ async function observe(page:Page) {
         return {key:image.getAttribute('data-screen-image'),href,width,height,deviceWidth:r.width*devicePixelRatio,deviceHeight:r.height*devicePixelRatio,
           density:Math.min(width/Math.max(1,r.width*devicePixelRatio),height/Math.max(1,r.height*devicePixelRatio))};
       });
-      w.__printFrames.push({function:w.__printFunction,at:now,gap:now-previous,present:!!page,empty:!!document.querySelector('[data-testid="empty-page-offer"]'),images:samples});
+      w.__printFrames.push({function:w.__printFunction,at:now,gap:now-previous,present:!!page,ready:page?.getAttribute('data-print-ready'),label:page?.getAttribute('alt')??page?.getAttribute('aria-label'),deferred:!!root?.querySelector('[data-print-deferred-sheet]'),empty:!!document.querySelector('[data-testid="empty-page-offer"]'),images:samples});
       previous=now;requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
@@ -68,7 +68,7 @@ test('functions keep decoded sharp pictures and answer without a 200 ms frame bl
   await action(page,'grain numbers',()=>page.getByTestId('grain-numbers').click());
   for(const name of ['Zoom in','Zoom out','Fit'])await action(page,name,()=>page.getByRole('button',{name,exact:true}).click());
   await action(page,'Arrange',()=>page.getByTestId('arrange-mode').click());
-  await action(page,'select piece',()=>page.getByTestId('strip-block').first().click());
+  await action(page,'select piece',()=>clickBand(page,page.getByTestId('strip-block').first()));
   for(const key of ['ArrowRight','ArrowDown','ArrowLeft','ArrowUp','Escape'])await action(page,`keyboard ${key}`,()=>page.keyboard.press(key));
   for(const key of ['ControlOrMeta+z','ControlOrMeta+Shift+z'])await action(page,key,()=>page.keyboard.press(key));
   await finishObservation(page,testInfo);
@@ -81,6 +81,7 @@ async function finishObservation(page:Page,testInfo:TestInfo) {
   for(const frame of output.frames) {
     if(frame.gap>200)failures.push(`${frame.function}: blocked ${frame.gap.toFixed(1)} ms`);
     if(!frame.present||(!frame.images.length&&!frame.empty))failures.push(`${frame.function}: blank page`);
+    if(frame.deferred)failures.push(`${frame.function}: deferred placeholder shown`);
     for(const image of frame.images) {
       if(!image.href.startsWith('blob:')||!image.width||!image.height)failures.push(`${frame.function}: missing decoded ${image.key}`);
       // The frame is an intentionally constant 1×1 background swatch. Its
@@ -113,9 +114,31 @@ async function number(page:Page|import('@playwright/test').Locator,label:string,
 }
 async function drag(page:Page,target:import('@playwright/test').Locator,dx:number,dy:number,cancel=false) {
   const box=await target.boundingBox();if(!box)throw Error('Missing drag handle');
-  const x=box.x+box.width/2,y=box.y+box.height/2;
+  const {x,y}=await target.getAttribute('data-testid')==='strip-block'?await freeBandPoint(target):{x:box.x+box.width/2,y:box.y+box.height/2};
   await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y+dy,{steps:12});
   if(cancel)await page.keyboard.press('Escape');await page.mouse.up();
+}
+// Spot circles and text boxes are real interactive items above the band. Choose
+// the centre of a free rectangle bounded by their boxes, then verify the hit.
+async function freeBandPoint(target:import('@playwright/test').Locator) {
+  return target.evaluate(el=>{
+    const band=el.getBoundingClientRect(),key=el.closest('[data-strip]')?.getAttribute('data-strip');
+    const left=Math.max(0,band.left)+2,right=Math.min(innerWidth,band.right)-2,top=Math.max(0,band.top)+2,bottom=Math.min(innerHeight,band.bottom)-2;
+    const boxes=[...document.querySelectorAll('[data-testid="page-item"], [data-item-handle], [data-edge], [data-corner], [data-grain]')].map(n=>n.getBoundingClientRect()).filter(r=>r.width && r.height && r.left<right && r.right>left && r.top<bottom && r.bottom>top);
+    const xs=[left,right,...boxes.flatMap(r=>[Math.max(left,r.left-2),Math.min(right,r.right+2)])].sort((a,b)=>a-b);
+    const ys=[top,bottom,...boxes.flatMap(r=>[Math.max(top,r.top-2),Math.min(bottom,r.bottom+2)])].sort((a,b)=>a-b);
+    const cells=xs.slice(1).flatMap((x,i)=>ys.slice(1).map((y,j)=>({x:(x+xs[i])/2,y:(y+ys[j])/2,area:(x-xs[i])*(y-ys[j])}))).sort((a,b)=>b.area-a.area);
+    for(const p of cells) {
+      if(p.area<=0 || boxes.some(r=>p.x>=r.left-1&&p.x<=r.right+1&&p.y>=r.top-1&&p.y<=r.bottom+1))continue;
+      const hit=document.elementFromPoint(p.x,p.y);
+      if(hit?.closest('[data-strip]')?.getAttribute('data-strip')===key && !hit.closest('[data-page-item], [data-item-handle], [data-edge], [data-corner], [data-grain]'))return {x:p.x,y:p.y};
+    }
+    throw Error(`Band ${key} has no unobstructed point`);
+  });
+}
+async function clickBand(page:Page,target:import('@playwright/test').Locator) {
+  const point=await freeBandPoint(target);await page.mouse.click(point.x,point.y);
+  await expect(target).toHaveClass(/selected/);
 }
 
 test('settings, templates, details, brightness and exports retain each sharp frame',async({page,context},testInfo)=>{
@@ -165,8 +188,11 @@ test('all item editing families keep sharp crops with only item work',async({pag
 test('strip, grain, page, lock, crop, scale and undo families keep sharp crops',async({page,context},testInfo)=>{
   test.setTimeout(300_000);await openObserved(page,context);
   await action(page,'Edit strips',()=>page.getByTestId('edit-strips').click());
-  const band=page.getByTestId('strip-block').first();
-  await action(page,'Select band',()=>band.click());
+  const key=await page.getByTestId('strip-block').first().evaluate(el=>el.closest('[data-strip]')!.getAttribute('data-strip'));
+  // Row/order operations must keep addressing this band, rather than whichever
+  // band happens to become first after Band later or Row below.
+  const band=page.locator(`[data-strip=${JSON.stringify(key)}] [data-testid="strip-block"]`);
+  await action(page,'Select band',()=>clickBand(page,band));
   await action(page,'Snap',()=>page.getByTestId('layout-snap').click());
   await action(page,'Strip label',async()=>{const field=page.getByLabel('Strip label',{exact:true});await field.fill('Invented band');await field.press('Tab');});
   await action(page,'Band drag',()=>drag(page,band,12,8));
