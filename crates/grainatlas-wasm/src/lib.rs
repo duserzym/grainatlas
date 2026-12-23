@@ -303,6 +303,24 @@ impl Session {
         self.0.print_plan_preview(plan, edits, grains, tone).map_err(err)
     }
     /// Screen-only frames; existing preview methods retain their embedded-image contract.
+    pub fn print_plan_delta_from(&self,plan:&str,edits:&str,grains:&str,tone:&str,from:usize)->Result<String,JsError>{
+        self.0.print_plan_delta_from(plan,edits,grains,tone,None,from).map_err(err)
+    }
+    pub fn print_plan_lazy_from(&self,plan:&str,edits:&str,grains:&str,tone:&str,page:usize,from:usize)->Result<String,JsError>{
+        self.0.print_plan_delta_from(plan,edits,grains,tone,Some(page),from).map_err(err)
+    }
+    pub fn print_sheets_lazy(&self,params:&str,grains:&str,tone:&str,edits:&str,page:usize)->Result<String,JsError>{
+        self.0.print_sheets_lazy(params,grains,tone,edits,page,&grainatlas_core::Ctl::NONE).map_err(err)
+    }
+    pub fn print_plan_lazy(&self,plan:&str,edits:&str,grains:&str,tone:&str,page:usize)->Result<String,JsError>{
+        self.0.print_plan_lazy(plan,edits,grains,tone,page).map_err(err)
+    }
+    pub fn print_sheets_delta(&self, params:&str, grains:&str, tone:&str, edits:&str)->Result<String,JsError> {
+        self.0.print_sheets_delta(params,grains,tone,edits,&grainatlas_core::Ctl::NONE).map_err(err)
+    }
+    pub fn print_plan_delta(&self, plan:&str, edits:&str, grains:&str, tone:&str)->Result<String,JsError> {
+        self.0.print_plan_delta(plan,edits,grains,tone).map_err(err)
+    }
     pub fn print_sheets_open(&self, params: &str, grains: &str, tone: &str, edits: &str) -> Result<String, JsError> {
         self.0.print_sheets_open(params, grains, tone, edits).map_err(err)
     }

@@ -321,8 +321,8 @@ fn incremental_replay_matches_full_for_240_random_sequences_with_undo() {
         for step in 0..16 {
             seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);
             let strip=&base.strips[(seed as usize>>8)%base.strips.len()];
-            if seed%7==0 && !edits.is_empty() {redo.push(edits.pop().unwrap());}
-            else if seed%11==0 && !redo.is_empty(){edits.push(redo.pop().unwrap());}
+            if seed.is_multiple_of(7) && !edits.is_empty() {redo.push(edits.pop().unwrap());}
+            else if seed.is_multiple_of(11) && !redo.is_empty(){edits.push(redo.pop().unwrap());}
             else {
                 let edit=match (seed>>16)%15 {
                     0=>sheets::StripEdit::Label{strip:strip.key.clone(),text:format!("Invented {sequence}-{step}")},
@@ -429,4 +429,143 @@ fn local_item_functions_do_not_cut_replay_encode_or_touch_other_pages() {
         assert_eq!((work.item_pages,work.label_pages,work.crops,work.edits_applied,work.images_encoded),(1,0,0,0,0),"{work:?}");
     }
     assert_eq!(before,session.project_json().unwrap());
+}
+
+#[test]
+fn frame_cache_matches_complete_for_edits_undo_redo_and_all_templates() {
+    for template in ["strip","header","side","corner","bottom"] {
+        let (session,project)=support::print_edit();
+        let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+        let params=serde_json::json!({"planner_version":3,"template":template,"um_per_mm":3,"printed":"fixed"}).to_string();
+        let base:serde_json::Value=serde_json::from_str(&session.print_sheets_delta(&params,&grains,"{}","",&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+        let mut merged=base.clone();
+        let plan=base["plan"].to_string();let strip=&base["plan"]["strips"][0];
+        let mut edits=vec![];
+        for step in 0..24 {
+            if step%5==4 {edits.pop();} else {edits.push(serde_json::json!({"op":"label","strip":strip["key"],"text":format!("Invented {step}")}));}
+            let edits=serde_json::to_string(&edits).unwrap();
+            print_work::take();
+            let mut delta:serde_json::Value=serde_json::from_str(&session.print_plan_delta(&plan,&edits,&grains,"{}").unwrap()).unwrap();
+            let work=print_work::take();
+            assert_eq!(work.outline_parses,0,"unchanged outlines must be shared: {work:?}");
+            let complete:serde_json::Value=serde_json::from_str(&session.print_plan_open(&plan,&edits,&grains,"{}").unwrap()).unwrap();
+            for field in ["pages","items"] {for (i,v) in delta[field].as_array_mut().unwrap().iter_mut().enumerate(){if v.is_null(){*v=merged[field][i].clone();}}}
+            delta.as_object_mut().unwrap().remove("page_delta");
+            for field in ["plan","pages","items","registration","stats","audit","problems","left_off","dropped"] {
+                assert_eq!(delta[field],complete[field],"{template}, step {step}, {field}, {work:?}");
+            }
+            let changed=(0..complete["pages"].as_array().unwrap().len()).filter(|&i| {
+                let strips=|v:&serde_json::Value|v["plan"]["strips"].as_array().unwrap().iter().filter(|s|s["sheet"]==i).cloned().collect::<Vec<_>>();
+                merged["plan"]["sheet_bodies"][i]!=complete["plan"]["sheet_bodies"][i] || strips(&merged)!=strips(&complete)
+            }).count().max(1);
+            assert!(work.item_pages<=changed,"one sheet of work per changed geometry sheet: {template}, {step}, changed {changed}, {work:?}");
+            assert!(work.validation_pages<=changed,"one sheet of validation per changed geometry sheet: {template}, {step}, changed {changed}, {work:?}");
+            merged=delta;
+        }
+    }
+}
+
+#[test]
+fn lazy_frames_keep_all_geometry_warnings_and_exports_without_changing_records() {
+    let (session,project)=support::print_edit();let before=session.project_json().unwrap();
+    let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+    let params=r#"{"planner_version":3,"template":"strip","um_per_mm":3,"printed":"fixed","spots":"placed"}"#;
+    let complete:serde_json::Value=serde_json::from_str(&session.print_sheets_open(params,&grains,"{}","").unwrap()).unwrap();
+    print_work::take();
+    let lazy:serde_json::Value=serde_json::from_str(&session.print_sheets_lazy(params,&grains,"{}","",0,&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+    let work=print_work::take();assert_eq!(work.item_pages,1,"{work:?}");assert_eq!(work.frame_pages,1,"{work:?}");
+    for field in ["plan","registration","stats","audit","problems","left_off","dropped"] {assert_eq!(complete[field],lazy[field],"{field}");}
+    assert_eq!(complete["pages"][0],lazy["pages"][0]);
+    assert_eq!(complete["pages"].as_array().unwrap().len(),lazy["pages"].as_array().unwrap().len());
+    for (i,page) in lazy["pages"].as_array().unwrap().iter().enumerate().skip(1) {
+        assert!(page.as_str().unwrap().contains("data-print-deferred-sheet"));
+        assert_eq!(lazy["items"][i]["warnings"],complete["items"][i]["warnings"]);
+    }
+    let id=lazy["job_id"].as_u64().unwrap() as usize;
+    for page in 0..lazy["pages"].as_array().unwrap().len() {session.print_task(id,"quality",page).unwrap();}
+    let full=session.print_task(id,"full",0).unwrap();
+    assert_eq!(full,session.print_sheets(params,&grains,"{}").unwrap().as_bytes());
+    assert_eq!(before,session.project_json().unwrap());
+}
+
+#[test]
+fn delta_matches_complete_after_long_random_operations_and_history_for_every_template() {
+    for template in ["strip","header","side","corner","bottom"] {
+        let (session,project)=support::print_edit();
+        let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+        let params=serde_json::json!({"planner_version":3,"template":template,"um_per_mm":3,"printed":"fixed"}).to_string();
+        let mut merged:serde_json::Value=serde_json::from_str(&session.print_sheets_delta(&params,&grains,"{}","",&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+        let base=merged["plan"].to_string();let original=merged["plan"]["strips"][0].clone();let band=original["bands"][0].clone();
+        let mut edits:Vec<serde_json::Value>=Vec::new();let mut redo=Vec::new();let mut seed=0x5284_7319u64;
+        for step in 0..160 {
+            seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            if step%9==7 && !edits.is_empty() {redo.push(edits.pop().unwrap());}
+            else if step%9==8 && !redo.is_empty() {edits.push(redo.pop().unwrap());}
+            else {
+                let rect=band["mosaic_rect_um"].as_array().unwrap();
+                let sheet=original["sheet"].as_u64().unwrap();
+                let edit=match (seed>>32)%23 {
+                    0=>serde_json::json!({"op":"move","strip":original["key"],"sheet":sheet,"origin_mm":[original["origin_mm"][0].as_f64().unwrap()+1.,original["origin_mm"][1]]}),
+                    1=>serde_json::json!({"op":"label","strip":original["key"],"text":format!("Invented {step}")}),
+                    2=>serde_json::json!({"op":"hide","strip":original["key"]}),
+                    3=>serde_json::json!({"op":"show","strip":original["key"]}),
+                    4=>serde_json::json!({"op":"lock","target":{"sheet":sheet},"locked":step%2==0}),
+                    5=>serde_json::json!({"op":"add_sheet","at":merged["pages"].as_array().unwrap().len()}),
+                    6=>serde_json::json!({"op":"remove_sheet","sheet":merged["pages"].as_array().unwrap().len().saturating_sub(1),"move_content":true}),
+                    7=>serde_json::json!({"op":"move_sheet","from":0,"to":merged["pages"].as_array().unwrap().len().saturating_sub(1)}),
+                    8=>serde_json::json!({"op":"crop","band":band["key"],"mosaic_rect_um":rect}),
+                    9=>serde_json::json!({"op":"split","band":band["key"],"axis":"x","at_um":(rect[0].as_f64().unwrap()+rect[2].as_f64().unwrap())/2.}),
+                    10=>serde_json::json!({"op":"join","band_a":band["key"],"band_b":merged["plan"]["strips"].as_array().unwrap().iter().flat_map(|s|s["bands"].as_array().unwrap()).find(|b|b["key"]!=band["key"]).unwrap_or(&band)["key"]}),
+                    11=>serde_json::json!({"op":"scale_section","strips":[original["key"]],"um_per_mm":3.1}),
+                    12=>serde_json::json!({"op":"scale_sample","sample":original["sample"],"um_per_mm":3.0}),
+                    13=>serde_json::json!({"op":"arrange"}),
+                    14=>serde_json::json!({"op":"transform","pieces":[{"strip":original["key"],"sheet":sheet,"origin_mm":original["origin_mm"],"scale":1.1,"rotation_deg":3.0}]}),
+                    15=>serde_json::json!({"op":"unplace_grains","area":original["area"],"grains":[band["grains"][0]]}),
+                    16=>serde_json::json!({"op":"move_grains","area":original["area"],"grains":[band["grains"][0]],"to":{"sheet":sheet}}),
+                    17=>serde_json::json!({"op":"auto_arrange","strips":[original["key"]]}),
+                    18=>serde_json::json!({"op":"rerun"}),
+                    19=>serde_json::json!({"op":"repack"}),
+                    20=>serde_json::json!({"op":"separate","strip":original["key"]}),
+                    21=>serde_json::json!({"op":"place","strip":original["key"],"sheet":sheet,"row":0,"index":0}),
+                    _=>serde_json::json!({"op":"order_samples","samples":[original["sample"]]}),
+                };
+                edits.push(edit);redo.clear();
+            }
+            let edit_json=serde_json::to_string(&edits).unwrap();
+            let mut delta:serde_json::Value=serde_json::from_str(&session.print_plan_delta(&base,&edit_json,&grains,"{}").unwrap()).unwrap();
+            let complete:serde_json::Value=serde_json::from_str(&session.print_plan_open(&base,&edit_json,&grains,"{}").unwrap()).unwrap();
+            for field in ["pages","items"] {for (i,v) in delta[field].as_array_mut().unwrap().iter_mut().enumerate(){if v.is_null(){*v=merged[field][i].clone();}}}
+            for field in ["plan","pages","items","registration","stats","audit","problems","left_off","dropped"] {assert_eq!(delta[field],complete[field],"{template}, step {step}, {field}");}
+            assert!(delta["dropped"].as_array().into_iter().flatten().all(|d|!d["reason"].as_str().unwrap().is_empty()));
+            merged=delta;
+        }
+    }
+}
+
+#[test]
+fn lost_delta_reply_republishes_all_frames_and_legacy_frames_are_supported() {
+    let (s,p)=support::print_edit();let grains=p.extra["grainatlas_ui"]["grains"].to_string();
+    for params in [r#"{"planner_version":3,"template":"strip","um_per_mm":3}"#,r#"{"planner_version":0,"um_per_mm":3}"#] {
+        let opened:serde_json::Value=serde_json::from_str(&s.print_sheets_delta(params,&grains,"{}","",&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+        let base=opened["plan"].to_string();let id=opened["job_id"].as_u64().unwrap() as usize;
+        let edit=serde_json::json!([{"op":"label","strip":opened["plan"]["strips"][0]["key"],"text":"Invented transport"}]).to_string();
+        let _:serde_json::Value=serde_json::from_str(&s.print_plan_delta_from(&base,&edit,&grains,"{}",None,id).unwrap()).unwrap();
+        let recovered:serde_json::Value=serde_json::from_str(&s.print_plan_delta_from(&base,&edit,&grains,"{}",None,id).unwrap()).unwrap();
+        for field in ["pages","items"] {assert!(recovered[field].as_array().unwrap().iter().all(|v|!v.is_null()));}
+        let full:serde_json::Value=serde_json::from_str(&s.print_plan_open(&base,&edit,&grains,"{}").unwrap()).unwrap();
+        assert_eq!(recovered["pages"],full["pages"]);
+        if full.get("items").is_some(){assert_eq!(recovered["items"],full["items"]);}
+    }
+}
+
+#[test]
+fn resident_item_edit_invalidates_the_frame_transport_predecessor() {
+    let (s,p)=support::print_edit();let grains=p.extra["grainatlas_ui"]["grains"].to_string();
+    let opened:serde_json::Value=serde_json::from_str(&s.print_sheets_delta(r#"{"planner_version":3,"template":"strip","um_per_mm":3}"#,&grains,"{}","",&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+    let id=opened["job_id"].as_u64().unwrap() as usize;let base=opened["plan"].to_string();
+    let items=serde_json::json!({"version":1,"template":"strip","sheets":{opened["plan"]["sheet_keys"][0].as_str().unwrap():{"title":{"runs":[{"text":"Invented local change"}]}}}});
+    s.print_page_items("",&items.to_string(),1).unwrap();
+    let restored:serde_json::Value=serde_json::from_str(&s.print_plan_delta_from(&base,"[]",&grains,"{}",None,id).unwrap()).unwrap();
+    assert!(restored["pages"].as_array().unwrap().iter().all(|p|!p.is_null()));
+    assert_eq!(restored["pages"],opened["pages"]);
 }

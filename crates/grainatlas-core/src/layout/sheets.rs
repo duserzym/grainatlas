@@ -18,7 +18,7 @@
 //! registration marks. Everything is black, white and grey.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -917,10 +917,9 @@ impl Piece<'_> {
 /// Mosaic rectangle of grains plus `pad`, snapped outwards to whole pixels and clamped.
 fn piece_rect(gs: &[&Grain], pad: f64, img: &AreaImage) -> [f64; 4] {
     let u = img.um_per_px;
-    let x0 = gs.iter().map(|g| g.bbox_um[0]).fold(f64::INFINITY, f64::min) - pad;
-    let y0 = gs.iter().map(|g| g.bbox_um[1]).fold(f64::INFINITY, f64::min) - pad;
-    let x1 = gs.iter().map(|g| g.bbox_um[2]).fold(f64::NEG_INFINITY, f64::max) + pad;
-    let y1 = gs.iter().map(|g| g.bbox_um[3]).fold(f64::NEG_INFINITY, f64::max) + pad;
+    let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
+    for g in gs {for d in 0..2 {bounds[d]=bounds[d].min(g.bbox_um[d]);bounds[d+2]=bounds[d+2].max(g.bbox_um[d+2]);}}
+    let [x0,y0,x1,y1]=[bounds[0]-pad,bounds[1]-pad,bounds[2]+pad,bounds[3]+pad];
     let (px0, py0) = ((x0 / u).floor().max(0.0), (y0 / u).floor().max(0.0));
     let (px1, py1) = ((x1 / u).ceil().min(img.display_size()[0] as f64), (y1 / u).ceil().min(img.display_size()[1] as f64));
     [px0 * u, py0 * u, px1.max(px0 + 1.0) * u, py1.max(py0 + 1.0) * u]
@@ -1778,19 +1777,39 @@ pub fn render_plan(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Stri
 
 /// The provider returns the renderer's PNG and background status; sessions cache it.
 pub fn render_plan_with_images(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, image: &(impl Fn(usize, [f64; 4]) -> (Vec<u8>, String) + Sync)) -> SheetResult {
-    render_plan_mode(plan, areas, grains, ownership, image, false, None)
+    render_plan_mode(plan, areas, grains, ownership, image, false, None, None)
+}
+
+#[path = "sheets/frames.rs"]
+mod frames;
+pub use frames::FrameCache;
+
+/// Reuse byte-identical frame pages. Complete renderers remain the reference.
+pub fn render_plan_frames_cached(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, source: &std::sync::Arc<str>, cache: &mut FrameCache) -> Result<SheetResult,String> {
+    let reused = cache.prepare(source,plan);
+    cache.warnings.resize(plan.sheet_bodies.len(),Vec::new());
+    if items::enabled(plan) {for (pi,same) in reused.iter().enumerate() {if !same {
+        match items::page_validate(plan,None,pi+1) {
+            Ok(page)=>cache.warnings[pi]=page.warnings,
+            Err(error)=>{cache.clear();return Err(error);}
+        }
+    }}}
+    let result = render_plan_mode(plan,areas,grains,ownership,&|_,_|(Vec::new(),"kept".into()),true,None,Some((cache,&reused)));
+    cache.store(&result);
+    Ok(result)
 }
 
 /// Pixel-free screen frames. Export always uses render_plan_with_images.
 pub fn render_plan_frames(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership) -> SheetResult {
-    render_plan_mode(plan, areas, grains, ownership, &|_, _| (Vec::new(), "kept".into()), true, None)
+    render_plan_mode(plan, areas, grains, ownership, &|_, _| (Vec::new(), "kept".into()), true, None, None)
 }
 
 pub fn render_plan_frames_page(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, page: usize) -> SheetResult {
-    render_plan_mode(plan, areas, grains, ownership, &|_, _| (Vec::new(), "kept".into()), true, Some(page))
+    render_plan_mode(plan, areas, grains, ownership, &|_, _| (Vec::new(), "kept".into()), true, Some(page), None)
 }
 
-fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, image: &(impl Fn(usize, [f64; 4]) -> (Vec<u8>, String) + Sync), frames: bool, only: Option<usize>) -> SheetResult {
+#[allow(clippy::too_many_arguments)]
+fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, image: &(impl Fn(usize, [f64; 4]) -> (Vec<u8>, String) + Sync), frames: bool, only: Option<usize>, reuse: Option<(&FrameCache,&[bool])>) -> SheetResult {
     let mut prepared;
     let plan=if items::enabled(plan) && !frames {prepared=plan.clone();items::prepare_spots(&mut prepared,areas,grains);&prepared}else{plan};
     let visible;
@@ -1827,7 +1846,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
         }).collect();
         Run { sample: r.sample.clone(), area: ai, row: r.row, cont: r.cont, labelled: r.labelled, x: 0.0, end: r.size_mm[0], pieces }
     }).collect();
-    let shown: Vec<Vec<&Grain>> = areas.iter().enumerate().map(|(ai, a)| printed[ai].iter().copied().filter(|g| plan.strips.iter().filter(|s| s.area == a.rec.id).flat_map(|s| &s.bands).any(|b| b.grains.contains(&g.id))).collect()).collect();
+    let shown: Vec<Vec<&Grain>> = if page_items {Vec::new()} else {areas.iter().enumerate().map(|(ai, a)| printed[ai].iter().copied().filter(|g| plan.strips.iter().filter(|s| s.area == a.rec.id).flat_map(|s| &s.bands).any(|b| b.grains.contains(&g.id))).collect()).collect()};
     let geo: Vec<Option<crate::ownership::AreaGeometry>> = areas.iter().map(|a| crate::ownership::AreaGeometry::new(a.rec)).collect();
     let view = |ai: usize, g: &Grain| -> Option<[f64; 2]> {
         let s = geo[ai].as_ref()?.to_stage(crate::project::image_edits::apply(crate::project::image_edits::inverse(areas[ai].img.image_transform()),g.centroid_um));
@@ -1934,6 +1953,8 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
     let n = plan.sheet_bodies.len();
     for pi in 0..n {
         if only.is_some_and(|page|page != pi) {svgs.push(String::new());continue;}
+        let cached = reuse.filter(|(_,same)| same[pi]).map(|(cache,_)|cache);
+        let draw = cached.is_none() && reuse.is_none_or(|(c,_)|c.requested.is_none_or(|page|page==pi));
         let mut pg: Vec<_> = plan.strips.iter().enumerate().filter(|(_, r)| r.sheet == pi).collect();
         if plan.lines.is_none() { pg.sort_by(|a, b| a.1.origin_mm[1].total_cmp(&b.1.origin_mm[1]).then(a.1.origin_mm[0].total_cmp(&b.1.origin_mm[0])).then(a.0.cmp(&b.0))); }
         let mut here: Vec<String> = Vec::new();
@@ -1950,7 +1971,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
         let scale_note = if mixed { if pg.iter().any(|(_,s)|s.section_um_per_mm.is_some()) {"Scales differ; see each scale bar".into()} else {"Per-sample scale; see each scale bar".into()} } else { scale_note(if pg.iter().any(|(_,s)|s.transform.is_some()) {None} else {sample_auto.or(auto.as_ref())}, header_k) };
         let spots_off = key_spots(&p.spot_sizes_um, header_k).1;
         // Grains whose bands print on this sheet, for the header count.
-        let on_sheet: Vec<Vec<&Grain>> = areas.iter().enumerate().map(|(ai, a)| printed[ai].iter().copied().filter(|g| pg.iter().filter(|(_, r)| r.area == a.rec.id).flat_map(|(_, r)| &r.bands).any(|b| b.grains.contains(&g.id))).collect()).collect();
+        let on_sheet: Vec<Vec<&Grain>> = if page_items {Vec::new()} else {areas.iter().enumerate().map(|(ai, a)| printed[ai].iter().copied().filter(|g| pg.iter().filter(|(_, r)| r.area == a.rec.id).flat_map(|(_, r)| &r.bands).any(|b| b.grains.contains(&g.id))).collect()).collect()};
         let mut s = String::new();
         let (w, h) = (page.w_mm, page.h_mm);
         let _ = write!(
@@ -2005,26 +2026,30 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
         for &(ri, strip) in &pg {
             let k = sample_k(plan, strip);
             let run = &runs[ri];
+            let y = strip.origin_mm[1];
+            let itop = y + strip.image_top_mm.unwrap_or(LABEL_MM);
+            let a = &areas[run.area];
+            let rx0 = strip.origin_mm[0];
+            let frame_png=if draw && p.planner_version>=3 && !frames {
+                run.pieces.first().map(|q|automatic::background_png(&imgs[image_offsets[ri]].0,q.rect,&grains[&a.rec.id]))
+            }else{None};
+            if draw {
             if strip.transform.is_some() {
                 let mut mat = arrange::matrix(strip);
                 mat[4] -= mat[0]*strip.origin_mm[0]+mat[2]*strip.origin_mm[1];
                 mat[5] -= mat[1]*strip.origin_mm[0]+mat[3]*strip.origin_mm[1];
                 let _ = write!(s, r#"<g data-piece="{}" transform="matrix({} {} {} {} {} {})">"#, esc(&serde_json::to_string(&(&strip.key.area,&strip.key.grains_hash,strip.key.split)).expect("piece key serializes")),mat[0],mat[1],mat[2],mat[3],mat[4],mat[5]);
             }
-            let y = strip.origin_mm[1];
-            let itop = y + strip.image_top_mm.unwrap_or(LABEL_MM);
-            let a = &areas[run.area];
-            let frame_png=if p.planner_version>=3 && !frames {
-                run.pieces.first().map(|q|automatic::background_png(&imgs[image_offsets[ri]].0,q.rect,&grains[&a.rec.id]))
-            }else{None};
             if frames && p.planner_version >= 3 || frame_png.is_some() {
                 let [fx,fy]=strip.origin_mm;let [fw,fh]=strip.size_mm;
                 let href = if frames { format!("grainatlas-frame:{}", image_offsets[ri]) } else { format!("data:image/png;base64,{}", base64(frame_png.as_ref().unwrap())) };
                 let _=write!(s,r#"<image data-band-frame="true" x="{fx}" y="{fy}" width="{fw}" height="{fh}" preserveAspectRatio="none" xlink:href="{href}"/>"#);
             }
+            }
             for q in &run.pieces {
                 budget.empty_epoxy_mm2 += empty_rows_um(q.rect, &printed[run.area], p.pad_um) / k * q.w(k) * strip.transform.unwrap_or_default().scale.powi(2);
             }
+            if draw {
             let rx0 = strip.origin_mm[0];
             let rx1 = strip.origin_mm[0] + if run.labelled { run.end.max(20.0) } else { run.end };
             let ly = y + LABEL_MM - 1.5;
@@ -2044,23 +2069,25 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
             }
             let _ = write!(s, r#"<path d="M{:.2} {:.2} H{rx1:.2}" stroke="{INK}" stroke-width="0.35"/>"#, if run.labelled { rx0 } else { rx0 - PIECE_GAP_MM / 2.0 }, ly + 1.1);
             }
+            }
             for (qi, q) in run.pieces.iter().enumerate() {
                 let (png, bg) = &imgs[image_offsets[ri] + qi];
                 j += 1;
                 let (px, pw, ph) = (strip.origin_mm[0] + q.x, q.w(k), q.h(k));
                 let iy = itop;
+                let masks=if p.planner_version>=3 && !p.repeat_context {automatic::masks(q.rect,&q.grains,&grains[&a.rec.id])}else{Vec::new()};
+                let repeated = strip.bands[qi].repeated_um.clone().unwrap_or_else(|| q.repeated(&printed[run.area], p.pad_um));
+                if draw {
                 let href = if frames { format!("grainatlas-band:{}", image_offsets[ri] + qi) } else { format!("data:image/png;base64,{}", base64(png)) };
                 if strip.transform.is_some() {
                     let _ = write!(s, r#"<image x="{px}" y="{iy}" width="{pw}" height="{ph}" preserveAspectRatio="none" xlink:href="{href}"/>"#);
                 } else { let _ = write!(s, r#"<image x="{px:.3}" y="{iy:.3}" width="{pw:.3}" height="{ph:.3}" preserveAspectRatio="none" xlink:href="{href}"/>"#); }
-                let masks=if p.planner_version>=3 && !p.repeat_context {automatic::masks(q.rect,&q.grains,&grains[&a.rec.id])}else{Vec::new()};
                 for r in &masks {
                     let mx=px+(r[0]-q.rect[0])/k;let my=iy+(r[1]-q.rect[1])/k;let mw=(r[2]-r[0])/k;let mh=(r[3]-r[1])/k;
                     let href = if frames { format!("grainatlas-frame:{}", image_offsets[ri]) } else { format!("data:image/png;base64,{}", base64(frame_png.as_ref().expect("modern frame"))) };
                     let _=write!(s,r#"<image data-foreign-mask="true" x="{mx}" y="{my}" width="{mw}" height="{mh}" preserveAspectRatio="none" xlink:href="{href}"/>"#);
                 }
                 if strip.transform.is_none() { image_axes(&mut s, &a.img, [px,iy,px+pw,iy+ph]); }
-                let repeated = strip.bands[qi].repeated_um.clone().unwrap_or_else(|| q.repeated(&printed[run.area], p.pad_um));
                 draw_repeated(&mut s, q, &repeated, [px, iy], k, p.pad_um, j);
                 let owned_w = (q.core[2].min(q.rect[2]) - q.core[0].max(q.rect[0])) / k;
                 if !modern && (owned_w > 13.0 || strip.transform.is_some() || strip.section_references) {
@@ -2110,6 +2137,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
                         gap / 1000.0
                     );
                 }
+                }
                 band_rects.push((run.area, run.sample.clone(), q.rect));
                 let context = printed[run.area]
                     .iter()
@@ -2145,6 +2173,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
                     image_crop: a.img.edits.and_then(|e| e.crop.clone()),
                 });
             }
+            if draw {
             if !strip.neighbours.is_empty() {
                 let note = edit::continuation_note(source_plan, strip);
                 let _ = write!(s, r#"<text x="{rx0:.2}" y="{:.2}" font-size="1.9" fill="{GREY}">{}</text>"#, y + strip.size_mm[1] - 0.8, esc(&note));
@@ -2167,6 +2196,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
                 let ny = ln.origin_mm[1] + LABEL_MM + ln.band_height_mm + NOTE_MM - 0.8;
                 let _ = write!(s, r##"<path d="M{m} {ny:.2} H{:.2}" stroke="#e3e3e3" stroke-width="0.2" stroke-dasharray="0.6 1.2"/>"##, w - m);
             }
+            }
         }
         let bottom = if let Some(lines) = &plan.lines {
             lines.iter().filter(|ln| ln.sheet == pi).map(|ln| ln.origin_mm[1] + LABEL_MM + ln.band_height_mm + NOTE_MM).fold(m + header_mm + 1.0, f64::max)
@@ -2175,6 +2205,15 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
         };
         if plan.lines.is_some() || modern { budget.blank_below_mm = (page.h_mm - m - FOOTER_MM - bottom).max(0.0); }
         stats.height_budget.push(budget);
+        if let Some(cache) = cached {
+            s = cache.pages[pi].clone();
+            if let Some(page)=cache.items.iter().find(|p|p.sheet==pi+1) {item_pages.push(page.clone());}
+            crate::layout::print_work::frame_reused();
+        } else if !draw {
+            s=format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}mm" height="{}mm" viewBox="0 0 {} {}" data-print-deferred-sheet="{}"></svg>"#,page.w_mm,page.h_mm,page.w_mm,page.h_mm,pi+1);
+            if page_items {item_pages.push(items::ItemPage {sheet:pi+1,key:plan.sheet_keys.get(pi).cloned().unwrap_or_else(||format!("legacy:{}",pi+1)),items:Vec::new(),svg:String::new(),warnings:reuse.map_or_else(Vec::new,|(c,_)|c.warnings[pi].clone())});}
+        } else {
+            crate::layout::print_work::frame_page();
         if page_items {
             let page_fn = if frames { if only.is_some() { items::page_screen } else { items::page_frames } } else { items::page };
             let page=page_fn(plan,None,pi+1).unwrap_or_else(|reason| {let defaults=serde_json::to_value(items::PrintItems::default()).unwrap();let mut page=items::page(plan,Some(&defaults),pi+1).expect("default items");page.warnings.push(format!("Rejected print_items: {reason}"));page});
@@ -2265,6 +2304,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
             reg.spot_labels.get_or_insert_with(Vec::new).push(report.clone());
             stats.spot_labels.get_or_insert_with(Vec::new).push(report);
         }
+        }
         svgs.push(s);
     }
     if image_area > 0.0 {
@@ -2348,16 +2388,20 @@ pub fn audit(reg: &PrintRegistration, printed: &[Vec<&Grain>], areas: &[SheetAre
     }
     for (ai, gs) in printed.iter().enumerate() {
         let bands: Vec<&BandRecord> = reg.bands.iter().filter(|b| b.area == areas[ai].rec.id).collect();
+        let mut owner_index:BTreeMap<_,Vec<_>>=BTreeMap::new();
+        for &band in &bands {for id in band.grains.iter().map(|g|g.id).collect::<BTreeSet<_>>() {owner_index.entry(id).or_default().push(band);}}
+        let unplaced:BTreeSet<_>=reg.unplaced.iter().filter(|off|off.area==areas[ai].rec.id).map(|off|off.grain).collect();
+        let left_off:BTreeSet<_>=reg.left_off.iter().filter(|off|off.grain.area==areas[ai].rec.id).map(|off|off.grain.id).collect();
         for g in gs {
-            let owners: Vec<_> = bands.iter().filter(|b| b.grains.iter().any(|v| v.id == g.id)).collect();
-            if (owners.is_empty() && !reg.unplaced.iter().any(|off| off.grain == g.id && off.area == areas[ai].rec.id) && !reg.left_off.iter().any(|off| off.grain.id == g.id && off.grain.area == areas[ai].rec.id)) || owners.iter().any(|b| !contains(b.mosaic_rect_um, g.bbox_um)) {
+            let owners=owner_index.get(&g.id).map_or(&[][..],Vec::as_slice);
+            if (owners.is_empty() && !unplaced.contains(&g.id) && !left_off.contains(&g.id)) || owners.iter().any(|b| !contains(b.mosaic_rect_um, g.bbox_um)) {
                 result.cut += 1;
             }
             if owners.len() > 1 {
                 result.twice += 1;
             }
             if owners.iter().any(|b|b.masked_um.iter().any(|m|intersects(*m,g.bbox_um))) {result.cut+=1;}
-            if !reg.unplaced.iter().any(|off| off.grain == g.id && off.area == areas[ai].rec.id) && bands.iter().any(|b| {
+            if !unplaced.contains(&g.id) && bands.iter().any(|b| {
                 if b.grains.iter().chain(&b.context).any(|v|v.id==g.id){return false;}
                 if b.frame_rect_mm.is_none(){return contains(b.mosaic_rect_um,g.bbox_um);}
                 let r=[b.mosaic_rect_um[0].max(g.bbox_um[0]),b.mosaic_rect_um[1].max(g.bbox_um[1]),b.mosaic_rect_um[2].min(g.bbox_um[2]),b.mosaic_rect_um[3].min(g.bbox_um[3])];

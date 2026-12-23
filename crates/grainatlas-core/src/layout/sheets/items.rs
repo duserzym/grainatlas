@@ -2188,16 +2188,13 @@ fn apply(
                 it.id
             ));
         }
-        if all {
-            if let Some(field) = replaced_fields(it.runs.as_deref().unwrap_or_default(), runs)
-                .into_iter()
-                .find(|field| field.dependent())
-            {
-                return Err(format!(
-                    "{}: {:?} differs between sheets; typed text must apply to THIS sheet, not all sheets",
-                    it.id, field
-                ));
-            }
+        if all && let Some(field) = replaced_fields(it.runs.as_deref().unwrap_or_default(), runs)
+            .into_iter().find(|field| field.dependent())
+        {
+            return Err(format!(
+                "{}: {:?} differs between sheets; typed text must apply to THIS sheet, not all sheets",
+                it.id, field
+            ));
         }
         it.runs = Some(runs.clone());
     }
@@ -3386,6 +3383,13 @@ pub fn prepare_spots_page(plan: &mut SheetPlan, areas: &[SheetArea], grains: &BT
         if only.is_some_and(|target| target != sheet) || page.anchors.is_empty() {
             continue;
         }
+        pages.push((sheet,page));
+    }
+    // Claim anchors in the established serial order, then solve independent
+    // pages on native workers. par_into_map remains serial on wasm; collection order
+    // and all label/registration bytes remain identical.
+    let placed=crate::util::par_into_map(pages,|(sheet,mut page)| {
+        let earlier=crate::layout::print_work::take();
         if let Ok(items) = self::page(plan, None, sheet) {
             labels::decorations(&items.svg, &mut page);
             if plan.params.spot_names == SpotNames::Short {
@@ -3409,12 +3413,16 @@ pub fn prepare_spots_page(plan: &mut SheetPlan, areas: &[SheetArea], grains: &BT
                 shape: a.marker,
             })
             .collect();
-        pages.push(SpotPage {
+        let result=SpotPage {
             sheet,
             markers,
             report,
-        });
-    }
+        };
+        let work=crate::layout::print_work::take();
+        crate::layout::print_work::add(earlier);
+        (result,work)
+    });
+    let pages:Vec<_>=placed.into_iter().map(|(page,work)|{crate::layout::print_work::add(work);page}).collect();
     let context = plan.item_context.as_mut().unwrap();
     context.spots_left_off = spots
         .iter()

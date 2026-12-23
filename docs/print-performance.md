@@ -81,3 +81,81 @@ Measured tables, output comparisons and limits are in the local review artifact
 (earlier work). The real lab PC is
 unmeasured. Multiplying this Mac's single-thread times by four to six is only a
 stand-in, not a hardware measurement.
+
+## Incremental engine measurements
+
+Print frames are ephemeral. Full render, registration and PDF APIs remain the
+reference. A frame delta carries a complete plan and registration plus positional
+page/item arrays; null entries retain that sheet from the previous accepted job.
+The host merges both arrays atomically. `frame_base` identifies the predecessor.
+A lost reply gets a complete replacement. Item-only changes invalidate that
+predecessor. Unknown predecessors fail explicitly rather than showing stale pages.
+
+Exact dependencies include source records, outlines, image edits, dimensions,
+plan parameters, annotation context, band indices and continuation references.
+The current job and last image render share immutable parsed grain geometry.
+Replay snapshots share their immutable automatic baseline. None of these caches
+are written to a saved project or draft.
+
+The optional last `page` argument to `Core.printSheets` and
+`Core.printPlanRender` requests frames for that page only. Other pages retain
+size, identity and warnings. Grain-label mode falls back to eager frames because
+its aggregate statistics require all pages. Existing callers remain eager until
+they load the returned labelled page's band references before publishing it.
+See `.refs/ENGINE-REPORT.md` for the exact integration change and limitations.
+
+## Offline measurements
+
+Use invented pixels only. Build with `CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=5`.
+Do not share a Cargo target directory between a main source archive and the
+working source: package artifacts can overwrite one another. Preserve each wasm
+binding directory and confirm the expected exports before comparing it.
+
+Generate the small schema fixture with the existing `print_edit_bundle` example,
+then run `node scripts/perf/engine-mount.mjs target/engine/mount`. The generator
+uses the supplied six area sizes, grain/artifact/spot counts and outline/size
+quantiles. Unspecified middle-area pixel scales use 1.240 um/px. Spatial layout
+is invented and must be checked separately against the supplied 33-page and
+820/438 ms calibration. Matching counts alone does not certify that calibration.
+
+Run each command alone on an idle machine, after every build and test has ended.
+The Node flags disable V8 background compilation/GC workers as well as keeping
+wasm execution serial:
+
+```sh
+node --single-threaded --no-concurrent-recompilation --test-concurrency=4 scripts/perf/engine-geometry.mjs "$PKG" target/engine/mount "$OUT"
+ENGINE_DELTA=1 node --single-threaded --no-concurrent-recompilation --test-concurrency=4 scripts/perf/engine-geometry.mjs "$PKG" target/engine/mount "$OUT"
+ENGINE_LAZY=1 node --single-threaded --no-concurrent-recompilation --test-concurrency=4 scripts/perf/engine-geometry.mjs "$PKG" target/engine/mount "$OUT"
+node --single-threaded --no-concurrent-recompilation --test-concurrency=4 scripts/perf/engine-operations.mjs "$PKG" target/engine/mount "$OUT"
+node --single-threaded --no-concurrent-recompilation --test-concurrency=4 scripts/perf/engine-export.mjs "$PKG" target/engine/mount "$OUT"
+```
+
+`engine-geometry` measures cold metadata opening, one labelled page, and edits.
+`engine-operations` measures each operation serially, records every refusal, and
+searches for a successful split outside the clock. `engine-export` starts a fresh
+process, constructs procedural grayscale pixels, records stage heap/RSS and
+writes full JSON and PDF for byte comparison. Compare an identical complete path
+on both revisions before comparing progressive exports. Wasm memory is the
+linear memory high-water mark; process max RSS includes Node and JSON/PDF copies.
+
+`engine-contracts.mjs BEFORE AFTER OUT` compares the complete original APIs,
+edited plans and raw PDF bytes against main for five templates and legacy mode.
+`engine_perf` measures native progressive quality and PDF generation; run its
+release binary alone with default Rayon threads, `RAYON_NUM_THREADS=4`, then
+`RAYON_NUM_THREADS=1`. Use `engine-native.py` to record each fresh process peak.
+
+Node timings do not measure UI paint, image decoding, browser sharpness, stalls
+on an old Windows PC, or an end-to-end opening deadline. Report those as unverified
+unless independently measured. Never count a refused edit as a successful timing.
+
+`engine-memory.mjs PKG INPUT OUT` follows the progressive PDF/registration
+summary API without an extra full-result JSON round trip. Run it separately on
+each revision; its attached PDF digest can also be compared to native output.
+`engine-native.py BINARY INPUT_JSON OUT_JSON` captures native child-process peak
+RSS using getrusage; macOS `time -l` needs a sysctl forbidden in this sandbox.
+
+`engine_perf INPUT_JSON OUTPUT_DIR` optionally writes full JSON and the attached
+PDF for exact native revision comparisons. Leave OUTPUT_DIR out of timing/RSS
+runs. The wasm and native result can differ in the sign of a zero statistic;
+compare each platform against the same platform on main as well as decoding
+values across platforms. Preserve that pre-existing formatting difference.

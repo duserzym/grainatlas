@@ -33,6 +33,17 @@ pub fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T
     }
 }
 
+/// Ordered consuming map: independent native work without cloning its inputs.
+pub fn par_into_map<T:Send,U:Send>(values:Vec<T>,f:impl Fn(T)->U+Sync+Send)->Vec<U> {
+    #[cfg(all(feature="parallel",not(target_arch="wasm32")))] {
+        use rayon::prelude::*;
+        values.into_par_iter().map(f).collect()
+    }
+    #[cfg(not(all(feature="parallel",not(target_arch="wasm32"))))] {
+        values.into_iter().map(f).collect()
+    }
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);

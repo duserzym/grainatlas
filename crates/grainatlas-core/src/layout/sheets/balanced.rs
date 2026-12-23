@@ -3,6 +3,7 @@ use super::*;
 
 /// Prefer equal owner counts at necessary cuts. Every candidate still goes
 /// through split_at: mosaic rectangles, whole owners and repeated context win.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn cut<'g>(q: &Piece<'g>, d: usize, capacity: f64, full: f64, other: f64,
     ctx: &CutContext<'_, 'g>, img: &AreaImage, balance: bool) -> Option<(Piece<'g>, Piece<'g>, bool)> {
     let legacy = cut_piece(q, d, capacity, full, other, ctx, img)?;
@@ -20,12 +21,11 @@ pub(super) fn cut<'g>(q: &Piece<'g>, d: usize, capacity: f64, full: f64, other: 
         // Empty columns/rows only: a balanced band must not buy balance by
         // moving a grain away from its two-dimensional context.
         if q.grains.iter().any(|g| g.bbox_um[d] < at && at < g.bbox_um[d+2]) { continue; }
-        if let Some((a,b)) = split_at(q,d,at,ctx,img) {
-            if a.rect[d+2]-a.rect[d] <= capacity+1e-7 && a.rect[3-d]-a.rect[1-d] <= other+1e-7
-            {
-                let parts=(a,b);
-                if cut_penalty(&parts, ctx) <= 1e-12 { return Some((parts.0,parts.1,false)); }
-            }
+        if let Some((a,b)) = split_at(q,d,at,ctx,img)
+            && a.rect[d+2]-a.rect[d] <= capacity+1e-7 && a.rect[3-d]-a.rect[1-d] <= other+1e-7
+        {
+            let parts=(a,b);
+            if cut_penalty(&parts, ctx) <= 1e-12 { return Some((parts.0,parts.1,false)); }
         }
     }
     Some(legacy)

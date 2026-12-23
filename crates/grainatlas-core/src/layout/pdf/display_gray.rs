@@ -30,7 +30,7 @@ pub(super) fn profile() -> Vec<u8> {
         let at=132+i*12;let offset=out.len() as u32;
         out[at..at+4].copy_from_slice(tag);out[at+4..at+8].copy_from_slice(&offset.to_be_bytes());
         out[at+8..at+12].copy_from_slice(&(data.len() as u32).to_be_bytes());
-        out.extend(data);while out.len()%4!=0 {out.push(0);}
+        out.extend(data);while !out.len().is_multiple_of(4) {out.push(0);}
     }
     let len=out.len() as u32;out[..4].copy_from_slice(&len.to_be_bytes());out
 }

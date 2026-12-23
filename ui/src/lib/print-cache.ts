@@ -82,3 +82,28 @@ export const printCache = new PrintLRU<CachedPrint>(2, 96 * 1024 * 1024, entry =
   entry.quality?.release(); entry.screen?.release();
   for (const url of entry.urls) if (url) revokeScreenPage(url);
 });
+
+/** Reconstruct the existing screen contract while sharing unchanged frame strings.
+ * The engine keeps complete data for export. This state retains only frames/items. */
+export class PrintFrameMerge {
+  job = 0;
+  private pages: string[] = [];
+  private items: NonNullable<SheetResult['items']> = [];
+  clear() { this.pages=[]; this.items=[]; this.job=0; }
+  accept(value: SheetResult & {page_delta?: boolean;frame_base?:number}): SheetResult {
+    if (!value.page_delta) {this.clear(); return value;}
+    const partial=(value.pages as unknown[]).some(page=>page===null) || (value.items as unknown[] | undefined)?.some(page=>page===null);
+    if (partial && value.frame_base !== undefined && value.frame_base !== this.job) throw new Error('Print frame predecessor changed; make sheets again');
+    const merge = <T>(incoming: (T | null)[], previous:T[], name:string):T[] => incoming.map((entry,i)=> {
+      if (entry !== null) return entry;
+      if (previous[i] === undefined) throw new Error(`Print ${name} delta has no previous sheet ${i+1}; make sheets again`);
+      return previous[i];
+    });
+    // Do not advance either cache if the other half is malformed.
+    const pages=merge(value.pages as (string|null)[],this.pages,'page');
+    const items=merge((value.items ?? []) as (NonNullable<SheetResult['items']>[number]|null)[],this.items,'items');
+    this.pages=pages;this.items=items;this.job=value.job_id ?? 0;
+    const {page_delta:_,frame_base:__,...result}=value;
+    return {...result,pages,items};
+  }
+}

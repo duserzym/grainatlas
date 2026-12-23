@@ -3577,69 +3577,55 @@ fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -
     // plates. Remove only exact duplicates before the expensive predicates;
     // final cost ordering and the chosen plate remain identical.
     let mut unique=std::collections::HashSet::new();
-    let mut out: Vec<_> = rects
-        .into_iter()
+    let mut sequence=0;
+    let out: Vec<_> = rects.into_iter()
         .filter(|r|unique.insert(r.map(|v|if v==0.0 {0}else{v.to_bits()})))
-        .filter(|&r| a.marker.box_distance(r) <= reach && search.plate_possible(r))
+        .filter(|&r| a.marker.box_distance(r) <= reach)
         .map(|rect| {
-            let path = a.marker.box_connection(rect).to_vec();
-            // Classify grain overlap lazily in sorted distance order. Most
-            // labels find free background near their circle, so distant outline
-            // candidates need no polygon queries at all.
+            let path=a.marker.box_connection(rect);
             let cost=distance(path[0],path[1])+distance(p,centre_of(rect))*0.001;
-            Candidate {
-                rect,
-                path,
-                dir: BACKGROUND_DIR,
-                cost,
-            }
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        a.cost
-            .total_cmp(&b.cost)
-            .then(a.rect[0].total_cmp(&b.rect[0]))
-            .then(a.rect[1].total_cmp(&b.rect[1]))
-    });
-    out.dedup_by(|a, b| a.rect == b.rect);
-    let eager=out.iter().any(|c|c.cost>=10000.0);
-    let mut values=BackgroundCandidates {search,origin:p,values:out.into_iter(),on_grain:Vec::new(),fallback:None};
-    if eager {
-        // Unbounded imported names can make the two cost tiers overlap. Keep
-        // the original total sort in that exceptional case.
-        let mut all=Vec::new();
-        while let Some(mut c)=values.values.next(){if values.on_grain(&c){values.set_on_cost(&mut c);}all.push(c);}
-        all.sort_by(background_order);values.fallback=Some(all.into_iter());
-    }
-    values
+            let entry=BackgroundEntry {rect,path,cost,classified:false,sequence};sequence+=1;entry
+        }).collect();
+    BackgroundCandidates {search,origin:p,values:std::collections::BinaryHeap::from(out)}
 }
+#[cfg(test)]
 fn background_order(a:&Candidate,b:&Candidate)->std::cmp::Ordering {
     a.cost.total_cmp(&b.cost).then(a.rect[0].total_cmp(&b.rect[0])).then(a.rect[1].total_cmp(&b.rect[1]))
 }
-struct BackgroundCandidates<'a,'p> {
-    search:&'a Search<'p>,origin:Point,values:std::vec::IntoIter<Candidate>,on_grain:Vec<Candidate>,fallback:Option<std::vec::IntoIter<Candidate>>,
+/// Unclassified entries have an exact lower bound on their final cost. Classify
+/// only entries reaching the front, then reinsert grain-overlapping plates at
+/// their original penalized cost. Equal keys retain generation order, exactly
+/// as the stable reference sort. No candidate or outline vertex is discarded.
+struct BackgroundEntry {rect:Rect,path:[Point;2],cost:f64,classified:bool,sequence:usize}
+impl PartialEq for BackgroundEntry {fn eq(&self,b:&Self)->bool {self.cmp(b)==std::cmp::Ordering::Equal}}
+impl Eq for BackgroundEntry {}
+impl PartialOrd for BackgroundEntry {fn partial_cmp(&self,b:&Self)->Option<std::cmp::Ordering>{Some(self.cmp(b))}}
+impl Ord for BackgroundEntry {
+    fn cmp(&self,b:&Self)->std::cmp::Ordering {
+        b.cost.total_cmp(&self.cost).then(b.rect[0].total_cmp(&self.rect[0]))
+            .then(b.rect[1].total_cmp(&self.rect[1])).then(b.sequence.cmp(&self.sequence))
+    }
 }
-impl BackgroundCandidates<'_,'_> {
-    fn on_grain(&self,c:&Candidate)->bool {
-        let r=expand(c.rect,0.25);
-        self.search.grains.query(r).into_iter().any(|j|self.search.grain_shapes[j].rect(r,&self.search.page.grains[j]))
-    }
-    fn set_on_cost(&self,c:&mut Candidate) {
-        // Preserve the original floating-point evaluation order exactly.
-        c.cost=10000.0+distance(c.path[0],c.path[1])+distance(self.origin,centre_of(c.rect))*0.001;
-    }
+struct BackgroundCandidates<'a,'p> {
+    search:&'a Search<'p>,origin:Point,values:std::collections::BinaryHeap<BackgroundEntry>,
 }
 impl Iterator for BackgroundCandidates<'_,'_> {
     type Item=Candidate;
     fn next(&mut self)->Option<Candidate> {
-        if let Some(values)=&mut self.fallback{return values.next();}
-        while let Some(mut c)=self.values.next() {
-            if !self.on_grain(&c){return Some(c);}
-            self.set_on_cost(&mut c);self.on_grain.push(c);
+        while let Some(mut c)=self.values.pop() {
+            if !c.classified {
+                // Feasibility is independent of ordering. Defer its polygon and
+                // marker queries until this exact candidate can be consumed.
+                if !self.search.plate_possible(c.rect) {continue;}
+                let r=expand(c.rect,0.25);
+                if self.search.grains.query(r).into_iter().any(|j|self.search.grain_shapes[j].rect(r,&self.search.page.grains[j])) {
+                    c.cost=10000.0+distance(c.path[0],c.path[1])+distance(self.origin,centre_of(c.rect))*0.001;
+                    c.classified=true;self.values.push(c);continue;
+                }
+            }
+            return Some(Candidate {rect:c.rect,path:c.path.to_vec(),cost:c.cost,dir:BACKGROUND_DIR});
         }
-        self.on_grain.sort_by(background_order);
-        let mut fallback=std::mem::take(&mut self.on_grain).into_iter();
-        let next=fallback.next();self.fallback=Some(fallback);next
+        None
     }
 }
 
@@ -4628,7 +4614,7 @@ mod tests {
             let search=new_search(&page);
             for i in 0..page.anchors.len() {
                 let lazy=background_candidates(&search,i,[8.0,3.0]);
-                let mut original:Vec<_>=lazy.values.clone().collect();
+                let mut original=candidate_parity_tests::reference_candidates(&search,i,[8.0,3.0]);
                 for c in &mut original {
                     let on=search.grains.query(expand(c.rect,0.25)).into_iter().any(|j|polygon_rect(&page.grains[j],expand(c.rect,0.25)));
                     c.cost=(if on {10000.0}else{0.0})+distance(c.path[0],c.path[1])+distance(page.anchors[i].centre(),centre_of(c.rect))*0.001;

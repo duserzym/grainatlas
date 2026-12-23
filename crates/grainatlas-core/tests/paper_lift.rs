@@ -344,7 +344,7 @@ fn paper_lift_settings_round_trip_and_calibration_uses_the_same_encoding() {
             assert!(images[2 * i + which].2.contains(&0));
         }
     }
-    let pdf = layout::pdf::pdf_from_svgs(&[strip.clone()]).unwrap();
+    let pdf = layout::pdf::pdf_from_svgs(std::slice::from_ref(&strip)).unwrap();
     assert_eq!(pdf_images(&pdf).len(), 10);
     assert_eq!(
         paper_lift::svg(&strip, PaperBrightness::default()).unwrap(),

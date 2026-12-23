@@ -470,7 +470,7 @@ fn unplace_is_non_destructive_warns_without_blocking_and_move_places_again() {
         area: "A1".into(),
         grains: vec![id, id],
     };
-    let r = f.apply(&p, &[remove.clone()]);
+    let r = f.apply(&p, std::slice::from_ref(&remove));
     assert!(r.dropped.is_empty());
     assert_eq!(
         r.plan.unplaced,

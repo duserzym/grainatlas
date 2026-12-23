@@ -138,8 +138,8 @@ export interface Core {
   printCropPixels(plan: import('../print-crops').PrintCropPlan, pixels: Uint8Array): Promise<RawImage>;
   printCropPictures(image: RawImage, rect: SheetRect, grains: Grain[]): Promise<Uint8Array>;
   printWhole(params: WholeParams, tone: Record<string, ToneParams>): Promise<WholeResult>;
-  printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits): Promise<SheetResult>;
-  printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult>;
+  printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits, page?: number): Promise<SheetResult>;
+  printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, page?: number): Promise<SheetResult>;
   printBandImage(areaId: string, mosaicRectUm: SheetRect, tone: Record<string, ToneParams>): Promise<Uint8Array>;
   /** The tab closed: free the session (desktop) or the worker (web). */
   dispose(): Promise<void>;
