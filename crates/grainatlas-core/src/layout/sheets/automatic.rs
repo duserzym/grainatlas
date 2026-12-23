@@ -14,14 +14,13 @@ fn tight(gs: &[&Grain], pad: f64, img: &AreaImage) -> [f64; 4] {
 /// Trim background only. Artifacts are allowed in the image. If projections
 /// overlap, foreign grain pixels are masked at rendering, never owner pixels.
 fn crop(gs: &[&Grain], pad: f64, img: &AreaImage, all: &[Grain]) -> [f64; 4] {
+    crate::layout::print_work::crop(all.len() + gs.len());
     let own = tight(gs, 0.0, img);
     let mut r = tight(gs, pad, img);
-    for g in all
-        .iter()
-        .filter(|g| g.is_grain() && !gs.iter().any(|v| v.id == g.id))
-    {
+    let owners: std::collections::HashSet<_> = gs.iter().map(|g| g.id).collect();
+    for g in all {
         let b = g.bbox_um;
-        if !intersects(r, b) {
+        if !g.is_grain() || !intersects(r, b) || owners.contains(&g.id) {
             continue;
         }
         if b[2] <= own[0] {
@@ -118,23 +117,19 @@ fn scale_partition(
             let page = (k - 1) / per;
             let on_page = per.min(n - page * per);
             let available = scale * (f.height - f.gap * (on_page - 1) as f64);
-            for b in 1..len {
-                for a in 0..b {
-                    if widths[a][b] <= 0.0
-                        || widths[a][b] > scale * f.width + 1e-9
-                        || !dp[k - 1][a].0.is_finite()
-                    {
-                        continue;
-                    }
-                    let prior = if (k - 1).is_multiple_of(per) {
-                        0.0
-                    } else {
-                        dp[k - 1][a].0
-                    };
+            let (previous, next) = dp.split_at_mut(k);
+            let previous = &previous[k - 1];
+            let next = &mut next[0];
+            // Preserve ascending predecessor order for every destination and
+            // exactly the same strict tie rule. Unreachable predecessors need
+            // no width/height scan at any scale-search step.
+            for a in 0..len - 1 {
+                if !previous[a].0.is_finite() { continue; }
+                let prior = if (k - 1).is_multiple_of(per) {0.0} else {previous[a].0};
+                for b in a + 1..len {
+                    if widths[a][b] <= 0.0 || widths[a][b] > scale * f.width + 1e-9 {continue;}
                     let h = prior + heights[a][b];
-                    if h <= available + 1e-9 && h < dp[k][b].0 {
-                        dp[k][b] = (h, a);
-                    }
+                    if h <= available + 1e-9 && h < next[b].0 {next[b] = (h, a);}
                 }
             }
         }
@@ -281,6 +276,17 @@ fn widest(panels: &[Panel], areas: &[SheetArea]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+type AxisPartition<'a> = (Vec<&'a Grain>,Vec<usize>,Vec<usize>);
+type PartitionKey = (usize, usize, usize, Vec<usize>, Option<u64>);
+#[derive(Default)]
+struct PartitionCache<'a> {
+    last: Option<(PartitionKey, Vec<Vec<Panel<'a>>>)>,
+    axes: BTreeMap<(usize,usize,u64),AxisPartition<'a>>,
+}
+type LastPartition<'a> = std::cell::RefCell<PartitionCache<'a>>;
+
+type GeometryCache = std::collections::HashMap<(usize, usize, usize, usize), ([f64; 4], f64)>;
+
 /// Exact minimax DP on the available boundaries, then count imbalance. For two
 /// bands return every cut as well: fitting height must never hide a better split.
 #[allow(clippy::too_many_arguments)]
@@ -294,10 +300,20 @@ fn partitions<'a>(
     areas: &[SheetArea],
     all: &[Grain],
     search: Option<FitSearch>,
+    geometry: &std::cell::RefCell<GeometryCache>,
+    last: &LastPartition<'a>,
 ) -> Vec<Vec<Panel<'a>>> {
-    let mut order = gs.to_vec();
-    order.sort_by(|a, b| a.bbox_um[d].total_cmp(&b.bbox_um[d]).then(a.id.cmp(&b.id)));
-    let clean = boundaries(&order, d, 0.0);
+    // The axis order and legal boundaries do not depend on requested band
+    // count. In dense mounts the overlap test is much dearer than sorting.
+    let axis_key=(ai,d,overlap.to_bits());
+    if !last.borrow().axes.contains_key(&axis_key) {
+        let mut order=gs.to_vec();
+        order.sort_by(|a,b|a.bbox_um[d].total_cmp(&b.bbox_um[d]).then(a.id.cmp(&b.id)));
+        let clean=boundaries(&order,d,0.0);
+        let near=if overlap==0.0 {clean.clone()} else {boundaries(&order,d,overlap)};
+        last.borrow_mut().axes.insert(axis_key,(order,clean,near));
+    }
+    let (order,clean,near)=last.borrow().axes[&axis_key].clone();
     let avg = gs.len() as f64 / n as f64;
     let mut previous = 0;
     let balanced_clean = (1..n).all(|part| {
@@ -313,17 +329,32 @@ fn partitions<'a>(
             false
         }
     });
-    let ends = boundaries(&order, d, if balanced_clean { 0.0 } else { overlap });
+    let ends = if balanced_clean {clean} else {near};
+    let key = (ai, n, d, ends.clone(), search.and_then(|f|f.balance_scale).map(f64::to_bits));
+    if let Some((old, paths)) = &last.borrow().last && *old == key {return paths.clone();}
+    let solve = || {
     let min_count = if n == 1 {
         1
     } else {
         ((gs.len() as f64 / n as f64) * 0.6).ceil() as usize
     };
-    let panel = |a: usize, b: usize| {
-        let gs = order[a..b].to_vec();
-        let rect = crop(&gs, pad, &areas[ai].img, all);
-        Panel { ai, gs, rect }
+    // Sorting is deterministic for this sample and axis. Counts, overlap
+    // choices and both scale passes ask for exactly the same intervals.
+    let metrics = |a: usize, b: usize| {
+        let key = (ai, d, a, b);
+        if let Some(value) = geometry.borrow().get(&key) { crate::layout::print_work::hit(); return *value; }
+        let gs = &order[a..b];
+        let rect = crop(gs, pad, &areas[ai].img, all);
+        let own = tight(gs, 0.0, &areas[ai].img);
+        let mid = (own[0] + own[2]) / 2.0;
+        let value = (rect, 2.0 * (mid - rect[0]).max(rect[2] - mid));
+        // At most about 5 MiB of interval geometry per sample. Oversized
+        // searches remain exact; they simply stop retaining more intervals.
+        let mut cache = geometry.borrow_mut();
+        if cache.len() < 32_768 { cache.insert(key, value); }
+        value
     };
+    let panel = |a: usize, b: usize| Panel { ai, gs: order[a..b].to_vec(), rect: metrics(a,b).0 };
     if n == 1 {
         return vec![vec![panel(0, order.len())]];
     }
@@ -335,7 +366,7 @@ fn partitions<'a>(
             .collect();
         cuts.sort_by(|&a, &b| {
             let cost = |i| {
-                frame_width(&panel(0, i), areas).max(frame_width(&panel(i, order.len()), areas))
+                metrics(0, i).1.max(metrics(i, order.len()).1)
             };
             cost(a).total_cmp(&cost(b)).then(
                 a.abs_diff(order.len() - a)
@@ -357,9 +388,9 @@ fn partitions<'a>(
     for a in 0..len {
         for b in a + 1..len {
             if ends[b] - ends[a] >= min_count {
-                let q = panel(ends[a], ends[b]);
-                costs[a][b] = frame_width(&q, areas);
-                heights[a][b] = q.rect[3] - q.rect[1];
+                let (rect, width) = metrics(ends[a], ends[b]);
+                costs[a][b] = width;
+                heights[a][b] = rect[3] - rect[1];
             }
         }
     }
@@ -436,6 +467,10 @@ fn partitions<'a>(
                 .collect(),
         );
     }
+    paths
+    };
+    let paths = solve();
+    last.borrow_mut().last = Some((key, paths.clone()));
     paths
 }
 
@@ -566,6 +601,18 @@ pub(super) fn plan(
     own: &Ownership,
     meta: &SheetMeta,
 ) -> SheetPlan {
+    plan_with_ctl(p, areas, grains, own, meta, &crate::Ctl::NONE).expect("uncancelled planner")
+}
+
+pub(super) fn plan_with_ctl(
+    p: &SheetParams,
+    areas: &[SheetArea],
+    grains: &BTreeMap<String, Vec<Grain>>,
+    own: &Ownership,
+    meta: &SheetMeta,
+    ctl: &crate::Ctl,
+) -> crate::Result<SheetPlan> {
+    ctl.check()?;
     let mut p = p.clone();
     p.margin_mm = if p.margin_mm.is_finite() {
         p.margin_mm.max(4.0)
@@ -587,10 +634,10 @@ pub(super) fn plan(
         a.orientation = "portrait".into();
         let mut b = p.clone();
         b.orientation = "landscape".into();
-        let a = plan(&a, areas, grains, own, meta);
-        let b = plan(&b, areas, grains, own, meta);
+        let a = plan_with_ctl(&a, areas, grains, own, meta, ctl)?;
+        let b = plan_with_ctl(&b, areas, grains, own, meta, ctl)?;
         let score = |q: &SheetPlan| q.sample_scales.values().map(|s| s.um_per_mm).sum::<f64>();
-        return if score(&a) < score(&b) - 1e-9 { a } else { b };
+        return Ok(if score(&a) < score(&b) - 1e-9 { a } else { b });
     }
     if p.orientation == "portrait" {
         p.landscape = false;
@@ -607,7 +654,7 @@ pub(super) fn plan(
         [base.w_mm.min(base.h_mm), base.w_mm.max(base.h_mm)]
     };
     if p.repeat_context && p.template.is_none() {
-        return super::automatic_v2::plan(&p, areas, grains, own, meta);
+        return Ok(super::automatic_v2::plan(&p, areas, grains, own, meta));
     }
     let mut result = SheetPlan {
         item_context: None, sheet_keys: Vec::new(), next_sheet_id: 0,
@@ -676,7 +723,15 @@ pub(super) fn plan(
     }
     // Place larger samples first so small samples can use their spare paper.
     samples.sort_by_key(|(_, units)| units.iter().map(|q| q.gs.len()).sum::<usize>() <= 3);
-    for (sample, units) in samples {
+    let sample_count = samples.len();
+    let fitted=crate::util::par_map(sample_count, |sample_index| {
+        let earlier=crate::layout::print_work::take();
+        let fit=(|| {
+        ctl.report("Planning samples",sample_index as f32/sample_count.max(1) as f32);
+        ctl.check()?;
+        let (_,units)=&samples[sample_index];
+        let geometry = std::cell::RefCell::new(GeometryCache::new());
+        let last = std::cell::RefCell::new(PartitionCache::default());
         let mut longs: Vec<_> = units
             .iter()
             .flat_map(|q| &q.gs)
@@ -714,13 +769,14 @@ pub(super) fn plan(
                     .min(24)
                     .max(units.len())
             {
+                ctl.check()?;
                 if keep_multiple && count == 1 {
                     continue;
                 }
                 for d in 0..2 {
                     for overlap in [0.0, median * 0.5] {
                         let mut combinations = vec![Vec::new()];
-                        for unit in &units {
+                        for unit in units {
                             let n = if units.len() == 1 {
                                 count
                             } else {
@@ -746,6 +802,8 @@ pub(super) fn plan(
                                     fixed: fixed.then_some(p.um_per_mm),
                                     balance_scale: balance_pass.then_some(admitted),
                                 }),
+                                &geometry,
+                                &last,
                             );
                             if units.len() > 1 {
                                 options.truncate(1);
@@ -879,10 +937,20 @@ pub(super) fn plan(
             }
             .into(),
         };
+        Ok::<_,crate::Error>((k,panels,per,horizontal,info,small,w,h))
+        })();
+        let work=crate::layout::print_work::take();
+        crate::layout::print_work::add(earlier);
+        (fit,work)
+    });
+    for ((sample,units),fit) in samples.into_iter().zip(fitted) {
+        ctl.check()?;
+        let (fit,work)=fit;crate::layout::print_work::add(work);
+        let (k,panels,per,horizontal,info,small,w,h)=fit?;
         result.sample_scales.insert(sample.clone(), info.clone());
         if result.sample_scales.len() == 1 {
             result.um_per_mm = k;
-            result.auto_scale = (!fixed).then_some(info);
+            result.auto_scale = (!(p.um_per_mm > 0.0 && p.um_per_mm.is_finite())).then_some(info);
         }
         result.cut_stats.clusters += units.len();
         result.cut_stats.cuts += panels.len().saturating_sub(units.len());
@@ -984,7 +1052,8 @@ pub(super) fn plan(
         .map(|b| b.header_mm)
         .fold(0.0, f64::max);
     result.cut_stats.header_mm = [mh, mh];
-    result
+    ctl.check()?;
+    Ok(result)
 }
 
 /// A raster swatch sampled *after* tone, local adjustments and enhancement.
@@ -1028,7 +1097,10 @@ pub(super) fn background_png(png: &[u8], rect: [f64; 4], grains: &[Grain]) -> Ve
                 .unwrap_or(0) as u8
         })
         .unwrap_or(0);
-    crate::image::encode_png_display_gray(1, 1, &[level])
+    // At most 256 tagged swatches (less than 32 KiB). Reusing the exact
+    // encoded bytes makes picture work counters count real encoder calls.
+    thread_local! {static SWATCHES:std::cell::RefCell<BTreeMap<u8,Vec<u8>>>=Default::default();}
+    SWATCHES.with(|cache|cache.borrow_mut().entry(level).or_insert_with(||crate::image::encode_png_display_gray(1,1,&[level])).clone())
 }
 
 /// Use native crop pixels. Only reduce images whose *embedded* resolution exceeds
@@ -1660,7 +1732,7 @@ mod tests {
                     }
                 }
                 for (bands, expected) in brute {
-                    let paths = partitions(&gs, bands, 0, 0.0, actual_pad, 0, &areas, &all, None);
+                    let paths = partitions(&gs, bands, 0, 0.0, actual_pad, 0, &areas, &all, None, &Default::default(), &Default::default());
                     assert!(!paths.is_empty());
                     let got = paths
                         .iter()
@@ -1719,6 +1791,8 @@ mod tests {
                             fixed: None,
                             balance_scale: Some(cap),
                         }),
+                        &Default::default(),
+                        &Default::default(),
                     );
                     let actual = paths
                         .iter()

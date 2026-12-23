@@ -1,0 +1,189 @@
+// Written only. Requires the generated invented print mount and a manual browser run.
+import {test,expect,type Page,type TestInfo} from '@playwright/test';
+import {mockServer,server,projectId,mountId} from './print-fixture';
+import {readFile} from 'node:fs/promises';
+
+async function observe(page:Page) {
+  await page.addInitScript(()=>{
+    const w=window as any;
+    w.__printFrames=[];w.__printCalls=[];w.__printPending=new Set();w.__printFunction='opening';w.__printObserve=true;
+    const send=Worker.prototype.postMessage;
+    const workers=new WeakMap<Worker,number>();let sequence=0;
+    Worker.prototype.postMessage=function(message:any,...args:any[]) {
+      if(!workers.has(this)){workers.set(this,++sequence);this.addEventListener('message',event=>w.__printPending.delete(`${workers.get(this)}:${event.data?.id}`));}
+      if(/^print/.test(message?.op))w.__printPending.add(`${workers.get(this)}:${message.id}`);
+      if(/^print/.test(message?.op))w.__printCalls.push({function:w.__printFunction,op:message.op,action:message.args?.action,page:message.args?.page,job:message.args?.job,at:performance.now()});
+      return send.call(this,message,...args as [any]);
+    } as typeof send;
+    let previous=performance.now();
+    function frame(now:number) {
+      if(!w.__printObserve)return;
+      const page=document.querySelector('[data-testid="page"]');
+      const root=page?.shadowRoot ?? page;
+      const images=root?[...root.querySelectorAll('image')]:[];
+      const samples=images.filter(image=>image.hasAttribute('data-screen-image')).map(image=>{
+        const r=image.getBoundingClientRect(),href=image.getAttribute('href')??image.getAttributeNS('http://www.w3.org/1999/xlink','href')??'';
+        const width=Number(image.getAttribute('data-source-width')),height=Number(image.getAttribute('data-source-height'));
+        return {key:image.getAttribute('data-screen-image'),href,width,height,deviceWidth:r.width*devicePixelRatio,deviceHeight:r.height*devicePixelRatio,
+          density:Math.min(width/Math.max(1,r.width*devicePixelRatio),height/Math.max(1,r.height*devicePixelRatio))};
+      });
+      w.__printFrames.push({function:w.__printFunction,at:now,gap:now-previous,present:!!page,empty:!!document.querySelector('[data-testid="empty-page-offer"]'),images:samples});
+      previous=now;requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  });
+}
+async function settled(page:Page) {
+  await expect(page.getByTestId('page')).toBeVisible();
+  await expect.poll(()=>page.getByTestId('page').evaluate(el=>{
+    const images=[...(el.shadowRoot??el).querySelectorAll('image[data-screen-image]')];
+    return images.length>0&&images.every(i=>(i.getAttributeNS('http://www.w3.org/1999/xlink','href')??'').startsWith('blob:'));
+  })).toBe(true);
+  await expect(page.getByTestId('print-screen-progress')).toHaveCount(0);
+}
+async function action(page:Page,name:string,run:()=>Promise<unknown>) {
+  await page.evaluate(name=>{(window as any).__printFunction=name;},name);
+  await run();await page.waitForTimeout(180);await settled(page);
+  await expect.poll(()=>page.evaluate(()=>(window as any).__printPending.size)).toBe(0);
+}
+
+test('functions keep decoded sharp pictures and answer without a 200 ms frame block at 4× CPU slowdown',async({page,context,browserName},testInfo)=>{
+  test.setTimeout(180_000);
+  if(browserName!=='chromium')throw new Error('This performance contract requires Chromium CPU throttling');
+  const cdp=await context.newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
+  const record=JSON.parse(await readFile('../target/print-edit-bundle/project.json','utf8'));
+  const spots=record.areas.flatMap((a:any,n:number)=>(record.grainatlas_ui.grains[a.id]??[]).slice(0,4).map((g:any,i:number)=>({id:`50000000-0000-4000-8000-${String(n*100+i+1).padStart(12,'0')}`,area_id:a.id,name:`Invented spot ${n}-${i}`,sample:a.sample??a.name,grain_id:g.id,grain_number:g.number,n:1,x_um:g.centroid_um[0],y_um:g.centroid_um[1],diameter_um:25})));
+  await mockServer(page,{spots});await observe(page);
+  await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
+  await page.getByTestId('edit-copy').click();
+  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();await settled(page);
+  await page.evaluate(()=>{(window as any).__printFrames=[];});
+  await action(page,'page next',async()=>{if(await page.getByTestId('next-page').isEnabled())await page.getByTestId('next-page').click();});
+  await action(page,'visited page',()=>page.getByRole('button',{name:'Previous page',exact:true}).click());
+  for(const [id,value] of [['page-spot-names','short'],['page-spot-names','full'],['page-spots','none'],['page-spots','placed']]) {
+    await action(page,`${id} ${value}`,()=>page.getByTestId(id).selectOption(value));
+  }
+  await action(page,'grain numbers',()=>page.getByTestId('grain-numbers').click());
+  for(const name of ['Zoom in','Zoom out','Fit'])await action(page,name,()=>page.getByRole('button',{name,exact:true}).click());
+  await action(page,'Arrange',()=>page.getByTestId('arrange-mode').click());
+  await action(page,'select piece',()=>page.getByTestId('strip-block').first().click());
+  for(const key of ['ArrowRight','ArrowDown','ArrowLeft','ArrowUp','Escape'])await action(page,`keyboard ${key}`,()=>page.keyboard.press(key));
+  for(const key of ['ControlOrMeta+z','ControlOrMeta+Shift+z'])await action(page,key,()=>page.keyboard.press(key));
+  await finishObservation(page,testInfo);
+});
+
+async function finishObservation(page:Page,testInfo:TestInfo) {
+  const output=await page.evaluate(()=>{const w=window as any;w.__printObserve=false;return {frames:w.__printFrames,calls:w.__printCalls};});
+  await testInfo.attach('every-animation-frame.json',{body:JSON.stringify(output),contentType:'application/json'});
+  const failures:string[]=[];let previous:any=null;
+  for(const frame of output.frames) {
+    if(frame.gap>200)failures.push(`${frame.function}: blocked ${frame.gap.toFixed(1)} ms`);
+    if(!frame.present||(!frame.images.length&&!frame.empty))failures.push(`${frame.function}: blank page`);
+    for(const image of frame.images) {
+      if(!image.href.startsWith('blob:')||!image.width||!image.height)failures.push(`${frame.function}: missing decoded ${image.key}`);
+      // The frame is an intentionally constant 1×1 background swatch. Its
+      // scale says nothing about the resolution of the mosaic picture.
+      if(image.width===1&&image.height===1&&image.key?.startsWith('grainatlas-frame:'))continue;
+      const old=previous?.images.find((p:any)=>p.key===image.key);
+      // Compare at the same device size; zoom separately requires fresh density.
+      if(old&&Math.abs(old.deviceWidth-image.deviceWidth)<1&&image.density+1e-6<Math.min(old.density,1))failures.push(`${frame.function}: resolution fell for ${image.key}`);
+    }
+    previous=frame;
+  }
+  expect(failures).toEqual([]);
+}
+
+// These cases are deliberately ordinary user actions; none call the core in
+// place of a UI handler. Missing controls fail, rather than being silently skipped.
+async function openObserved(page:Page,context:import('@playwright/test').BrowserContext) {
+  const cdp=await context.newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
+  const record=JSON.parse(await readFile('../target/print-edit-bundle/project.json','utf8'));
+  const spots=record.areas.flatMap((a:any,n:number)=>(record.grainatlas_ui.grains[a.id]??[]).slice(0,4).map((g:any,i:number)=>({id:`50000000-0000-4000-8000-${String(n*100+i+1).padStart(12,'0')}`,area_id:a.id,name:`Invented spot ${n}-${i}`,sample:a.sample??a.name,grain_id:g.id,grain_number:g.number,n:1,x_um:g.centroid_um[0],y_um:g.centroid_um[1],diameter_um:25})));
+  await mockServer(page,{spots});await observe(page);
+  await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
+  await page.getByTestId('edit-copy').click();
+  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();await settled(page);
+  await page.evaluate(()=>{(window as any).__printFrames=[];});
+}
+async function number(page:Page,label:string,value:string) {
+  const field=page.getByLabel(label,{exact:true});await field.fill(value);await field.press('Tab');
+}
+async function drag(page:Page,target:import('@playwright/test').Locator,dx:number,dy:number,cancel=false) {
+  const box=await target.boundingBox();if(!box)throw Error('Missing drag handle');
+  const x=box.x+box.width/2,y=box.y+box.height/2;
+  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y+dy,{steps:12});
+  if(cancel)await page.keyboard.press('Escape');await page.mouse.up();
+}
+
+test('settings, templates, details, brightness and exports retain each sharp frame',async({page,context},testInfo)=>{
+  test.setTimeout(300_000);await openObserved(page,context);
+  await action(page,'Fold controls',()=>page.getByRole('button',{name:'Fold print controls'}).click());
+  await action(page,'Unfold controls',()=>page.getByRole('button',{name:'Show print controls'}).click());
+  for(const id of ['header','side','corner','bottom','strip'])await action(page,`Template ${id}`,()=>page.getByTestId(`quick-layout-${id}`).click());
+  await action(page,'Set default',()=>page.getByRole('button',{name:'Set as default',exact:true}).click());
+  await action(page,'Clear default',()=>page.getByRole('button',{name:'Clear default',exact:true}).click());
+  await action(page,'Sample details open',()=>page.getByTestId('sample-details').click());
+  const details=page.getByTestId('sample-details-dialog');
+  for(const field of ['mineral','location','note'])await action(page,`Details ${field}`,async()=>{await details.getByTestId(`sample-detail-${field}`).fill('Invented print detail');});
+  await action(page,'Copy details to all',()=>details.getByTestId('sample-detail-copy-mineral').click());
+  await action(page,'Sample details done',()=>page.getByTestId('sample-details-done').click());
+  for(const [label,value] of [['Margin (mm)','9'],['Writing space between rows (mm)','10'],['Largest grain on paper (mm)','55']]) {
+    await action(page,label,()=>number(page,label,value));await action(page,`Apply ${label}`,()=>page.getByTestId('sheets').click());
+  }
+  for(const [label,value] of [['Paper','a3'],['Orientation','portrait']]) {
+    await action(page,label,()=>page.getByLabel(label,{exact:true}).selectOption(value));await action(page,`Apply ${label}`,()=>page.getByTestId('sheets').click());
+  }
+  await action(page,'Paper brightness',()=>page.getByRole('switch',{name:'Paper brightness',exact:true}).click());
+  await action(page,'Brightness latest burst',()=>page.getByLabel('Paper brightness amount',{exact:true}).evaluate((el:any)=>{for(let n=100;n<=180;n+=5){el.value=String(n/100);el.dispatchEvent(new Event('input',{bubbles:true}));}}));
+  for(const [name,id] of [['Registration','export-registration'],['PDF','export-pdf']])await action(page,name,async()=>{const download=page.waitForEvent('download');await page.getByTestId(id).click();await download;});
+  await action(page,'Save test strip PDF',async()=>{const download=page.waitForEvent('download');await page.getByRole('button',{name:'Save test strip PDF',exact:true}).click();await download;});
+  await finishObservation(page,testInfo);
+});
+
+test('all item editing families keep sharp crops with only item work',async({page,context},testInfo)=>{
+  test.setTimeout(300_000);await openObserved(page,context);
+  await action(page,'Edit layout',()=>page.getByTestId('layout-edit-mode').click());
+  await action(page,'Add text',()=>page.getByTitle('Add a text box',{exact:true}).click());
+  const item=page.locator('[data-testid="page-item"][data-item-id^="added."]').first();
+  await action(page,'Inline edit',async()=>{await item.dblclick();await page.getByTestId('page-item-text-editor').fill('Invented text');await page.getByTestId('item-inspector').click({position:{x:2,y:2}});});
+  for(const name of ['Bold','Italic','Underline','Increase font size','Decrease font size','Looser line spacing','Tighter line spacing'])await action(page,name,()=>page.getByRole('button',{name,exact:true}).click());
+  for(const [label,value] of [['Font size in points','11'],['Line spacing','1.2'],['Position X in mm','20'],['Position Y in mm','16'],['Width in mm','40'],['Height in mm','12'],['Rotation in degrees','5']])await action(page,label,()=>number(page,label,value));
+  await action(page,'Text colour burst',()=>page.getByLabel('Custom text colour picker',{exact:true}).evaluate((el:any)=>{for(const value of ['#123456','#345678','#567890']){el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));}}));
+  await action(page,'Item drag',()=>drag(page,item,12,8));
+  await action(page,'Item resize',()=>drag(page,page.getByTestId('item-handle-e').first(),12,0));
+  await action(page,'Item rotation',()=>page.getByTestId('item-rotation').press('ArrowRight'));
+  for(const key of ['ArrowRight','Shift+ArrowDown','ControlOrMeta+d','ControlOrMeta+c','ControlOrMeta+v','Delete','ControlOrMeta+z','ControlOrMeta+Shift+z'])await action(page,`Item ${key}`,()=>item.press(key));
+  for(const name of ['Add a straight line','Add a box'])await action(page,name,async()=>{await page.keyboard.press('Escape');await page.getByTitle(name,{exact:true}).click();});
+  await finishObservation(page,testInfo);
+});
+
+test('strip, grain, page, lock, crop, scale and undo families keep sharp crops',async({page,context},testInfo)=>{
+  test.setTimeout(300_000);await openObserved(page,context);
+  await action(page,'Edit strips',()=>page.getByTestId('edit-strips').click());
+  const band=page.getByTestId('strip-block').first();
+  await action(page,'Select band',()=>band.click());
+  await action(page,'Snap',()=>page.getByTestId('layout-snap').click());
+  await action(page,'Strip label',async()=>{const field=page.getByLabel('Strip label',{exact:true});await field.fill('Invented band');await field.press('Tab');});
+  await action(page,'Band drag',()=>drag(page,band,12,8));
+  await action(page,'Cancelled band drag',()=>drag(page,band,12,8,true));
+  await action(page,'Crop edge',()=>page.getByTestId('crop-edge-0').first().press('ArrowRight'));
+  await action(page,'Section resize',()=>page.getByTestId('section-corner-3').first().press('ArrowRight'));
+  for(const [label,value] of [['Section scale (µm/mm)','4'],['Sample scale (µm/mm)','5']])await action(page,label,()=>number(page,label,value));
+  for(const name of ['Use shared scale','Automatic sample scale','Full-width bands','Band later','Row below','Re-pack the others'])await action(page,name,()=>page.getByRole('button',{name,exact:true}).click());
+  for(const key of ['ArrowRight','Shift+ArrowDown','l','l','ControlOrMeta+z','ControlOrMeta+Shift+z'])await action(page,`Band ${key}`,()=>band.press(key));
+  await action(page,'Add page',()=>page.getByRole('button',{name:'Add page',exact:true}).click());
+  await action(page,'Remove empty page',()=>page.getByRole('button',{name:'Remove empty page',exact:true}).click());
+  await action(page,'Page later',()=>page.getByRole('button',{name:'Page later',exact:true}).click());
+  await action(page,'Page earlier',()=>page.getByRole('button',{name:'Page earlier',exact:true}).click());
+  await finishObservation(page,testInfo);
+});
+
+test('arrange transforms, selection, alignment and automatic packing retain sharp crops',async({page,context},testInfo)=>{
+  test.setTimeout(300_000);await openObserved(page,context);
+  await action(page,'Arrange',()=>page.getByTestId('arrange-mode').click());
+  await action(page,'Choose piece',()=>page.locator('[aria-label="Piece list"]').getByRole('button').first().click());
+  for(const [label,value] of [['Position x (mm)','20'],['Position y (mm)','25'],['Width (mm)','60'],['Height (mm)','30'],['Piece rotation','5'],['Piece scale','4']])await action(page,label,()=>number(page,label,value));
+  for(const name of ['Fit width','Reset size','Rotate left 90 degrees','Rotate right 90 degrees'])await action(page,name,()=>page.getByRole('button',{name,exact:true}).click());
+  await action(page,'Move piece to sheet',()=>page.getByLabel('Move to sheet',{exact:true}).selectOption('1'));
+  await finishObservation(page,testInfo);
+});

@@ -67,7 +67,8 @@ pub const DEFAULT_HEAVY_BUDGET: usize = if cfg!(target_arch = "wasm32") {
 static HEAVY_USE: AtomicUsize = AtomicUsize::new(1);
 
 pub struct Session {
-    sheet_images: sheets::BandImageCache,
+    sheet_images: Arc<sheets::BandImageCache>,
+    print_meta: Option<crate::layout::sheets::SheetMeta>,
     last_heavy_use: usize,
     /// Number of attempted heavy rehydrations, for diagnostics and regression tests.
     pub rebuild_heavy_calls: usize,
@@ -102,6 +103,7 @@ impl Session {
     pub fn new(name: &str) -> Session {
         Session {
             sheet_images: Default::default(),
+            print_meta: None,
             last_heavy_use: 0,
             rebuild_heavy_calls: 0,
             bundle_preview_samples: 0,

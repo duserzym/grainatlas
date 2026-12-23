@@ -17,6 +17,7 @@
   const navigation = animatedView(() => untrack(() => view), next => { view = next; },
     { onanimating: active => { zoomAnimating = active; } });
   const m = $derived(matrix(view));
+  $effect(()=>{void m;window.dispatchEvent(new Event('print-viewport'));});
 
   function fitAll() {
     navigation.clear();

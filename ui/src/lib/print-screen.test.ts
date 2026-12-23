@@ -1,0 +1,117 @@
+import {describe,it,expect,vi} from 'vitest';
+const fonts=vi.hoisted(()=>vi.fn(async()=>{}));
+vi.mock('./page-items/adapter',()=>({loadFonts:fonts}));
+import {PrintScreen,clearPrintPictureHistory,SCREEN_PAGE_BUDGET} from './print-screen';
+import type {Core} from './core/core';
+function fixture() {
+  const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1cAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
+  const bytes=new Uint8Array(4+png.length*2);new DataView(bytes.buffer).setUint32(0,png.length,true);bytes.set(png,4);bytes.set(png,4+png.length);
+  const printTask=vi.fn(async(_job:number,action:string)=>action==='screen'?new TextEncoder().encode(JSON.stringify({svg:'ready',items:{sheet:1}})):bytes);
+  return {printTask,core:{printTask} as unknown as Core};
+}
+describe('visible print images',()=>{
+  it('shares band blobs and requests no full-quality work',async()=>{
+    const {core,printTask}=fixture(),screen=new PrintScreen(core,1),updated=vi.fn();
+    await screen.show('grainatlas-band:0 grainatlas-band:0',0,33,updated);
+    expect(printTask.mock.calls.map(c=>c[1])).toEqual(['sharp','screen']);
+    const url=screen.image('grainatlas-band:0');expect(url).toMatch(/^blob:/);
+    await screen.show('grainatlas-band:0',0,33,updated);
+    expect(printTask.mock.calls.map(c=>c[1])).toEqual(['sharp','screen']);
+    expect(screen.image('grainatlas-band:0')).toBe(url);expect(screen.residentBytes).toBe(136);
+    screen.release();expect(screen.residentBytes).toBe(0);
+  });
+  it('reports failures, retries and discards a cancelled reply',async()=>{
+    const {core,printTask}=fixture(),screen=new PrintScreen(core,1),updated=vi.fn();
+    fonts.mockRejectedValueOnce(new Error('Fonts unavailable'));
+    await screen.show('grainatlas-band:0',0,33,updated);expect(screen.error).toBe('Fonts unavailable');
+    await screen.show('grainatlas-band:0',0,33,updated);expect(screen.error).toBe('');expect(updated).toHaveBeenCalledOnce();
+    let finish!:(value:Uint8Array<ArrayBuffer>)=>void;printTask.mockImplementationOnce(()=>new Promise(resolve=>finish=resolve));
+    const pending=screen.show('grainatlas-band:1',1,33,updated);
+    await vi.waitFor(()=>expect(finish).toBeTypeOf('function'));
+    screen.stop(true);finish(new Uint8Array());await pending;
+    expect(screen.stopped).toBe(true);expect(screen.image('grainatlas-band:1')).toBe('');expect(updated).toHaveBeenCalledOnce();screen.release();
+  });
+});
+
+it('keeps screen data separate from every export field and delays progress',async()=>{
+  const {core,printTask}=fixture(),screen=new PrintScreen(core,1);
+  const source={pages:['grainatlas-band:0'],plan:{item_context:{spot_pages:[]}},items:[{}],registration:{spot_labels:[{sheet:9}]},stats:{grains:100}} as any;
+  const before=JSON.stringify(source),changes:string[]=[];screen.subscribe(()=>changes.push(screen.stage));
+  await screen.show(source.pages[0],0,3,()=>{});
+  screen.display(source);expect(JSON.stringify(source)).toBe(before);
+  expect(changes.every(stage=>stage==='')).toBe(true);
+  const calls=printTask.mock.calls.length,changed=changes.length;
+  await screen.show(source.pages[0],0,3,()=>{});
+  expect(printTask.mock.calls).toHaveLength(calls);expect(changes).toHaveLength(changed);screen.release();
+});
+it('sends band-specific notifications without redrawing the owning screen',async()=>{
+  const {core}=fixture(),screen=new PrintScreen(core,1),status=vi.fn(),images=vi.fn();
+  screen.subscribe(status);screen.subscribeImages(images);
+  await screen.pictures('grainatlas-band:0 grainatlas-frame:0');
+  expect(images.mock.calls).toEqual([['grainatlas-band:0'],['grainatlas-frame:0']]);expect(status).not.toHaveBeenCalled();screen.release();
+});
+it('shows progress only after 150 ms and removes it on Stop',async()=>{
+  vi.useFakeTimers();
+  try {
+    let finish!:(bytes:Uint8Array)=>void;
+    const screen=new PrintScreen({printTask:()=>new Promise(resolve=>finish=resolve)} as unknown as Core,1);
+    const pending=screen.show('grainatlas-band:0',0,7,()=>{});
+    await vi.advanceTimersByTimeAsync(149);expect(screen.stage).toBe('');
+    await vi.advanceTimersByTimeAsync(1);expect(screen.stage).toBe('Preparing sheet 1 of 7');
+    screen.stop(true);finish(new Uint8Array());await pending;
+    expect(screen.stage).toBe('');expect(screen.stopped).toBe(true);screen.release();
+  }finally{vi.useRealTimers();}
+});
+
+it('records every published density through late rough work, zoom, failure and cancellation',async()=>{
+  const pair=(width:number)=>{
+    const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1cAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
+    new DataView(png.buffer).setUint32(16,width);
+    const bytes=new Uint8Array(4+png.length*2);new DataView(bytes.buffer).setUint32(0,png.length,true);bytes.set(png,4);bytes.set(png,4+png.length);return bytes;
+  };
+  let finish!:(v:Uint8Array)=>void;
+  const pending=()=>new Promise<Uint8Array>(resolve=>finish=resolve);
+  const printTask=vi.fn<Core['printTask']>();
+  const screen=new PrintScreen({printTask} as unknown as Core,1),shown:number[]=[];
+  screen.subscribeImages(key=>{if(key.includes('band'))shown.push(screen.dimensions(key)![0]/3200);});
+  printTask.mockImplementationOnce(pending);const rough=screen.ready('grainatlas-band:0',640);await Promise.resolve();
+  printTask.mockResolvedValueOnce(pair(3200));await screen.ready('grainatlas-band:0',3200);
+  const sharp=screen.image('grainatlas-band:0');finish(pair(640));await rough;
+  expect(shown).toEqual([1]);expect(screen.image('grainatlas-band:0')).toBe(sharp);
+  printTask.mockRejectedValueOnce(new Error('Invented failed crop'));
+  await expect(screen.ready('grainatlas-band:0',6400)).rejects.toThrow('failed crop');expect(screen.image('grainatlas-band:0')).toBe(sharp);
+  printTask.mockImplementationOnce(pending);const cancelled=screen.ready('grainatlas-band:0',6400);await Promise.resolve();screen.stop(true);finish(pair(6400));await cancelled;
+  expect(shown).toEqual([1]);expect(screen.image('grainatlas-band:0')).toBe(sharp);
+  printTask.mockResolvedValueOnce(pair(6400));await screen.ready('grainatlas-band:0',6400);expect(shown).toEqual([1,2]);screen.release();
+});
+
+it('reuses decoded undo images by source identity without another engine call',async()=>{
+  clearPrintPictureHistory();
+  const {core,printTask}=fixture();
+  const result={pages:['grainatlas-band:0'],plan:{paper_mm:[100,100],um_per_mm:1,params:{enhance:{}},strips:[{area:'invented',sample:'invented',bands:[{mosaic_rect_um:[0,0,10,10]}]}]}} as any;
+  const first=new PrintScreen(core,1,()=>{},result,'invented source');
+  try {
+    await first.ready(result.pages[0],640);const url=first.image('grainatlas-band:0');first.release();
+    const undo=new PrintScreen(core,2,()=>{},result,'invented source');
+    await undo.ready(result.pages[0],640);expect(undo.image('grainatlas-band:0')).toBe(url);expect(printTask).toHaveBeenCalledOnce();undo.release();
+    const changed=new PrintScreen(core,3,()=>{},result,'changed tone');expect(changed.image('grainatlas-band:0')).toBe('');changed.release();
+  }finally{clearPrintPictureHistory();}
+});
+
+it('keeps small visited pages and evicts by bytes, including edited page content',async()=>{
+  const printTask=vi.fn(async(_job:number,_action:string,page:number)=>new TextEncoder().encode(JSON.stringify({svg:`page ${page}`,items:{sheet:page+1,svg:`item ${page}`}})));
+  const screen=new PrintScreen({printTask} as unknown as Core,1);
+  try {
+    for(let page=0;page<7;page++)await screen.show(`page ${page}`,page,7,()=>{});
+    const count=printTask.mock.calls.length;
+    await screen.show('page 0',0,7,()=>{});expect(printTask).toHaveBeenCalledTimes(count);
+    const text='x'.repeat(900_000);
+    screen.updateItems({items:Array.from({length:7},(_,page)=>({sheet:page+1,svg:text}))} as any);
+    expect(screen.retainedBytes).toBeLessThanOrEqual(SCREEN_PAGE_BUDGET);
+    expect(screen.page(6)?.items?.svg.length).toBe(text.length);
+    expect(screen.page(1)).toBeUndefined();
+    const before=screen.page(6);
+    expect(()=>screen.updateItems({items:[{sheet:7,svg:'x'.repeat(SCREEN_PAGE_BUDGET)}]} as any)).toThrow('memory limit');
+    expect(screen.page(6)).toBe(before);
+  } finally {screen.release();}
+});

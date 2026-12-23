@@ -24,7 +24,7 @@ export interface MosaicImagePlan { name: string; format?: 'tiff' | 'png' | 'jpg'
 export interface MosaicExportPlan { images: MosaicImagePlan[]; whole_mount_reason: string | null }
 export interface MosaicExportChunk { name?: string; data?: Uint8Array; last?: boolean; done: boolean; tiles_done: number; tiles_total: number }
 export interface Core {
-  printPageItems?(plan: SheetPlan, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null>;
+  printPageItems?(plan: SheetPlan | null, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null>;
   printFonts?(): Promise<import('../page-items/types').FontData[]>;
   planMosaicExport?(project: Project, options: MosaicExportOptions): Promise<MosaicExportPlan>;
   beginMosaicExport?(project: Project, options: MosaicExportOptions): Promise<MosaicExportPlan>;
@@ -133,6 +133,10 @@ export interface Core {
   /** Which area owns each detection (a grain seen in overlapping areas is kept once). */
   ownership(grains: Record<string, Grain[]>): Promise<Ownership>;
   /** Print sheets of the mount: pages (SVG), the print_sheet registration, stats and ownership. */
+  sheetMeta(): Promise<import('./types').SheetPlan['meta']>;
+  printCropPlan(request: import('../print-crops').PrintCropRequest): Promise<import('../print-crops').PrintCropPlan>;
+  printCropPixels(plan: import('../print-crops').PrintCropPlan, pixels: Uint8Array): Promise<RawImage>;
+  printCropPictures(image: RawImage, rect: SheetRect, grains: Grain[]): Promise<Uint8Array>;
   printWhole(params: WholeParams, tone: Record<string, ToneParams>): Promise<WholeResult>;
   printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits): Promise<SheetResult>;
   printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult>;

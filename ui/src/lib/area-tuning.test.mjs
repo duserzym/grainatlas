@@ -123,3 +123,14 @@ test('keeping a flagged detection and editing its outline invalidate the grain m
   const edited={...kept,polygon_um:[[1,1],[20,1],[19,19],[1,20]]};
   assert.notEqual(liveKey(params,tone,[edited]),liveKey(params,tone,[kept]),'same vertex count and bounding box can describe a different mask');
 });
+
+test('liveIdle follows replacement entries and stops when the core or read-only state changes', async()=>{
+  const pending=()=>new Promise(()=>{}),core=Promise.resolve({});
+  const app={core,readOnly:false,live:{a:{seq:1,settled:0,settling:pending()}}};
+  let finished=false;const wait=liveIdle('a',app).then(()=>finished=true);
+  app.live.a={seq:2,settled:1,settling:pending()};await new Promise(r=>setTimeout(r,30));assert.equal(finished,false);
+  app.live.a={seq:2,settled:2,settling:null};await wait;assert.equal(finished,true);
+  app.live.a={seq:3,settled:2,settling:pending()};const changed=liveIdle('a',app);app.core=Promise.resolve({});await assert.rejects(changed,/session changed/);
+  app.live.a={seq:3,settled:2,settling:pending()};const readonly=liveIdle('a',app);app.readOnly=true;await assert.rejects(readonly,/read-only/);
+  app.readOnly=false;app.live.a={seq:3,settled:3,settling:null,error:'tone failed'};await assert.rejects(liveIdle('a',app),/tone failed/);
+});

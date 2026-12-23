@@ -1,0 +1,212 @@
+import type { Core } from './core/core';
+import type { PrintScreenSource } from './print-crops';
+import type { ItemSpotPage, SheetResult } from './core/types';
+import { decodePrintPicture, releasePicture, pictureResidentBytes, PRINT_PICTURE_BUDGET, type PrintPicture } from './print-picture';
+import { loadFonts } from './page-items/adapter';
+
+export interface ScreenSheet {
+  svg: string;
+  items?: SheetResult['items'] extends (infer T)[] | undefined ? T : never;
+  spot_labels?: SheetResult['stats']['spot_labels'];
+  spot_page?: ItemSpotPage | null;
+  spots_left_off?: string[] | null;
+}
+const bandsIn = (svg: string) => [...new Set([...svg.matchAll(/grainatlas-(?:band|frame):(\d+)/g)].map(m => Number(m[1])))];
+
+// Undo/redo and repeated templates share decoded assets inside the existing
+// global decoded-picture cap. Only cache references are evicted, never DOM refs.
+const historyImages=new Map<string,{pictures:PrintPicture[];level:number;bytes:number}>();
+export const HISTORY_PICTURE_BUDGET=32*1024*1024;
+export const SCREEN_PAGE_BUDGET=8*1024*1024;
+let historyBytes=0;
+function dropHistory(key:string) {const old=historyImages.get(key);if(old){historyImages.delete(key);historyBytes-=old.bytes;old.pictures.forEach(releasePicture);}}
+function trimHistory(reserve=0) {
+  while(historyImages.size && (historyBytes>HISTORY_PICTURE_BUDGET || pictureResidentBytes()+reserve>PRINT_PICTURE_BUDGET))dropHistory(historyImages.keys().next().value!);
+}
+export function clearPrintPictureHistory() {for(const key of historyImages.keys())dropHistory(key);}
+/** Screen geometry and pixels never replace the job's export result. */
+export class PrintScreen {
+  private images = new Map<string, PrintPicture>();
+  private levels = new Map<number, number>();
+  private identities: string[] = [];
+  private pageIndices=new Map<string,number>();
+  private pageRequests=new Map<number,Promise<ScreenSheet>>();
+  readonly work = {requests:0,bytes:0,decoded:0,swaps:0};
+  private listeners = new Set<() => void>();
+  private imageListeners = new Set<(key: string) => void>();
+  private requests = new Map<string, Promise<void>>();
+  private sheets = new Map<number, ScreenSheet>();
+  private sheetCosts=new Map<number,number>();
+  private token = 0;
+  private cancelEpoch=0;
+  private disposed = false;
+  private controller=new AbortController();
+  private enhanced=false;
+  private bandPlans: {area:string;rect:[number,number,number,number];k:number}[]=[];
+  private bytes = 0;
+  error = '';
+  stage = '';
+  stopped = false;
+  constructor(readonly core: Core, readonly job: number, private changed: () => void = () => {}, result?: SheetResult, source: string | Record<string,string> = '', previous?: PrintScreen | null, private crops?:PrintScreenSource) {
+    this.enhanced=!!result && Object.entries(result.plan.params.enhance ?? {}).some(([key,value])=>['denoise','sharpen','strip'].includes(key) && value===true);
+    this.bandPlans=result?.plan.strips.filter(s=>!s.hidden).flatMap(s=>s.bands.map(b=>({area:s.area,rect:b.mosaic_rect_um,k:(s.section_um_per_mm ?? result.plan.sample_scales?.[s.sample]?.um_per_mm ?? result.plan.um_per_mm)/(s.transform?.scale ?? 1)*Math.max(...result.plan.paper_mm)}))) ?? [];
+    result?.pages.forEach((svg,i)=>this.pageIndices.set(svg,i));
+    this.identities=result?.plan.strips.filter(s=>!s.hidden).flatMap(s=>s.bands.map(b=>JSON.stringify([typeof source==='string'?source:source[s.area],s.area,b.mosaic_rect_um,result.plan.params.enhance]))) ?? [];
+    for(let band=0;band<this.identities.length;band++) {
+      const cached=historyImages.get(this.identities[band]);
+      if(!cached)continue;
+      historyImages.delete(this.identities[band]);historyImages.set(this.identities[band],cached);
+      cached.pictures.forEach((picture,i)=>{picture.refs++;this.images.set(`grainatlas-${i?'frame':'band'}:${band}`,picture);this.bytes+=picture.bytes;});
+      this.levels.set(band,cached.level);
+    }
+    if(previous) for(let band=0;band<this.identities.length;band++) {
+      if(this.levels.has(band))continue;
+      const prior=previous.identities.indexOf(this.identities[band]);
+      if(prior<0) continue;
+      for(const kind of ['band','frame']) {
+        const picture=previous.images.get(`grainatlas-${kind}:${prior}`);
+        if(picture) {picture.refs++;this.images.set(`grainatlas-${kind}:${band}`,picture);this.bytes+=picture.bytes;}
+      }
+      if(previous.levels.has(prior)) this.levels.set(band,previous.levels.get(prior)!);
+    }
+  }
+  subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+  subscribeImages(listener: (key: string) => void) { this.imageListeners.add(listener); return () => { this.imageListeners.delete(listener); }; }
+  private notify() { for (const listener of this.listeners) listener(); this.changed(); }
+  private cacheSheet(index:number,value:ScreenSheet,cost=JSON.stringify(value).length*2) {
+    if(cost>SCREEN_PAGE_BUDGET)throw new Error('This sheet exceeds the print preview memory limit. The previous sheet is still shown.');
+    this.sheets.delete(index);this.sheetCosts.delete(index);
+    while([...this.sheetCosts.values()].reduce((a,b)=>a+b,0)+cost>SCREEN_PAGE_BUDGET) {
+      const oldest=this.sheets.keys().next().value;
+      if(oldest===undefined)break;
+      this.sheets.delete(oldest);this.sheetCosts.delete(oldest);
+    }
+    this.sheets.set(index,value);this.sheetCosts.set(index,cost);
+  }
+  page(page: number) { return this.sheets.get(page); }
+  /** An ephemeral view for editors; the original plan/registration/stats stay intact. */
+  display(result: SheetResult): SheetResult {
+    const spotPages = [...this.sheets.values()].flatMap(p => p.spot_page ? [p.spot_page] : []).sort((a,b) => a.sheet-b.sheet);
+    return {...result, pages:result.pages.map((svg,i)=>this.page(i)?.svg ?? svg),
+      items:result.items?.map((items,i)=>this.page(i)?.items ?? items),
+      plan:{...result.plan, ...(result.plan.item_context ? {item_context:{...result.plan.item_context,spot_pages:spotPages}} : {})}};
+  }
+  fail(error:unknown) {if(!this.disposed){this.error=error instanceof Error?error.message:String(error);this.notify();}}
+  updateItems(result: SheetResult) {
+    for(const [index,cached] of [...this.sheets]) {
+      const page=result.items?.find(p=>p.sheet===index+1);
+      if(!page || !cached.items)continue;
+      if(page.svg===cached.items.svg){this.sheets.delete(index);this.sheetCosts.delete(index);continue;}
+      const inner=(svg:string)=>svg.replace(/^\s*<svg\b[^>]*>/,'').replace(/<\/svg>\s*$/,'');
+      this.cacheSheet(index,{...cached,svg:cached.svg.replace(inner(cached.items.svg),inner(page.svg)),items:page});
+    }
+  }
+  get residentBytes() { return this.bytes; }
+  get retainedBytes() { return [...this.images.values()].reduce((n,p)=>n+p.bytes+p.pixels,0) + [...this.sheets.values()].reduce((n,p)=>n+JSON.stringify(p).length*2,0); }
+  image(key: string) { const value=this.images.get(key); if (!value) return ''; this.images.delete(key); this.images.set(key,value); return value.url; }
+  private publish(band: number, pictures: PrintPicture[], pixels: number) {
+    // Both images have decoded. Publish the pair in one turn; never clear hrefs.
+    for (const [i,kind] of ['band','frame'].entries()) {
+      const key=`grainatlas-${kind}:${band}`,old=this.images.get(key);
+      if(old) {this.bytes-=old.bytes;releasePicture(old);}
+      this.images.set(key,pictures[i]);this.bytes+=pictures[i].bytes;
+    }
+    this.levels.set(band,pixels);this.work.swaps++;
+    const identity=this.identities[band];
+    if(identity) {
+      dropHistory(identity);
+      const bytes=pictures.reduce((n,p)=>n+p.bytes+p.pixels,0);
+      pictures.forEach(p=>p.refs++);historyImages.set(identity,{pictures,level:pixels,bytes});historyBytes+=bytes;trimHistory();
+    }
+    for(const kind of ['band','frame']) for(const listener of this.imageListeners) listener(`grainatlas-${kind}:${band}`);
+  }
+  private band(band: number, pixels: number, accept = () => true): Promise<void> {
+    if(pixels>1600)pixels=1600*2**Math.ceil(Math.log2(pixels/1600));
+    if ((this.levels.get(band) ?? 0) >= pixels) return Promise.resolve();
+    const key=`${pixels}:${band}`,pending=this.requests.get(key);if(pending)return pending;
+    this.work.requests++;
+    const epoch=this.cancelEpoch;
+    const getPictures=async()=>{
+      const bandPlan=this.bandPlans[band];
+      if(!this.crops || !bandPlan)return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band);
+      const enhanced=this.enhanced;
+      if(enhanced) {
+        await this.crops.requireArea?.(bandPlan.area,'Print enhancement needs full-resolution images',this.controller.signal);
+        return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band);
+      }
+      const request=this.crops.request(bandPlan.area,bandPlan.rect,bandPlan.k/pixels);
+      const image=await this.crops.provider.crop(request,this.controller.signal);
+      return this.core.printCropPictures(image,bandPlan.rect,this.crops.grains(bandPlan.area).map(g=>({...g,polygon_um:[]})));
+    };
+    const task=getPictures().then(async bytes=>{
+      this.work.bytes+=bytes.length;
+      if(this.disposed || epoch!==this.cancelEpoch || !accept())return;
+      if(bytes.length<4)throw new Error('Invalid print preview image');
+      const n=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(0,true);
+      if(n>bytes.length-4)throw new Error('Invalid print preview image');
+      const pictures:PrintPicture[]=[];
+      const cost=(data:Uint8Array)=>data.length>=24 ? data.length+new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(16)*new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(20)*4 : 0;
+      trimHistory(cost(bytes.subarray(4,4+n))+cost(bytes.subarray(4+n)));
+      try {
+        pictures.push(await decodePrintPicture(bytes.subarray(4,4+n)));
+        pictures.push(await decodePrintPicture(bytes.subarray(4+n)));
+        this.work.decoded+=2;
+        if(this.disposed || epoch!==this.cancelEpoch || !accept() || (this.levels.get(band) ?? 0)>pixels) {pictures.forEach(releasePicture);return;}
+        this.publish(band,pictures,pixels);
+      } catch(error) {pictures.forEach(releasePicture);throw error;}
+    }).finally(()=>this.requests.delete(key));
+    this.requests.set(key,task);return task;
+  }
+  /** Main-page callers request their current device size, never a rough pass. */
+  async ready(svg: string, pixels = 1600, accept = () => true) {
+    for(const band of bandsIn(svg)) {if(this.disposed || !accept()) return;await this.band(band,pixels,accept);}
+  }
+  async complete(svg: string, pixels=1600): Promise<string> {
+    const page=this.pageIndices.get(svg);
+    if(page===undefined){await this.ready(svg,pixels);return svg;}
+    const epoch=this.cancelEpoch,value=await this.loadPage(svg,page,pixels);
+    if(this.disposed || epoch!==this.cancelEpoch)throw new Error('Print preview paused. The previous sheet is still shown.');
+    return value.svg;
+  }
+  private loadPage(svg: string, page: number, pixels=1600): Promise<ScreenSheet> {
+    const cached=this.sheets.get(page);
+    if(cached){this.sheets.delete(page);this.sheets.set(page,cached);return this.ready(cached.svg,pixels).then(()=>cached);}
+    const pending=this.pageRequests.get(page);if(pending)return pending.then(value=>this.ready(value.svg,pixels).then(()=>value));
+    const epoch=this.cancelEpoch;
+    const check=()=>{if(this.disposed || epoch!==this.cancelEpoch)throw new Error('Print preview paused. The previous sheet is still shown.');};
+    const task=(async()=>{
+      await this.ready(svg,pixels);check();
+      await loadFonts(this.core);
+      const bytes=await this.core.printTask(this.job,'screen',page);
+      check();
+      const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
+      if(!this.disposed) {
+        this.cacheSheet(page,value,bytes.length*2);
+      }
+      return value;
+    })().finally(()=>this.pageRequests.delete(page));
+    this.pageRequests.set(page,task);return task;
+  }
+  retain(key: string) {const p=this.images.get(key);if(p)p.refs++;return p;}
+  dimensions(key: string) {const p=this.images.get(key);return p ? [p.width,p.height] as const : null;}
+  /** Visible thumbnails need pictures, but no page labels or sharp image work. */
+  async pictures(svg: string) {
+    for (const band of bandsIn(svg)) { if (this.disposed) return; await this.band(band,640); }
+  }
+  stop(stopped = false) { this.token++; this.cancelEpoch++; this.stage = ''; this.stopped = stopped; this.notify(); }
+  release() { this.disposed = true; this.controller.abort(); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
+  async show(svg: string, page: number, total: number, update: (value: ScreenSheet) => void) {
+    const token = ++this.token;
+    const current = () => !this.disposed && token === this.token;
+    const hadStatus=!!this.stage || this.stopped || !!this.error;
+    this.stopped = false; this.error = '';
+    const cached = this.sheets.get(page);
+    if (cached) { this.stage=''; update(cached); if(hadStatus)this.notify(); return; }
+    const timer = setTimeout(()=>{if(current()){this.stage=`Preparing sheet ${page+1} of ${total}`;this.notify();}},150);
+    try {
+      const value=await this.loadPage(svg,page);
+      if(current())update(value);
+    } catch(error) { if(current()) this.error=error instanceof Error ? error.message : String(error); }
+    finally { clearTimeout(timer); if(current()){this.stage='';this.notify();} }
+  }
+}

@@ -897,10 +897,14 @@ async fn ownership(state: State<'_, AppState>, tab: u32, grains: String) -> Res<
 
 /// Print sheets of the mount (pages, print_sheet registration, stats, ownership).
 #[tauri::command]
-async fn print_sheets(state: State<'_, AppState>, tab: u32, params: String, grains: String, tone: String, edits: Option<String>) -> Res<Response> {
+async fn print_sheets(app: AppHandle, state: State<'_, AppState>, tab: u32, params: String, grains: String, tone: String, edits: Option<String>) -> Res<Response> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        state.with_session(tab, |s| s.print_sheets_preview(&params, &grains, &tone, edits.as_deref().unwrap_or(""))).map(|json| Response::new(json.into_bytes())).map_err(e)
+        let t = state.tab(tab);
+        let snapshot = { let s=t.lock(); t.cancel.store(false, Ordering::SeqCst); s.print_snapshot().map_err(e)? };
+        let cancel = || t.cancel.load(Ordering::SeqCst);
+        let progress = |stage: &str, fraction: f32| { let _=app.emit("grainatlas://progress",Progress {tab,stage:stage.into(),fraction}); };
+        snapshot.print_sheets_open_controlled(&params, &grains, &tone, edits.as_deref().unwrap_or(""), &grainatlas_core::Ctl {cancel:&cancel,progress:&progress}).map(|json| Response::new(json.into_bytes())).map_err(e)
     }).await.map_err(e)?
 }
 
@@ -908,7 +912,8 @@ async fn print_sheets(state: State<'_, AppState>, tab: u32, params: String, grai
 async fn print_plan_render(state: State<'_, AppState>, tab: u32, plan: String, edits: String, grains: String, tone: String) -> Res<Response> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        state.with_session(tab, |s| s.print_plan_preview(&plan, &edits, &grains, &tone)).map(|json| Response::new(json.into_bytes())).map_err(e)
+        let snapshot=state.with_session(tab, |s| s.print_snapshot()).map_err(e)?;
+        snapshot.print_plan_open(&plan, &edits, &grains, &tone).map(|json| Response::new(json.into_bytes())).map_err(e)
     }).await.map_err(e)?
 }
 
@@ -937,6 +942,40 @@ async fn print_fonts(state: State<'_, AppState>, tab: u32) -> Res<Response> {
 }
 
 #[tauri::command]
+async fn sheet_meta(state: State<'_, AppState>,tab:u32)->Res<serde_json::Value> {
+    let json=state.with_session(tab,|s|s.sheet_meta()).map_err(e)?;
+    serde_json::from_str(&json).map_err(e)
+}
+
+#[tauri::command]
+async fn print_crop_plan(request:String)->Res<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let plan=grainatlas_core::layout::screen_crop::plan(serde_json::from_str(&request).map_err(e)?).map_err(e)?;
+        serde_json::to_value(plan).map_err(e)
+    }).await.map_err(e)?
+}
+fn print_crop_body(request:Request<'_>)->Res<(serde_json::Value,Vec<u8>)> {
+    let bytes=match request.body(){InvokeBody::Raw(bytes)=>bytes,_=>return Err("Expected binary print crop".into())};
+    if bytes.len()<4 {return Err("Invalid binary print crop".into());}
+    let n=u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+    if n>8*1024*1024 || n>bytes.len()-4 || bytes.len()-4-n>4*1024*1024 {return Err("Print crop exceeds the memory limit".into());}
+    Ok((serde_json::from_slice(&bytes[4..4+n]).map_err(e)?,bytes[4+n..].to_vec()))
+}
+#[tauri::command]
+async fn print_crop_pixels(request:Request<'_>)->Res<Response> {
+    let (plan,pixels)=print_crop_body(request)?;
+    tauri::async_runtime::spawn_blocking(move || grainatlas_core::layout::screen_crop::pixels(&serde_json::from_value(plan).map_err(e)?,&pixels).map(Response::new).map_err(e)).await.map_err(e)?
+}
+#[tauri::command]
+async fn print_crop_pictures(request:Request<'_>)->Res<Response> {
+    #[derive(serde::Deserialize)]
+    struct Picture {w:usize,h:usize,rect:[f64;4],grains:Vec<grainatlas_core::segment::Grain>}
+    let (meta,pixels)=print_crop_body(request)?;
+    let p:Picture=serde_json::from_value(meta).map_err(e)?;
+    tauri::async_runtime::spawn_blocking(move || grainatlas_core::layout::screen_crop::pictures(p.w,p.h,&pixels,p.rect,&p.grains).map(Response::new).map_err(e)).await.map_err(e)?
+}
+
+#[tauri::command]
 async fn print_band_image(state: State<'_, AppState>, tab: u32, area_id: String, mosaic_rect_um: [f64; 4], tone: String) -> Res<Response> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -949,7 +988,8 @@ async fn print_task(state: State<'_, AppState>, tab: u32, job: usize, action: St
     let state = state.inner().clone();
     let paper = paper.as_deref().map(serde_json::from_str).transpose().map_err(e)?;
     tauri::async_runtime::spawn_blocking(move || {
-        state.with_session(tab, |s| s.print_task_with_paper(job, &action, page, paper)).map(Response::new).map_err(e)
+        let snapshot=state.with_session(tab, |s| s.print_snapshot()).map_err(e)?;
+        snapshot.print_task_with_paper(job, &action, page, paper).map(Response::new).map_err(e)
     }).await.map_err(e)?
 }
 
@@ -1256,6 +1296,10 @@ pub fn run() {
             print_page_items,
             print_fonts,
             print_reflow_items,
+            sheet_meta,
+            print_crop_plan,
+            print_crop_pixels,
+            print_crop_pictures,
             print_band_image,
             print_whole,
             print_task,

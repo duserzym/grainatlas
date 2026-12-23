@@ -142,7 +142,7 @@ class Shared {
 export const shared = new Shared();
 
 /** Live re-rendering bookkeeping of one area (actions.ts). */
-export interface LiveState { seq: number; settled: number; timer: number; previewing: boolean; again: boolean; settling: Promise<void> | null; savedPlacement?: boolean }
+export interface LiveState { error?: string; seq: number; settled: number; timer: number; previewing: boolean; again: boolean; settling: Promise<void> | null; savedPlacement?: boolean }
 
 interface Snapshot {
   spots: Spot[];

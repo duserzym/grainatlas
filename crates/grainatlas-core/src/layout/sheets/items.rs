@@ -2361,13 +2361,27 @@ fn fields_for<'a>(plan: &'a SheetPlan, sheet: usize, item: &PageItem) -> Fields<
 pub fn validate_pages(plan: &SheetPlan) -> Result<(), String> {
     if enabled(plan) {
         for sheet in 1..=plan.sheet_bodies.len() {
-            page(plan, None, sheet)?;
+            page_validate(plan, None, sheet)?;
         }
     }
     Ok(())
 }
 /// No planning, image access, PNG encoding or PDF conversion. One sheet only.
 pub fn page(plan: &SheetPlan, raw: Option<&Value>, sheet: usize) -> Result<ItemPage, String> {
+    page_mode(plan, raw, sheet, 0, true)
+}
+/// Initial frames keep the map's area boxes; grain dots arrive with the visible page.
+pub fn page_frames(plan: &SheetPlan, raw: Option<&Value>, sheet: usize) -> Result<ItemPage, String> {
+    page_mode(plan, raw, sheet, 2, true)
+}
+pub fn page_screen(plan: &SheetPlan, raw: Option<&Value>, sheet: usize) -> Result<ItemPage, String> {
+    page_mode(plan, raw, sheet, 1, true)
+}
+pub fn page_validate(plan: &SheetPlan, raw: Option<&Value>, sheet: usize) -> Result<ItemPage, String> {
+    page_mode(plan, raw, sheet, 0, false)
+}
+fn page_mode(plan: &SheetPlan, raw: Option<&Value>, sheet: usize, screen: u8, render: bool) -> Result<ItemPage, String> {
+    crate::layout::print_work::item_page(render);
     if sheet == 0 || sheet > plan.sheet_bodies.len() {
         return Err("invalid sheet (1-based)".into());
     }
@@ -2600,7 +2614,7 @@ pub fn page(plan: &SheetPlan, raw: Option<&Value>, sheet: usize) -> Result<ItemP
         }
     }
     items.sort_by(|a, b| a.z.cmp(&b.z).then(a.id.cmp(&b.id)));
-    let svg = draw(plan, sheet, &items);
+    let svg = if render { draw(plan, sheet, &items, screen) } else { String::new() };
     Ok(ItemPage {
         sheet,
         key,
@@ -2779,7 +2793,7 @@ fn prepare_scientific(plan: &SheetPlan, sheet: usize, it: &mut PageItem) {
         it.lines = generated_lines(it, text, it.x, it.y, it.w, fs * 1.3);
     }
 }
-fn draw(plan: &SheetPlan, sheet: usize, items: &[PageItem]) -> String {
+fn draw(plan: &SheetPlan, sheet: usize, items: &[PageItem], screen: u8) -> String {
     let [w, h] = plan.paper_mm;
     let mut s = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}mm\" height=\"{h}mm\" viewBox=\"0 0 {w} {h}\"><g data-page-items=\"{sheet}\">"
@@ -2851,6 +2865,7 @@ fn draw(plan: &SheetPlan, sheet: usize, items: &[PageItem]) -> String {
                     s,
                     "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"0.2\"/>"
                 );
+                if screen == 2 { s.push_str("</g>"); continue; }
                 if let Some(area) = it.id.strip_prefix("map.area.")
                     && let Some(ctx) = &plan.item_context
                     && let Some(a) = ctx.areas.iter().find(|a| a.id == area)
@@ -2866,6 +2881,10 @@ fn draw(plan: &SheetPlan, sheet: usize, items: &[PageItem]) -> String {
                         } else {
                             "#888888"
                         };
+                        if screen > 0 {
+                            let _ = write!(s, "<ellipse cx=\"{:.3}\" cy=\"{:.3}\" rx=\"{:.3}\" ry=\"{:.3}\" fill=\"{dot}\"/>", gx+gw/2.0, gy+gh/2.0, gw/2.0, gh/2.0);
+                            continue;
+                        }
                         let _ = write!(
                             s,
                             "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"{dot}\"/>",
@@ -3038,7 +3057,7 @@ fn fitted_rect(plan: &SheetPlan) -> Result<Option<[f64; 4]>, String> {
         if protected(sheet - 1) {
             continue;
         }
-        for it in page(plan, None, sheet)?.items {
+        for it in page_validate(plan, None, sheet)?.items {
             if !it.hidden
                 && it.edited
                 && !it.id.starts_with("band.")
@@ -3281,6 +3300,12 @@ pub fn prepare_spots(
     areas: &[SheetArea],
     grains: &BTreeMap<String, Vec<Grain>>,
 ) {
+    prepare_spots_page(plan, areas, grains, None);
+}
+
+/// A screen page needs placement only for its own labels. Other bands still
+/// claim anchors in the same order, preserving once-only spot ownership.
+pub fn prepare_spots_page(plan: &mut SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, only: Option<usize>) {
     use super::super::labels;
     if !enabled(plan) {
         return;
@@ -3288,7 +3313,7 @@ pub fn prepare_spots(
     let Some(context) = plan.item_context.as_mut() else {
         return;
     };
-    context.spot_pages.clear();
+    if let Some(sheet) = only {context.spot_pages.retain(|p|p.sheet != sheet);} else {context.spot_pages.clear();}
     context.spots_left_off.clear();
     if plan.params.spots == SpotsMode::None {
         return;
@@ -3347,6 +3372,7 @@ pub fn prepare_spots(
                         seen.insert(id);
                     }
                 }
+                if only.is_some_and(|target| target != sheet) {continue;}
                 for grain in grains
                     .get(&strip.area)
                     .into_iter()
@@ -3357,7 +3383,7 @@ pub fn prepare_spots(
                 }
             }
         }
-        if page.anchors.is_empty() {
+        if only.is_some_and(|target| target != sheet) || page.anchors.is_empty() {
             continue;
         }
         if let Ok(items) = self::page(plan, None, sheet) {
@@ -3371,6 +3397,7 @@ pub fn prepare_spots(
         if options.size_mm == 0.0 {
             options.size_mm = 2.4;
         }
+        crate::layout::print_work::label_page();
         let (page, mut report) = labels::place_background(page, &options);
         report.sheet = sheet;
         let markers = page
@@ -3394,7 +3421,8 @@ pub fn prepare_spots(
         .filter(|s| !seen.contains(&s.id))
         .map(|s| s.id.to_string())
         .collect();
-    context.spot_pages = pages;
+    context.spot_pages.extend(pages);
+    context.spot_pages.sort_by_key(|p|p.sheet);
 }
 /// Shortening is display-only and sheet-local. A hidden, clipped or typed-over
 /// sample heading cannot justify removing that sample from a spot's name.

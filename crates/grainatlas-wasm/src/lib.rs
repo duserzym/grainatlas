@@ -302,6 +302,13 @@ impl Session {
     pub fn print_plan_render(&self, plan: &str, edits: &str, grains: &str, tone: &str) -> Result<String, JsError> {
         self.0.print_plan_preview(plan, edits, grains, tone).map_err(err)
     }
+    /// Screen-only frames; existing preview methods retain their embedded-image contract.
+    pub fn print_sheets_open(&self, params: &str, grains: &str, tone: &str, edits: &str) -> Result<String, JsError> {
+        self.0.print_sheets_open(params, grains, tone, edits).map_err(err)
+    }
+    pub fn print_plan_open(&self, plan: &str, edits: &str, grains: &str, tone: &str) -> Result<String, JsError> {
+        self.0.print_plan_open(plan, edits, grains, tone).map_err(err)
+    }
     pub fn print_page_items(&self,plan:&str,print_items:&str,sheet:usize)->Result<String,JsError> {
         self.0.print_page_items(plan,print_items,sheet).map_err(err)
     }
@@ -381,4 +388,24 @@ pub fn default_params() -> String {
 #[wasm_bindgen]
 pub fn new_id() -> String {
     grainatlas_core::project::new_id().to_string()
+}
+
+/// Deterministic print work counters for offline performance regression checks.
+#[wasm_bindgen]
+pub fn print_work_counts() -> String {
+    serde_json::to_string(&grainatlas_core::layout::print_work::take()).expect("print counters serialize")
+}
+
+#[wasm_bindgen]
+pub fn print_crop_plan(request:&str)->Result<String,JsError> {
+    let plan=grainatlas_core::layout::screen_crop::plan(serde_json::from_str(request).map_err(err)?).map_err(err)?;
+    serde_json::to_string(&plan).map_err(err)
+}
+#[wasm_bindgen]
+pub fn print_crop_pixels(plan:&str,pixels:&[u8])->Result<Vec<u8>,JsError> {
+    grainatlas_core::layout::screen_crop::pixels(&serde_json::from_str(plan).map_err(err)?,pixels).map_err(err)
+}
+#[wasm_bindgen]
+pub fn print_crop_pictures(w:usize,h:usize,pixels:&[u8],rect:&str,grains:&str)->Result<Vec<u8>,JsError> {
+    grainatlas_core::layout::screen_crop::pictures(w,h,pixels,serde_json::from_str(rect).map_err(err)?,&serde_json::from_str::<Vec<grainatlas_core::segment::Grain>>(grains).map_err(err)?).map_err(err)
 }

@@ -41,8 +41,8 @@ test('entering Edit layout reuses measured pages and measures defaults only on t
 });
 
 test('seven thumbnails fill cooperatively, current first; cancellation stops old work without any core call',async()=>{
- const effect=section(layout,'  $effect(() => {\n    if (!editMode || !result) return;','  const hasGrains');
- const run=new Function('result','URL','setTimeout',`let editMode=true,pageIdx=3,urls=result.pages.map(()=>''),destroyed=false,cleanup;const $effect=fn=>cleanup=fn();${effect}return {urls,cancel:()=>cleanup()};`);
+ const effect=section(layout,'  $effect(() => {\n    if (!editMode || !result) return;','  $effect(() => {\n    screenRetry;');
+ const run=new Function('result','URL','setTimeout',`let editMode=true,pageIdx=3,urls=result.pages.map(()=>''),destroyed=false,cleanup,screen=null;const createScreenPage=svg=>URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));const $effect=fn=>cleanup=fn();${effect}return {urls,cancel:()=>cleanup()};`);
  const scheduled=[],created=[];const url={createObjectURL:blob=>{created.push(blob);return 'blob:invented-'+created.length;}};
  const pages=Array.from({length:7},(_,i)=>`<svg>${i}</svg>`);
  const result=run({pages},url,fn=>scheduled.push(fn));assert.equal(created.length,0);
@@ -55,8 +55,8 @@ test('seven thumbnails fill cooperatively, current first; cancellation stops old
 test('replaced page URLs remain live until the UI has detached them',async()=>{
  const fn=js(section(layout,'  function replacePages(', '  // Only materialise'));
  let rendered;const revoked=[];const tick=()=>new Promise(resolve=>rendered=resolve);
- const run=new Function('tick','URL',`let urls=['blob:old'];${fn}replacePages(['<svg/>']);return ()=>urls;`);
- const urls=run(tick,{revokeObjectURL:url=>revoked.push(url)});assert.deepEqual(urls(),['']);assert.deepEqual(revoked,[]);
+ const run=new Function('tick','URL',`let urls=['blob:old'];const screen=null,createScreenPage=()=> 'page:new';const revokeScreenPage=url=>URL.revokeObjectURL(url);${fn}replacePages(['<svg/>']);return ()=>urls;`);
+ const urls=run(tick,{revokeObjectURL:url=>revoked.push(url)});assert.deepEqual(urls(),['page:new']);assert.deepEqual(revoked,[]);
  rendered();await flush();assert.deepEqual(revoked,['blob:old']);
 });
 

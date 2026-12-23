@@ -45,7 +45,8 @@
   let previewPage = $state.raw<ItemPage | null>(null);
   const raw = $derived(app.project?.print_items);
   const unreadable = $derived(raw !== undefined && !readItems(raw));
-  const data = $derived(readItems(raw ?? plan.params.print_items) ?? emptyItems(plan.params.template));
+  let desired=$state.raw<PrintItems|null>(null);
+  const data = $derived(desired ?? readItems(raw ?? plan.params.print_items) ?? emptyItems(plan.params.template));
   let inside = $state<string | null>(null);
   const visualDraft = $derived(mapDraft(measured?.items ?? [], draft));
   const items = $derived((measured?.items ?? []).map(i => ({ ...i, ...visualDraft[i.id] })));
@@ -147,8 +148,10 @@
   });
   onDestroy(() => { disposed = true; sequence++; clearTimeout(previewTimer); onbackground(null, result.pages[page]); onbandpreview([], [0,0]); });
   function save(next: PrintItems, actions: StripEdit[] = []) {
-    if (unreadable || busy || app.readOnly || (!actions.length && JSON.stringify(next) === JSON.stringify(data))) return;
+    if (unreadable || app.readOnly || (!actions.length && JSON.stringify(next) === JSON.stringify(data))) return;
+    desired=next;
     void oncommit(next, actions).catch(error => { note = String(error); }).finally(() => {
+      if(desired===next)desired=null;
       if (!drag) {
         // Accepted drafts stay in place until measured items arrive. Refusals
         // restore the last accepted overlay as well as the export job.

@@ -1,0 +1,32 @@
+import {releasePicture, type PrintPicture} from './print-picture';
+import type { PrintScreen } from './print-screen';
+
+/** Bind both inline Arrange SVGs and shadow pages to the same image source.
+ * Each arrival touches only nodes that reference that band or frame. */
+export function bindScreenImages(root: ParentNode, screen: PrintScreen) {
+  const nodes = new Map<string, SVGImageElement[]>();
+  for (const image of root.querySelectorAll<SVGImageElement>('image')) {
+    const key = image.getAttribute('data-screen-image') ?? image.getAttribute('href') ?? image.getAttributeNS('http://www.w3.org/1999/xlink','href') ?? '';
+    if (!/^grainatlas-(band|frame):/.test(key)) continue;
+    image.setAttribute('data-screen-image',key);
+    const list=nodes.get(key) ?? []; list.push(image); nodes.set(key,list);
+  }
+  const held=new Map<string,PrintPicture>();
+  const refresh = (key: string) => {
+    const images=nodes.get(key); if(!images) return;
+    const url=screen.image(key);
+    if(!url) return;
+    const next=screen.retain?.(key),old=held.get(key);
+    if(next) held.set(key,next);
+    for(const image of images) {
+      if(image.getAttributeNS('http://www.w3.org/1999/xlink','href')!==url) image.setAttributeNS('http://www.w3.org/1999/xlink','href',url);
+      const size=screen.dimensions?.(key);
+      if(size) {image.setAttribute('data-source-width',String(size[0]));image.setAttribute('data-source-height',String(size[1]));}
+      image.setAttribute('style','image-rendering:auto');
+    }
+    if(old)releasePicture(old);
+  };
+  for(const key of nodes.keys()) refresh(key);
+  const unsubscribe=screen.subscribeImages(refresh);
+  return ()=>{unsubscribe();for(const p of held.values())releasePicture(p);};
+}

@@ -8,6 +8,14 @@ import '../../../scripts/perf/store-loader.mjs';
 import { syncFixture } from '../../../scripts/perf/sync-fixture.ts';
 const { current } = await import('./store.svelte.ts');
 
+const { initSync, Session } = await import('./core/pkg/grainatlas.js');
+initSync({ module: readFileSync(new URL('./core/pkg/grainatlas_bg.wasm', import.meta.url)) });
+const { makePrintEdits, measuredFullWidthBands, moveBandSelection, emptyPages, historyPage, sameKey } = await import('./strip-edit.ts');
+const { printBrowserFixture, decodeGray } = await import('../../../scripts/perf/print-browser-fixture.mjs');
+const { placement, groupScale } = await import('./arrange.ts');
+const { spotDisplay, pinLabel } = await import('./print-labels.ts');
+const { tone_lut, paper_output } = await import('./core/pkg/grainatlas.js');
+
 // Run the real transaction queue and keyboard/pointer handlers with rune-backed
 // project values. Only pixel rendering and DOM hit-testing are replaced.
 const editor = readFileSync(new URL('../components/StripEditor.svelte', import.meta.url), 'utf8');
@@ -20,6 +28,7 @@ const section = (text, start, end) => {
   return text.slice(at, to);
 };
 const imports = `
+import {LatestPrintValue} from '${new URL('./print-latest.ts',import.meta.url).href}';
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { measuredFullWidthBands, bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM, ownsLayoutKeys, historyPage, emptyPages, proposeLayoutEdits, makePrintEdits, readPrintEdits, storePrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
 import { chosen, nudge } from '${new URL('./arrange.ts', import.meta.url).href}';
@@ -217,9 +226,6 @@ test('sample pointer reordering distinguishes before and after insertion slots',
 
 // Exercise the same wasm shipped to the browser with entirely generated pixels
 // and grains. No server, DOM, saved bundle or browser process is involved.
-const { initSync, Session } = await import('./core/pkg/grainatlas.js');
-initSync({ module: readFileSync(new URL('./core/pkg/grainatlas_bg.wasm', import.meta.url)) });
-const { makePrintEdits, measuredFullWidthBands, moveBandSelection, emptyPages, historyPage, sameKey } = await import('./strip-edit.ts');
 function engineFixture(count = 30, scale = count === 38 ? 2 : 4, planner_version = 0) {
   const project = { schema_version: 1, uuid: '10000000-0000-4000-8000-000000000001', name: 'Synthetic', created: '',
     package: { name: 'Synthetic', path: '', reader: 'synthetic' }, areas: [{ uuid: '30000000-0000-4000-8000-000000000001', id: 'a', name: 'A1', sample: 'A1', pixel_size_nm: 1000, stage_sign: [1,1], tiles: [] }] };
@@ -475,10 +481,6 @@ for(const planner of [2,3]) test(`planner ${planner}: empty v3 edit list preserv
 
 // Reproduce browser failures using the exact generated browser project, real
 // editor transaction handlers, and the shipped wasm, without a browser or port.
-const { printBrowserFixture, decodeGray } = await import('../../../scripts/perf/print-browser-fixture.mjs');
-const { placement, groupScale } = await import('./arrange.ts');
-const { spotDisplay, pinLabel } = await import('./print-labels.ts');
-const { tone_lut, paper_output } = await import('./core/pkg/grainatlas.js');
 function browserEngine(t, scale=3, packing='packed', extraParams={}, registeredSpot=false) {
   const {project,pixels}=printBrowserFixture(),session=new Session('Browser fixture');t.after(()=>session.free());
   if (registeredSpot) {
