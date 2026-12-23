@@ -660,7 +660,7 @@
         {/if}
       </div>
     {/if}
-    <div class="screen" class:pixels-loading={!!app.remote && !app.readOnly && !!app.pixelsLoad && (app.screen === 'area' || app.screen === 'layout')}>
+    <div class="screen">
     {#if app.remote && !app.readOnly && app.pixelsLoad && (app.screen === 'area' || app.screen === 'layout')}<PixelsLoading />{/if}
     {#if isViewer}
       {#if hasMosaic}<Canvas />{:else}<p class="faint small">{app.error || app.notice || 'Waiting for a project.'}</p>{/if}
@@ -820,7 +820,6 @@
   }
   .session-banner { padding:var(--space-2) var(--space-4); margin:0 var(--space-2) var(--space-2); border-color:var(--accent); }
   .screen { position:relative; min-height:0; min-width:0; overflow:hidden; }
-  .screen.pixels-loading { display:grid; grid-template-rows:auto minmax(0,1fr); }
   .notices {
     position:absolute;
     z-index:30;

@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 import type { Page } from '@playwright/test';
 import { test, expect, mockSessionRead, mockRevisionRead } from './mock-session';
 import { execFileSync } from 'node:child_process';
@@ -134,7 +135,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
     await expect(stats).toContainText('in lines');
     await expect(page.getByTestId('page')).toBeVisible();
 
-    const pageURL = await page.getByTestId('page').getAttribute('src');
+    await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
+    const displayed = await readDisplayedPageSvg(page);
     const originalStats = await stats.innerText();
     const coreCalls = await page.evaluate(() => (window as any).__printCoreCalls);
     expect(coreCalls).toBeGreaterThan(0);
@@ -142,9 +144,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800
     await nav.getByRole('button', { name: 'Canvas', exact: true }).click();
     await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
     await expect(stats).toHaveText(originalStats);
-    // The same live object URL proves the generated page was retained, rather
-    // than made again. No Make action occurs on return.
-    await expect(page.getByTestId('page')).toHaveAttribute('src', pageURL!);
+    // The same visible content and unchanged engine count prove retention.
+    await expect.poll(() => readDisplayedPageSvg(page)).toBe(displayed);
     await expect(page.getByTestId('busy')).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).__printCoreCalls)).toBe(coreCalls);
     await expect(page.getByText(/line width/)).toBeVisible();

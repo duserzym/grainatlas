@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 import type { PrintRegistration } from '../src/lib/core/types';
 import type { Draft } from '../src/lib/drafts';
 import type { Locator, Page } from '@playwright/test';
@@ -64,15 +65,7 @@ async function registration(page: Page): Promise<PrintRegistration> {
 // Compare the source at its intrinsic size, independently of fit/zoom, focus,
 // hover and scrolling. Arrange mode's selection handles are not printed pixels.
 async function previewContent(page: Page) {
-  return page.getByTestId('page').evaluate(async element => {
-    let source: string;
-    if (element instanceof HTMLImageElement) {
-      source = await (await fetch(element.currentSrc || element.src)).text();
-    } else {
-      const svg = element.cloneNode(true) as SVGSVGElement;
-      svg.querySelectorAll('[data-strip], .selection, .handle, .selection-readout, .box, .guide').forEach(node => node.remove());
-      source = new XMLSerializer().serializeToString(svg);
-    }
+  return page.evaluate(async source => {
     const hash = async (bytes: Uint8Array | Uint8ClampedArray) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes)))].map(b => b.toString(16).padStart(2, '0')).join('');
     const url = URL.createObjectURL(new Blob([source], { type: 'image/svg+xml' }));
     try {
@@ -82,7 +75,7 @@ async function previewContent(page: Page) {
       return { width: canvas.width, height: canvas.height, svg: await hash(new TextEncoder().encode(source)),
         pixels: await hash(ctx.getImageData(0, 0, canvas.width, canvas.height).data) };
     } finally { URL.revokeObjectURL(url); }
-  });
+  }, await readDisplayedPageSvg(page));
 }
 
 async function setBrightness(slider: Locator, value: number) {
@@ -140,7 +133,9 @@ for (const mode of ['grains', 'whole'] as const) {
       await page.getByLabel('sharpen', { exact: true }).uncheck();
     }
     await page.getByTestId('sheets').click();
-    await expect(page.getByTestId('print-quality')).toHaveAttribute('data-ready', 'true');
+    await expect(page.getByTestId('export-pdf')).toBeEnabled();
+    await expect(page.getByTestId('print-screen-progress')).toHaveCount(0);
+    await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
     let edited: PrintRegistration | undefined;
     if (mode === 'grains') {
       await page.getByTestId('arrange-mode').click();
@@ -246,7 +241,9 @@ test('Windows submission applies the changed setting once from original whole-ar
   await page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: 'Print Layout', exact: true }).click();
   await page.getByTestId('sheet-mode').selectOption('whole');
   await page.getByTestId('sheets').click();
-  await expect(page.getByTestId('print-quality')).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByTestId('export-pdf')).toBeEnabled();
+  await expect(page.getByTestId('print-screen-progress')).toHaveCount(0);
+  await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
   await page.getByRole('switch', { name: 'Paper brightness', exact: true }).uncheck();
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'platform', { value: 'Win32' });

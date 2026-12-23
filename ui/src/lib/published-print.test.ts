@@ -53,3 +53,13 @@ it('uses exact level-zero tiles even for lossy publications, and loads only that
   expect(core.pyramidTile).toHaveBeenCalledWith('a',1,0,0);
   expect(app.remoteTiles!.pyramidTile).toHaveBeenCalledOnce();dispose();
 });
+it('keeps print keys when a loaded area fills in the default range, but not when the range is really on',()=>{
+  const {app}=invented();
+  const {extended_range:_,...sparse}={...neutralTone(),extended_range:false};
+  app.tone={a:sparse as any};
+  const key=()=>JSON.stringify(publishedPrintTones(app)),before=key(),identity=printScreenIdentities(app).a;
+  app.tone={a:{...sparse,extended_range:false} as any};
+  expect(key()).toBe(before);expect(printScreenIdentities(app).a).toBe(identity);
+  app.tone={a:{...sparse,extended_range:true} as any};
+  expect(key()).not.toBe(before);
+});

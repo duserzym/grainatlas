@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { app } from '../lib/store.svelte';
+  import { current } from '../lib/store.svelte';
+  const app = current();
+  import { publishedAreaReady } from '../lib/published-pixels';
   import MoreMenu from '../lib/ui/MoreMenu.svelte';
   import { hasDisplayTone, type ToneScope } from '../lib/project-tone';
   let { area }: { area: string } = $props();
@@ -16,7 +18,7 @@
   <p data-testid="tone-source">
     {carried ? 'Tone carried over from the last image you adjusted.' : own ? 'Tone set for this image.' : 'No tone set for this image.'}
   </p>
-  <MoreMenu label="Apply tone to all" triggerText="Apply to all" disabled={app.readOnly || !!app.remote && !app.bundle}>
+  <MoreMenu label="Apply tone to all" triggerText="Apply to all" disabled={app.readOnly || !publishedAreaReady(app,area)}>
     <button type="button" role="menuitem" onclick={()=>apply('sample')} disabled={app.readOnly}>All images in this sample</button>
     <button type="button" role="menuitem" onclick={()=>apply('project')} disabled={app.readOnly}>All images in this project</button>
   </MoreMenu>

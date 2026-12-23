@@ -244,7 +244,7 @@
       <div class="drop-feedback"><DropMarker kind={drag.slot?.sheet !== page ? 'sheet' : drag.target ? 'band' : 'row'} refused={drag.refused} /></div>
     {/if}
     <PanZoom bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={plan.paper_mm.join(',')} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: p => itemEditor?.active() ? itemEditor.release(p) : release(p), oncancel: () => { itemEditor?.cancel(); cancel(); }, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]') }}>
-      <PrintPage class="page" src={itemBackground?.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
+      <PrintPage class="page" src={itemBackground && itemBackground.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
       {#if drag?.moved && !drag.selectedGrains && !split}
         {@const old = stripBlock(drag.strip)}
         <div class="erase" style={rectStyle(old)}></div>

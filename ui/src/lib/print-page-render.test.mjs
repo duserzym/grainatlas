@@ -32,3 +32,21 @@ test('the real Arrange mount effect binds its inline SVG to the page image sourc
  new Function('paper','screenPage','bindScreenImages',`const svg={},shown=[],urls=['page-key'],page=0;${effect}`)(paper,()=>({screen}),bindScreenImages);
  assert.equal(attrs.get('href'),'blob:picture');
 });
+
+test('a thumbnail handoff keeps the old sharp main host; legacy SVG replacement waits for decode',async()=>{
+ const ts=await import('typescript');
+ const start=source.indexOf('  $effect(() => {\n    if (!host'),end=source.indexOf('</script>',start);
+ assert.ok(start>=0&&end>start);
+ const effect=ts.default.transpileModule(source.slice(start,end),{compilerOptions:{target:ts.default.ScriptTarget.ESNext}}).outputText;
+ const root={shown:['old sharp page'],replaceChildren(...nodes){this.shown=nodes;},append(node){this.shown.push(node);}};
+ const host={shadowRoot:root};let releases=0,decode,decodes=0;
+ class Image {async decode(){decodes++;await new Promise(resolve=>decode=resolve);}}
+ const document={createElement:()=>({setAttribute(){}})};
+ const run=new Function('host','src','fetch','Image','document','release',`let entry=null,alt='Page 2',ready=false,cleanup;let releaseMounted=release;const $effect=fn=>cleanup=fn();${effect}return {cancel:()=>cleanup(),get ready(){return ready;}};`);
+ const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
+ const tiny=run(host,'blob:tiny',async()=>new Response('tiny',{headers:{'content-type':'image/png'}}),Image,document,()=>releases++);
+ await flush();assert.deepEqual(root.shown,['old sharp page']);assert.equal(decodes,0);assert.equal(tiny.ready,false);tiny.cancel();
+ const legacy=run(host,'blob:page',async()=>new Response('<svg/>',{headers:{'content-type':'image/svg+xml'}}),Image,document,()=>releases++);
+ await flush();assert.equal(decodes,1);assert.deepEqual(root.shown,['old sharp page']);
+ decode();await flush();assert.ok(root.shown[1] instanceof Image);assert.equal(legacy.ready,true);assert.equal(releases,1);legacy.cancel();
+});

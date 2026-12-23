@@ -458,7 +458,7 @@ impl Session {
                     let r=sheets::render_plan_frames_page(plan,&areas,&job.grains,&own,page);
                     (r.pages.get(page).ok_or_else(||invalid("invalid screen page"))?.clone(),r.items.into_iter().next(),r.stats.spot_labels)
                 };
-                job.screen.insert(page,serde_json::json!({"svg":svg,"items":items,"spot_labels":reports,"spot_page":plan.item_context.as_ref().and_then(|c|c.spot_pages.iter().find(|p|p.sheet==page+1)),"spots_left_off":plan.item_context.as_ref().map(|c|&c.spots_left_off)}));
+                job.screen.insert(page,serde_json::json!({"report":reports.iter().flatten().find(|report|report.sheet==page+1),"svg":svg,"items":items,"spot_labels":reports,"spot_page":plan.item_context.as_ref().and_then(|c|c.spot_pages.iter().find(|p|p.sheet==page+1)),"spots_left_off":plan.item_context.as_ref().map(|c|&c.spots_left_off)}));
             }
             return serde_json::to_vec(&job.screen[&page]).map_err(invalid);
         }

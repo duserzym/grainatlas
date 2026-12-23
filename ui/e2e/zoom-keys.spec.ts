@@ -59,7 +59,9 @@ async function waitForPrintIdle(page: Page) {
   const quality = page.getByTestId('print-quality');
   await expect(quality).not.toContainText('Rendering pieces');
   await expect(page.getByTestId('busy')).toHaveCount(0);
-  await expect(quality).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByTestId('export-pdf')).toBeEnabled();
+  await expect(page.getByTestId('print-screen-progress')).toHaveCount(0);
+  await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
 }
 
 async function pressZoom(page: Page, read: () => Promise<number>, key: string, expected: number) {

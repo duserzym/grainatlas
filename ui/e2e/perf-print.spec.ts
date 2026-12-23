@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 // Generate: cargo run --release -p grainatlas-core --example large_bundle
 // Run: PERF_LABEL=after pnpm exec playwright test -c playwright.perf.config.ts e2e/perf-print.spec.ts
 import { test, expect, type Page } from '@playwright/test';
@@ -91,13 +92,13 @@ test('measure print generation and cached return at 4x CPU', async ({ page }) =>
     // All preview SVGs arrive together; only the selected page is mounted.
     // Avoid including 672 Playwright pagination round trips in render timing.
     await page.waitForFunction(() => (window as any).__printPerf.fullResolutionReadyMs !== null, undefined, { timeout: 8 * 60_000 });
-    const lastURL = await page.getByTestId('page').getAttribute('src');
+    const lastSVG = await readDisplayedPageSvg(page);
     await nav.getByRole('button', { name: 'Canvas', exact: true }).click();
     await page.evaluate(() => { (window as any).__printPerf.armReturn = true; });
     await nav.getByRole('button', { name: 'Print Layout', exact: true }).click();
     await expect(page.getByTestId('sheet-stats')).toBeVisible();
     await decodedPage(page);
-    expect(await page.getByTestId('page').getAttribute('src')).toBe(lastURL);
+    expect(await readDisplayedPageSvg(page)).toBe(lastSVG);
     await page.waitForFunction(() => (window as any).__printPerf.cachedReturnMs !== null);
     const report = async (phase: 'before-pdf' | 'complete') => {
       const numbers = await page.evaluate(finished => {

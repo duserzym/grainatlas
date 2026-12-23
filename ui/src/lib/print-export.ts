@@ -13,6 +13,7 @@ export async function printExport(result: LayoutResult, quality: PrintQuality | 
     if (!quality || quality.job !== result.job_id) throw new Error('Print sheets are not ready. Make print sheets again.');
     await quality.wait(progress,cancelled);
     const pages=assertPrintPages(await quality.core.printPages(quality.job));
+    if (pages.length !== result.pages.length) throw new Error(`Print page count changed: expected ${result.pages.length}, received ${pages.length}. Make print sheets again.`);
     if (cancelled()) throw new Error('cancelled');
     if (!quality.summary) throw new Error('Print registration is not ready. Try again.');
     return {pages,summary:quality.summary,quality};
