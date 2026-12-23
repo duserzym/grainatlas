@@ -81,45 +81,111 @@ export class ImageCache {
   }
   private db() { return this.database ??= this.open(); }
 
+  private touches = new Map<string, number>();
+  private writes: { hash: string; bytes: ArrayBuffer; done: () => void; epoch: number }[] = [];
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private flushing: Promise<void> | null = null;
+  private epoch = 0;
+
+  private schedule(delay = 100) {
+    if (this.timer !== undefined) return;
+    this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, delay);
+  }
+
   async get(hash: string): Promise<ArrayBuffer | undefined> {
+    const epoch = this.epoch;
     try {
-      return await (await this.db()).transaction(true, async store => {
-        const bytes = await store.get(hash), entry = await store.metadata(hash);
-        if (bytes && entry) { await store.touch({ ...entry, lastUsed: this.now() }); return bytes; }
+      const bytes = await (await this.db()).transaction(false, async store => {
+        const [bytes, entry] = await Promise.all([store.get(hash), store.metadata(hash)]);
+        return entry ? bytes : undefined;
       });
+      if (bytes && epoch === this.epoch) {
+        this.touches.set(hash, this.now());
+        this.schedule();
+      }
+      return epoch === this.epoch ? bytes : undefined;
     } catch { return undefined; }
   }
 
-  /** Hashing/storage failures leave the network result usable, without caching it. */
-  async put(hash: string, bytes: ArrayBuffer): Promise<void> {
-    try {
-      const digest = await crypto.subtle.digest('SHA-256', bytes);
-      const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-      if (actual !== hash.toLowerCase() || bytes.byteLength > this.cap) return;
-      await (await this.db()).transaction(true, async store => {
-        const previous = await store.metadata(hash);
-        let size = await store.size() - (previous?.size ?? 0) + bytes.byteLength;
-        await store.put({ hash, size: bytes.byteLength, lastUsed: this.now() }, bytes);
-        if (size > this.cap) for (const entry of await store.oldest()) {
-          await store.remove(entry.hash);
-          size -= entry.size;
-          if (size <= this.cap * 0.8) break;
-        }
-        await store.setSize(size);
-      });
-    } catch { /* quota, private mode, unavailable crypto/IndexedDB: network only */ }
+  /** Verified writes still complete before put/load resolves. Only disposable LRU
+   * timestamps are deferred; a cache hit never acquires a disk write lock. */
+  put(hash: string, bytes: ArrayBuffer): Promise<void> {
+    if (bytes.byteLength > this.cap) return Promise.resolve();
+    return new Promise(done => {
+      this.writes.push({ hash, bytes, done, epoch: this.epoch });
+      // Group concurrently arriving tiles, without delaying a lone tile's durability.
+      if (this.timer !== undefined) clearTimeout(this.timer);
+      this.timer = undefined;
+      this.schedule(0);
+    });
+  }
+
+  /** Drain deferred bookkeeping and verified writes, including work queued during a drain. */
+  async flush(): Promise<void> {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.flushing) {
+      await this.flushing;
+      if (this.writes.length || this.touches.size) await this.flush();
+      return;
+    }
+    const writes = this.writes.splice(0), touches = this.touches;
+    this.touches = new Map();
+    if (!writes.length && !touches.size) return;
+    const epoch = this.epoch;
+    this.flushing = (async () => {
+      try {
+        const verified = await Promise.all(writes.map(async job => {
+          const digest = await crypto.subtle.digest('SHA-256', job.bytes);
+          const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+          return actual === job.hash.toLowerCase() && job.epoch === this.epoch ? job : null;
+        }));
+        if (epoch !== this.epoch || (!touches.size && !verified.some(Boolean))) return;
+        await (await this.db()).transaction(true, async store => {
+          if (epoch !== this.epoch) return;
+          for (const [hash, lastUsed] of touches) {
+            const entry = await store.metadata(hash);
+            if (entry) await store.touch({ ...entry, lastUsed: Math.max(lastUsed, entry.lastUsed) });
+          }
+          let size = await store.size();
+          for (const job of verified) {
+            if (!job) continue;
+            const previous = await store.metadata(job.hash);
+            size += job.bytes.byteLength - (previous?.size ?? 0);
+            await store.put({ hash: job.hash, size: job.bytes.byteLength, lastUsed: this.now() }, job.bytes);
+            if (size > this.cap) for (const entry of await store.oldest()) {
+              await store.remove(entry.hash);
+              size -= entry.size;
+              if (size <= this.cap * 0.8) break;
+            }
+          }
+          await store.setSize(size);
+        });
+      } catch { /* quota, private mode, crypto unavailable: network result remains usable */ }
+      finally { for (const job of writes) job.done(); }
+    })();
+    try { await this.flushing; }
+    finally { this.flushing = null; }
+    if (this.writes.length || this.touches.size) this.schedule(0);
   }
 
   async load(hash: string | undefined, network: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> {
+    const epoch = this.epoch;
     if (hash) { const hit = await this.get(hash); if (hit) return hit; }
     const bytes = await network();
-    if (hash) await this.put(hash, bytes);
+    if (hash && epoch === this.epoch) await this.put(hash, bytes);
     return bytes;
   }
   async size(): Promise<number | null> {
     try { return await (await this.db()).transaction(false, store => store.size()); } catch { return null; }
   }
   async clear(): Promise<boolean> {
+    this.epoch++;
+    this.touches.clear();
+    for (const job of this.writes.splice(0)) job.done();
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    await this.flushing;
     try { await (await this.db()).transaction(true, store => store.clear()); return true; } catch { return false; }
   }
 }

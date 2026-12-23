@@ -71,6 +71,8 @@ pub struct Session {
     last_heavy_use: usize,
     /// Number of attempted heavy rehydrations, for diagnostics and regression tests.
     pub rebuild_heavy_calls: usize,
+    /// Exact source samples visited to prepare bundle previews (diagnostic work counter).
+    pub bundle_preview_samples: usize,
     heavy_budget: usize,
     recent: VecDeque<String>,
     /// Files handed over one by one (browser) before `open`.
@@ -102,6 +104,7 @@ impl Session {
             sheet_images: Default::default(),
             last_heavy_use: 0,
             rebuild_heavy_calls: 0,
+            bundle_preview_samples: 0,
             heavy_budget: DEFAULT_HEAVY_BUDGET,
             recent: VecDeque::new(),
             mem: MemSource::new(name),
@@ -272,12 +275,17 @@ impl Session {
                 ctl,
             )?
             };
-            let auto_tone = crate::photometric::tone::auto(
-                &linear,
-                Some(&coverage),
-                rec.um_per_px(),
-                &rec.params.tone,
-            );
+            let auto_tone = if self.bundle_sources.contains_key(id) {
+                // Bundle Auto always measures with the caller's current parameters.
+                crate::photometric::ToneParams::neutral()
+            } else {
+                crate::photometric::tone::auto(
+                    &linear,
+                    Some(&coverage),
+                    rec.um_per_px(),
+                    &rec.params.tone,
+                )
+            };
             let auto_photometric = rec.params.photometric.clone();
             let auto_blend = rec.params.blend.clone();
             let o = self.outputs.get_mut(id).expect("stitched");
@@ -422,10 +430,10 @@ impl Session {
             return Err(invalid("published image dimensions do not match pixels"));
         }
         self.rec(area_id)?;
-        // Release old heavy buffers before allocating this area's full-resolution f32 data.
+        // Loading retains bytes only. Release any previous area's heavy edit buffers.
         self.evict_to(0);
         let pixels = Arc::new(pixels);
-        let out = pipeline::bundle_output(self.rec(area_id)?, w, h, pixels.clone());
+        let out = pipeline::bundle_output_light(self.rec(area_id)?, w, h, pixels.clone());
         let json = serde_json::to_string(&out.mosaic_json).map_err(invalid)?;
         self.bundle_sources.insert(area_id.into(), pixels);
         self.outputs.insert(area_id.into(), out);
@@ -658,25 +666,34 @@ impl Session {
         let k = 1usize << level.min(12);
         let rec = self.rec(area_id)?.clone();
         if let Some(px) = self.bundle_sources.get(area_id) {
-            // Downsample bytes first: previews never rehydrate the full f32 mosaic.
-            let o = self.out(area_id)?;
-            let w = o.linear.w.div_ceil(k);
-            let h = o.linear.h.div_ceil(k);
-            let mut values = Vec::with_capacity(w * h);
-            for y in 0..h {
-                for x in 0..w {
-                    let mut sum = 0u64;
-                    let mut n = 0u64;
-                    for yy in y * k..((y + 1) * k).min(o.linear.h) {
-                        for xx in x * k..((x + 1) * k).min(o.linear.w) {
-                            sum += px[yy * o.linear.w + xx] as u64;
-                            n += 1;
+            // Cache the exact direct box average. Rounded pyramid levels cannot be
+            // substituted: repeated rounding changes preview and CLAHE pixels.
+            let key = (area_id.to_string(), k);
+            if !self.small.contains_key(&key) {
+                self.bundle_preview_samples += px.len();
+                let o = self.out(area_id)?;
+                let w = o.linear.w.div_ceil(k);
+                let h = o.linear.h.div_ceil(k);
+                let mut values = Vec::with_capacity(w * h);
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut sum = 0u64;
+                        let mut n = 0u64;
+                        for yy in y * k..((y + 1) * k).min(o.linear.h) {
+                            for xx in x * k..((x + 1) * k).min(o.linear.w) {
+                                sum += px[yy * o.linear.w + xx] as u64;
+                                n += 1;
+                            }
                         }
+                        values.push(sum as f32 / n as f32 / 255.0);
                     }
-                    values.push(sum as f32 / n as f32 / 255.0);
                 }
+                self.small.retain(|(a, _), _| a != area_id);
+                self.small
+                    .insert(key.clone(), vec![crate::image::Gray { w, h, px: values }]);
             }
-            let lin = crate::image::Gray { w, h, px: values };
+            let lin = &self.small[&key][0];
+            let (w, h) = (lin.w, lin.h);
             let neutral = p.tone == ToneParams::neutral();
             let mut tone = p.tone;
             tone.clahe_tile = (tone.clahe_tile / k).max(8);
@@ -684,11 +701,12 @@ impl Session {
                 lin.to_u8()
             } else {
                 pipeline::tone_base_with_hist(
-                    &lin,
+                    lin,
                     &vec![1.0; w * h],
                     &tone,
                     self.grains_of(area_id),
-                    rec.um_per_px() * k as f64, None,
+                    rec.um_per_px() * k as f64,
+                    None,
                 )
             };
             return Ok(with_header(w, h, &base));

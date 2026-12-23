@@ -71,3 +71,18 @@ test('sign-out aborts readers and clears the image cache', async t => {
   await clearPublishedFiles(); await rejected;
   assert.equal(clear.mock.callCount(), 1);
 });
+
+test('sign-out joins assembly writers before clearing; late worker commits cannot refill bytes', async t => {
+  const { registerPublishedReader, clearPublishedFiles } = await import('./published-files.ts');
+  const { imageCache } = await import('./tile-cache.ts');
+  let finish, stopped = false;
+  const writing = new Promise(resolve => { finish = resolve; });
+  const unregister = registerPublishedReader(() => { stopped = true; return writing; });
+  const clear = t.mock.method(imageCache, 'clear', async () => true);
+  const clearing = clearPublishedFiles();
+  await Promise.resolve();
+  assert.equal(stopped, true); assert.equal(clear.mock.callCount(), 0);
+  finish(); await clearing;
+  assert.equal(clear.mock.callCount(), 1);
+  unregister();
+});

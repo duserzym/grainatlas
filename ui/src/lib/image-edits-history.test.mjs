@@ -3,6 +3,7 @@ import test from 'node:test';
 import { compileModule } from 'svelte/compiler';
 import ts from 'typescript';
 import { registerHooks } from 'node:module';
+import { publishedAssemblyHost } from './published-assembly-host.ts';
 
 // Exercise the actual rune-backed store and sync class without a worker or DOM.
 // Relative extension resolution mirrors Vite; only the pixel core is replaced.
@@ -133,13 +134,20 @@ test('published tone save, Edit adoption and pixel loading restore every display
   t.mock.method(appStorage, 'track', (_owner, _kind, write) => write());
   for (const method of ['opened', 'editBase', 'check', 'imagesEdited', 'track']) t.mock.method(app.sync, method, async () => {});
   t.mock.method(app, 'run', async (_label, work) => work());
-  const oldCanvas = globalThis.OffscreenCanvas, oldBitmap = globalThis.createImageBitmap;
+  const oldCanvas = globalThis.OffscreenCanvas, oldBitmap = globalThis.createImageBitmap, oldWorker = globalThis.Worker;
+  // Keep the real assembly protocol while the pixel core and codec remain the
+  // existing synthetic fixtures. No browser worker exists in this Node test.
+  globalThis.Worker = class {
+    constructor() { this.handle = publishedAssemblyHost(data => this.onmessage?.({ data })); }
+    postMessage(data) { this.handle(data); }
+    terminate() {}
+  };
   globalThis.OffscreenCanvas = class {
     getContext() { return { clearRect() {}, drawImage() {}, getImageData: () => ({ data: new Uint8Array([42, 42, 42, 255]) }) }; }
   };
   globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
   t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([42])));
-  t.after(() => { flushWrites(); tabs.remove(app.id); globalThis.OffscreenCanvas = oldCanvas; globalThis.createImageBitmap = oldBitmap; });
+  t.after(() => { flushWrites(); tabs.remove(app.id); globalThis.OffscreenCanvas = oldCanvas; globalThis.createImageBitmap = oldBitmap; globalThis.Worker = oldWorker; });
   const mosaic = { w: 1, h: 1, sha256: 'published', um_per_px: 1 };
   const retone = [];
   app.core = Promise.resolve({ blank: async () => {}, loadProject: async () => {}, setGrains: async () => {},

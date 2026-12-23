@@ -2,15 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { loadPublishedPixels } from './published-pixels.ts';
+import { publishedAssemblyHost } from './published-assembly-host.ts';
 import { neutralTone } from './bundle-tone.ts';
 
 function setup(t, count = 20) {
-  const oldCanvas = globalThis.OffscreenCanvas, oldBitmap = globalThis.createImageBitmap;
+  const oldCanvas = globalThis.OffscreenCanvas, oldBitmap = globalThis.createImageBitmap, oldWorker = globalThis.Worker;
   globalThis.OffscreenCanvas = class {
     getContext() { return { clearRect() {}, drawImage() {}, getImageData: () => ({ data: new Uint8Array([42, 42, 42, 255]) }) }; }
   };
   globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
-  t.after(() => { globalThis.OffscreenCanvas = oldCanvas; globalThis.createImageBitmap = oldBitmap; });
+  t.after(() => { globalThis.OffscreenCanvas = oldCanvas; globalThis.createImageBitmap = oldBitmap; globalThis.Worker = oldWorker; });
+  // In-process transport preserves controllable codec promises for failure tests;
+  // the scale harness separately exercises real worker_threads transfers.
+  globalThis.Worker = class {
+    constructor() { this.handle = publishedAssemblyHost(data => this.onmessage?.({ data })); }
+    postMessage(data) { this.handle(data); }
+    terminate() {}
+  };
   const areas = ['a', 'b'].map(id => ({ id, path: id, w: count, h: 1, params: { tone: neutralTone() } }));
   const project = { uuid: 'example', areas };
   const assembled = [], grains = [];
@@ -267,4 +275,121 @@ test('row copying preserves red-channel bytes across full and partial edge tiles
     return { w, h, sha256: id };
   };
   assert.equal(await loadPublishedPixels(app), true);
+});
+
+test('coarse events arrive current-area first, remain screen-only, then full events precede the all-area switch', async t => {
+  const { loadPublishedAreas, requirePublishedFullArea } = await import('./published-progressive.ts');
+  const { app, assembled } = setup(t, 20);
+  for (const area of app.remote.atlas.areas) area.levels = [{ z: 1, w: 10, h: 1, cols: 10, rows: 1, scale: 2 }];
+  const paths = [], events = [];
+  t.mock.method(globalThis, 'fetch', async url => { paths.push(new URL(url).pathname); return new Response(new Uint8Array([42])); });
+  assert.equal(await loadPublishedAreas(app, event => {
+    events.push([event.kind, event.areaId]);
+    if (event.kind === 'coarse') {
+      assert.equal(app.bundle, null);
+      assert.deepEqual(assembled, []);
+      assert.equal(event.screenOnly, true);
+      assert.equal(event.screenPixels.length, 10);
+      assert.ok(event.screenPixels.every(p => p === 42));
+      assert.equal(event.scale, 2);
+      assert.throws(() => requirePublishedFullArea(event), /Screen-only/);
+      assert.equal(event.data, undefined, 'a coarse event must not be a RawImage');
+    } else {
+      assert.equal(requirePublishedFullArea(event), event);
+      assert.equal(app.bundle, null, 'full events do not prematurely mark every area ready');
+      if (event.areaId === 'b') assert.deepEqual(assembled, ['b']);
+    }
+  }), true);
+  assert.deepEqual(events, [['coarse', 'b'], ['coarse', 'a'], ['full', 'b'], ['full', 'a']]);
+  assert.ok(paths.slice(0, 20).every(p => p.includes('/1/')));
+  assert.equal(paths.length, 60);
+  assert.ok(app.bundle);
+});
+
+test('coarse-only loading never writes full pixels, and cached full readiness replays events without tile work', async t => {
+  const { loadPublishedAreas } = await import('./published-progressive.ts');
+  const { app, assembled } = setup(t, 2);
+  for (const area of app.remote.atlas.areas) area.levels = [{ z: 1, w: 1, h: 1, cols: 1, rows: 1, scale: 2 }];
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async () => { reads++; return new Response(new Uint8Array([42])); });
+  assert.equal(await loadPublishedAreas(app, () => {}, { full: false }), true);
+  assert.equal(reads, 2); assert.deepEqual(assembled, []); assert.equal(app.bundle, null);
+  assert.equal(await loadPublishedPixels(app), true);
+  const before = reads, events = [];
+  assert.equal(await loadPublishedPixels(app, event => { events.push(event.areaId); }), true);
+  assert.deepEqual(events, ['b', 'a']); assert.equal(reads, before);
+});
+
+test('idle start waits for user-idle time and its cancellation prevents all work', async t => {
+  const { startPublishedAreasWhenIdle } = await import('./published-progressive.ts');
+  const { app } = setup(t, 2);
+  const oldRequest = globalThis.requestIdleCallback, oldCancel = globalThis.cancelIdleCallback;
+  let callback, cancelled = false, reads = 0;
+  globalThis.requestIdleCallback = fn => { callback = fn; return 1; };
+  globalThis.cancelIdleCallback = () => { cancelled = true; };
+  t.after(() => { globalThis.requestIdleCallback = oldRequest; globalThis.cancelIdleCallback = oldCancel; });
+  t.mock.method(globalThis, 'fetch', async () => { reads++; return new Response(new Uint8Array([42])); });
+  const stop = startPublishedAreasWhenIdle(app, () => {});
+  assert.equal(reads, 0);
+  const first = callback;
+  callback({ timeRemaining: () => 0 });
+  assert.notEqual(callback, first, 'busy UI reschedules the start');
+  stop(); callback({ timeRemaining: () => 20 });
+  await settle();
+  assert.equal(cancelled, true); assert.equal(reads, 0);
+});
+
+test('missing offline coarse levels fall back to full pixels without a dead end', async t => {
+  const { loadPublishedAreas } = await import('./published-progressive.ts');
+  const { app } = setup(t, 2);
+  for (const area of app.remote.atlas.areas) area.levels = [{ z: 1, w: 1, h: 1, cols: 1, rows: 1, scale: 2 }];
+  t.mock.method(globalThis, 'fetch', async url => new Response(new Uint8Array([42]), { status: String(url).includes('/1/') ? 404 : 200 }));
+  const events = [];
+  assert.equal(await loadPublishedAreas(app, event => { events.push(event.kind); }), true);
+  assert.deepEqual(events, ['full', 'full']);
+  assert.ok(app.bundle);
+});
+
+test('progressive replay respects cancellation when full pixels are already ready', async t => {
+  const { loadPublishedAreas } = await import('./published-progressive.ts');
+  const { app } = setup(t, 1);
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([42])));
+  assert.equal(await loadPublishedPixels(app), true);
+  const controller = new AbortController();
+  let calls = 0;
+  assert.equal(await loadPublishedAreas(app, () => { calls++; controller.abort(); }, { signal: controller.signal }), false);
+  assert.equal(calls, 1);
+  assert.equal(await loadPublishedAreas(app, () => { calls++; }, { signal: controller.signal }), false);
+  assert.equal(calls, 1);
+});
+
+test('a read-only transition inside an asynchronous area callback never publishes full bundle state', async t => {
+  const { app } = setup(t, 1), original = app.stitched;
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([42])));
+  assert.equal(await loadPublishedPixels(app, async () => { await Promise.resolve(); app.readOnly = true; }), false);
+  assert.equal(app.bundle, null); assert.equal(app.stitched, original); assert.deepEqual(app.tone, {});
+});
+
+test('an early full callback preserves source binding and reapplies grain normalization for later edits', async t => {
+  const { app } = setup(t, 1);
+  const curve = neutralTone(); curve.grain_norm.enabled = true;
+  app.fullProject().grainatlas_ui = { bundle_tone: { b: { on_sha256: 'b', curve, display: neutralTone() } } };
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([42])));
+  const core = await app.core; let retones = 0;
+  core.retone = async id => { assert.equal(id, 'b'); retones++; return { w: 1, h: 1, sha256: 'toned-b' }; };
+  assert.equal(await loadPublishedPixels(app, event => {
+    if (event.areaId === 'b') app.grains.b = [{ id: 'edited-after-first-full' }];
+  }), true);
+  assert.equal(retones, 2);
+  assert.equal(app.bundle.b.sha256, 'b', 'overlay remains bound to the original full source');
+  assert.equal(app.stitched.b.mosaic.sha256, 'toned-b');
+});
+
+test('a screen display edit during progressive loading survives the final bundle switch', async t => {
+  const { app } = setup(t, 1);
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([42])));
+  const display = { ...neutralTone(), exposure: 0.7, contrast: 25 };
+  assert.equal(await loadPublishedPixels(app, event => { if (event.areaId === 'b') app.tone.b = display; }), true);
+  assert.equal(app.tone.b, display);
+  assert.deepEqual(app.params.b.tone, neutralTone());
 });

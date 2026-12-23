@@ -6,10 +6,12 @@ import { ImageCache } from './tile-cache.ts';
 // against this fake, without depending on browser IndexedDB in node --test.
 function memoryDatabase() {
   const bytes = new Map(), metadata = new Map();
+  let reads = 0, writes = 0;
   let size = 0, queue = Promise.resolve();
   return {
-    bytes, metadata,
-    transaction(_write, work) {
+    bytes, metadata, counts: () => ({ reads, writes }),
+    transaction(write, work) {
+      write ? writes++ : reads++;
       const result = queue.then(() => work({
         get: async hash => bytes.get(hash)?.slice(0),
         metadata: async hash => metadata.get(hash),
@@ -43,6 +45,7 @@ test('miss fetches verified bytes; hit uses stored bytes and updates last use', 
   const used = db.metadata.get(key).lastUsed;
   assert.deepEqual(await cache.load(key, network), bytes);
   assert.equal(requests, 1);
+  await cache.flush();
   assert.ok(db.metadata.get(key).lastUsed > used);
   // Reopening a cache wrapper simulates another session with the same database.
   assert.deepEqual(await new ImageCache(async () => db).load(key, network), bytes);
@@ -99,4 +102,59 @@ test('concurrent writes keep size exact; clear removes only this cache', async (
   assert.equal(await cache.size(), 0);
   assert.equal(db.bytes.size, 0);
   assert.equal(db.metadata.size, 0);
+});
+
+
+test('2544 warm tile reads are readonly and bookkeeping uses one batch', async t => {
+  const db = memoryDatabase(), cache = new ImageCache(async () => db);
+  const bytes = buffer(42), key = await hash(bytes);
+  await cache.put(key, bytes);
+  const before = db.counts();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (let i = 0; i < 2544; i++) assert.deepEqual(await cache.get(key), bytes);
+  assert.equal(db.counts().writes, before.writes, 'hits must not write');
+  await cache.flush();
+  assert.equal(db.counts().writes, before.writes + 1);
+  assert.equal(db.counts().reads, before.reads + 2544);
+});
+
+test('concurrent verified tiles share a write transaction, with durability before return', async () => {
+  const db = memoryDatabase(), cache = new ImageCache(async () => db);
+  const values = Array.from({ length: 64 }, (_, i) => buffer(i));
+  const hashes = await Promise.all(values.map(hash));
+  await Promise.all(values.map((bytes, i) => cache.put(hashes[i], bytes)));
+  assert.equal(db.counts().writes, 1);
+  assert.equal(db.bytes.size, 64, 'every resolved put is already stored');
+  assert.equal(await cache.size(), 64);
+});
+
+test('clear invalidates queued writes and pending touches; no delayed refill', async () => {
+  const db = memoryDatabase(), cache = new ImageCache(async () => db);
+  const bytes = buffer(1, 2, 3), key = await hash(bytes);
+  const writing = cache.put(key, bytes);
+  await cache.clear();
+  await writing;
+  await cache.flush();
+  assert.equal(db.bytes.size, 0);
+  assert.equal(await cache.size(), 0);
+  await cache.put(key, bytes);
+  await cache.get(key);
+  await cache.clear();
+  await cache.flush();
+  assert.equal(db.metadata.size, 0);
+});
+
+test('a network result started before clear cannot refill the cache after clear resolves', async () => {
+  const db = memoryDatabase(), cache = new ImageCache(async () => db);
+  const bytes = buffer(5, 6, 7), key = await hash(bytes);
+  let release, started;
+  const began = new Promise(resolve => { started = resolve; });
+  const loading = cache.load(key, () => { started(); return new Promise(resolve => { release = resolve; }); });
+  await began;
+  await cache.clear();
+  release(bytes);
+  assert.deepEqual(await loading, bytes);
+  await cache.flush();
+  assert.equal(await cache.size(), 0);
+  assert.equal(db.bytes.size, 0);
 });

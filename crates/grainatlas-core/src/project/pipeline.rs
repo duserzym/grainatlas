@@ -36,8 +36,28 @@ pub struct AreaOutput {
     pub mosaic_json: MosaicJson,
 }
 
-/// Published pixels are a complete mosaic, never raw stitch inputs. Does not mutate the record.
+/// Complete resident output for callers that also supply raw/linear processing
+/// inputs (including export fixtures). Database loading uses the byte-only form.
 pub fn bundle_output(
+    rec: &AreaRecord,
+    w: usize,
+    h: usize,
+    pixels: std::sync::Arc<Vec<u8>>,
+) -> AreaOutput {
+    let mut out = bundle_output_light(rec, w, h, pixels);
+    out.linear.px = out.base.iter().map(|&v| v as f32 / 255.0).collect();
+    out.coverage = vec![1.0; out.base.len()];
+    out.auto_tone = crate::photometric::tone::auto(
+        &out.linear,
+        Some(&out.coverage),
+        rec.um_per_px(),
+        &crate::photometric::ToneParams::neutral(),
+    );
+    out
+}
+
+/// Published pixels are a complete mosaic, never raw stitch inputs. Does not mutate the record.
+pub fn bundle_output_light(
     rec: &AreaRecord,
     w: usize,
     h: usize,
@@ -46,9 +66,10 @@ pub fn bundle_output(
     let linear = crate::image::Gray {
         w,
         h,
-        px: pixels.iter().map(|&v| v as f32 / 255.0).collect(),
+        // Published sources only need bytes until a heavy edit or Auto.
+        px: Vec::new(),
     };
-    let coverage = vec![1.0; pixels.len()];
+    let coverage = Vec::new();
     let placement = Placement {
         tiles: vec![crate::mosaic::TilePlacement {
             index: 0,
@@ -67,13 +88,12 @@ pub fn bundle_output(
         rms_residual: 0.0,
         max_residual: 0.0,
     };
-    let histogram = base_histogram(&pixels, &coverage);
-    let auto_tone = crate::photometric::tone::auto(
-        &linear,
-        Some(&coverage),
-        rec.um_per_px(),
-        &crate::photometric::ToneParams::neutral(),
-    );
+    let mut histogram = vec![0; 256];
+    for &value in pixels.iter() {
+        histogram[value as usize] += 1;
+    }
+    // Bundle Auto measures the source on demand; this raw-pipeline memo is unused.
+    let auto_tone = crate::photometric::ToneParams::neutral();
     let sha256 = crate::util::sha256_hex(&pixels);
     let pyramid = Pyramid::build_shared(w, h, pixels.clone());
     let mosaic_json = MosaicJson {

@@ -61,11 +61,20 @@ export async function publishedFile(remote: Remote, path: string, signal?: Abort
   }
 }
 
+// Assembly workers can still be committing disposable buffers after their last
+// tile request. Join them before clearing so sign-out cannot be followed by refill.
+const readers = new Set<() => void | Promise<unknown>>();
+export function registerPublishedReader(stop: () => void | Promise<unknown>): () => void {
+  readers.add(stop);
+  return () => { readers.delete(stop); };
+}
+
 /** Abort old readers before clearing bytes so a signed-out request cannot refill the cache. */
 export async function clearPublishedFiles() {
+  const stopping = [...readers].map(stop => Promise.resolve().then(stop));
   const active = [...pending.values()];
   for (const job of active) job.controller.abort();
   pending.clear();
-  await Promise.allSettled(active.map(job => job.promise));
+  await Promise.allSettled([...stopping, ...active.map(job => job.promise)]);
   await imageCache.clear();
 }
