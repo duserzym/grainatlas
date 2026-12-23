@@ -140,7 +140,8 @@
     queue = queue.then(() => disposed ? undefined : task()).catch(e => { announce(String(e)); app.error = String(e); }).finally(async () => { await tick(); queued--; updatePending(); });
   }
   function edit(e: LayoutAction | (() => Promise<LayoutAction | null>), destination?: number, group = '', nudgeDelta?: [number, number]) {
-    if (app.readOnly || unsupportedDesign) return;
+    if (app.readOnly) return;
+    if (unsupportedDesign) { refuse('This page design uses an unsupported version, so it cannot be edited here.'); return; }
     const pending = typeof e === 'function' ? e : $state.snapshot(Array.isArray(e) ? e : [e]) as StripEdit[];
     const actionTime = Date.now();
     enqueue(async () => {

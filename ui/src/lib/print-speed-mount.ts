@@ -52,7 +52,7 @@ export function printSpeedMount(defaults:AreaParams):Project {
   }
   if(artifacts!==357)throw new Error(`Invalid invented artifact count: ${artifacts}`);
   return {schema_version:1,uuid:id(1,0),name:'Invented print speed',created:'2026-01-01T00:00:00Z',package:{path:'',reader:'synthetic',name:'Invented print speed',kind:'package',meta:{}},
-    upbdb:{mount_id:id(2,0),published:[]},areas,print_items:{version:1,template:'strip'},grainatlas_ui:{grains,spots,labels:[],tone:Object.fromEntries(areas.map(a=>[a.id,neutralTone()]))}} as unknown as Project;
+    upbdb:{mount_id:id(2,0),published:[]},areas,print_items:{version:1,template:'strip',all:{},sheets:{},added:[]},grainatlas_ui:{grains,spots,labels:[],tone:Object.fromEntries(areas.map(a=>[a.id,neutralTone()]))}} as unknown as Project;
 }
 export function printSpeedPixels(w:number,h:number):Uint8Array {
   return Uint8Array.from({length:w*h},(_,i)=>32+((Math.floor(i%w/17)+Math.floor(Math.floor(i/w)/13))%180));

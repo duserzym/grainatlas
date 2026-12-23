@@ -9,7 +9,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
  * browser canvas, real image, or checked-in fixture is needed to generate it. */
 export async function printSpeedFixture():Promise<string> {
   if(process.env.PRINT_SPEED_PROJECT)return path.resolve(process.env.PRINT_SPEED_PROJECT);
-  const directory=path.join(root,'target/print-speed-bundle-v3');
+  const directory=path.join(root,'target/print-speed-bundle-v4');
   try {await readFile(path.join(directory,'complete'));return directory;}catch{}
   // Four independent tests can start together. Only the lock owner writes the
   // invented bundle; other workers wait for its completed publication.

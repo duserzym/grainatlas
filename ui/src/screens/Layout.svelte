@@ -528,7 +528,6 @@
   $effect(() => screen?.subscribe(()=>screenRevision++));
   $effect(() => screen?.subscribeImages(()=>screenRevision++));
   const memoryLimited=$derived.by(()=>{screenRevision;return screen?.memoryLimited(pageIdx) ?? false;});
-  const atSourceResolution=$derived.by(()=>{screenRevision;return screen?.atSourceResolution(pageIdx) ?? false;});
   const noticesPaused=$derived(!!screenState?.stopped || !!screenState?.error);
   const sharpPageReady=$derived.by(()=>{screenRevision;return !!screen?.sharpReady(pageIdx);});
   $effect(()=>{
@@ -1257,8 +1256,7 @@
         <button class="icon" title="Fit (double-click)" aria-label="Fit" onclick={() => panzoom?.fitAll()}>Fit</button>
       </div>
     {/if}
-    {#if memoryLimited}<div class="preview-notice floating quiet" style:top="auto" style:bottom={atSourceResolution?'1.8rem':'0'} role="status">Preview resolution limited by memory.</div>{/if}
-    {#if atSourceResolution}<div class="preview-notice floating quiet" style:top="auto" style:bottom="0" data-testid="print-source-resolution" data-source-resolution="true">At source resolution</div>{/if}
+    {#if memoryLimited}<div class="preview-notice floating quiet" style:top="auto" style:bottom="0" role="status">Preview resolution limited by memory.</div>{/if}
     </div>
   </section>
 </div>
