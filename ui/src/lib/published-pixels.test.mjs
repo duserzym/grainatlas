@@ -399,3 +399,52 @@ test('a screen display edit during progressive loading survives the final bundle
   assert.equal(app.tone.b, display);
   assert.deepEqual(app.params.b.tone, neutralTone());
 });
+
+test('area demand loads only that area; a later full demand reuses it with no extra tile reads',async t=>{
+  const {requirePublishedAreas,publishedAreaReady}=await import('./published-pixels.ts');
+  const {app,assembled}=setup(t,20),paths=[],before=app.stitched.a;
+  t.mock.method(globalThis,'fetch',async url=>{paths.push(new URL(url).pathname);return new Response(new Uint8Array([42]));});
+  await requirePublishedAreas(app,['b']);
+  assert.deepEqual(assembled,['b']);assert.equal(paths.length,20);
+  assert.ok(paths.every(p=>p.includes('/b/0/')));
+  assert.equal(app.bundle,null);assert.equal(app.stitched.a,before);
+  assert.equal(publishedAreaReady(app,'b'),true);assert.equal(publishedAreaReady(app,'a'),false);
+  await requirePublishedAreas(app,['b']);assert.equal(paths.length,20);
+  assert.equal(await loadPublishedPixels(app),true);
+  assert.deepEqual(assembled,['b','a']);assert.equal(paths.length,40);
+  assert.ok(app.bundle);assert.equal(app.remoteTiles,null);
+});
+
+test('partial failure retains exact ready areas and exposes the failing area instead of silently omitting it',async t=>{
+  const {requirePublishedAreas,publishedAreaReady}=await import('./published-pixels.ts');
+  const {app}=setup(t,2);
+  t.mock.method(globalThis,'fetch',async url=>new Response(new Uint8Array([42]),{status:String(url).includes('/a/0/')?503:200}));
+  await requirePublishedAreas(app,['b']);const ready=app.stitched.b;
+  await assert.rejects(requirePublishedAreas(app,['a']),/503/);
+  assert.equal(app.stitched.b,ready);assert.equal(app.bundle,null);
+  assert.equal(publishedAreaReady(app,'b'),true);assert.equal(publishedAreaReady(app,'a'),false);
+  assert.match(app.pixelsLoad.error,/503/);
+  await assert.rejects(requirePublishedAreas(app,['missing']),/missing/);
+});
+
+test('remaining areas re-read visible priority at every area boundary and set the package digest once complete',async t=>{
+  const {requirePublishedAreas,loadRemainingPublished}=await import('./published-pixels.ts');
+  const {app,assembled}=setup(t,2),paths=[];
+  let digest=0;(await app.core).setPackageDigest=async()=>{digest++;};
+  t.mock.method(globalThis,'fetch',async url=>{paths.push(String(url));return new Response(new Uint8Array([42]));});
+  await requirePublishedAreas(app,['a']);assert.equal(digest,0);
+  await loadRemainingPublished(app,()=>['b']);
+  assert.deepEqual(assembled,['a','b']);assert.equal(paths.length,4);assert.equal(digest,1);
+  assert.ok(app.bundle);assert.equal(app.pixelsLoad,null);
+});
+
+test('retry preserves a selective failed demand and background reads never flush edit gestures',async t=>{
+  const {requirePublishedAreas,retryPublishedPixels}=await import('./published-pixels.ts');
+  const {app,assembled}=setup(t,2),paths=[];let fail=true;
+  const project=app.fullProject();app.fullProject=flush=>{assert.equal(flush,false);return project;};
+  t.mock.method(globalThis,'fetch',async url=>{paths.push(String(url));return new Response(new Uint8Array([42]),{status:fail?503:200});});
+  await assert.rejects(requirePublishedAreas(app,['b']),/503/);fail=false;
+  assert.equal(await retryPublishedPixels(app),true);
+  assert.deepEqual(assembled,['b']);assert.ok(paths.every(p=>p.includes('/b/0/')));
+  assert.equal(app.bundle,null);assert.ok(app.publishedAreas.b);assert.equal(app.publishedAreas.a,undefined);
+});

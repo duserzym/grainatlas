@@ -12,7 +12,8 @@ import { findGrainsInArea, findGrainsInAreas } from './grain-finding';
 
 import type { PackageFile } from './core/core';
 import type { AreaParams, Grain, ImageEntry, LooseSpec, OpenResult, PackageInfo, Project, ToneParams } from './core/types';
-import { bundlePixels, curveTone, neutralTone } from './bundle-tone';
+import {publishedAreaReady, requirePublishedAreas} from './published-pixels';
+import { curveTone, neutralTone } from './bundle-tone';
 import { current, shared, tabs, type AppState, type LiveState } from './store.svelte';
 import { isHosted, notify, type OpenedFiles } from '@lab/bridge';
 import { download, fromShell } from './files';
@@ -282,6 +283,7 @@ async function adoptPackageState(app: AppState, info: PackageInfo, fromFolder: P
   app.notice = null;
   app.projectPath = path;
   app.bundle = null;
+  app.publishedAreas = {};
   app.remote = null;
   app.remoteTiles = null;
   app.pkg = info;
@@ -588,13 +590,13 @@ const PREVIEW_PIXELS = 1.5e6;
 
 /** The parameters that change pixels after the stitch (black / white / gamma excluded), and the
  * grains when per-grain normalisation is on. */
-export function liveKey(p: AreaParams | undefined, t: ToneParams | undefined, grains?: Grain[]): string {
+export function liveKey(p: AreaParams | undefined, t: ToneParams | undefined, grains?: Grain[], immutable = false): string {
   if (!p) return '';
   const tone = baseTone(t ?? p.tone);
   // Missing legacy flags mean false. Opening is inert; an explicit flag edit/undo renders.
   const photometric = { ...p.photometric, grain_guard: !!p.photometric.grain_guard, epoxy_level: !!p.photometric.epoxy_level };
   const blend = { ...p.blend, grain_ownership: !!p.blend.grain_ownership };
-  return canonical([photometric, blend, tone, tone.grain_norm?.enabled ? grainsKey(grains) : null]);
+  return canonical([photometric, blend, tone, tone.grain_norm?.enabled ? grainsKey(grains,immutable) : null]);
 }
 
 /** JSON with object keys sorted (the same parameters give the same key whatever their order). */
@@ -602,10 +604,15 @@ function canonical(v: unknown): string {
   return JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
 }
 
-function grainsKey(grains: Grain[] | undefined) {
+const normalizationKeys = new WeakMap<Grain[],string>();
+function grainsKey(grains: Grain[] | undefined, immutable = true) {
+  const cached=immutable && grains ? normalizationKeys.get(grains) : undefined;
+  if(cached!==undefined)return cached;
   // Eligibility and every polygon coordinate affect normalization. A kept artifact or a
   // reshaped outline can have the same id, vertex count and bounding box as before.
-  return canonical((grains ?? []).map(g => [g.id, g.artifact ?? null, g.polygon_um, g.bbox_um]));
+  const key=canonical((grains ?? []).map(g => [g.id, g.artifact ?? null, g.polygon_um, g.bbox_um]));
+  if(immutable && grains)normalizationKeys.set(grains,key);
+  return key;
 }
 
 /** Hands the area's current grains to the core when per-grain normalisation needs them. */
@@ -614,7 +621,7 @@ async function syncGrains(app: AppState, areaId: string) {
   const key = grainsKey(grains);
   if (app.syncedGrains[areaId] === key) return;
   const core = await app.core;
-  await core.setGrains(areaId, JSON.parse(JSON.stringify(grains)) as Grain[]);
+  await core.setGrains(areaId, grains);
   app.syncedGrains[areaId] = key;
 }
 
@@ -628,13 +635,13 @@ function enableGrainGuard(app: AppState, areaId: string) {
 
 /** Call after a photometric parameter of a stitched area changed. */
 export function liveChanged(areaId: string, settleMs = 300, app: AppState = current()) {
-  if (app.readOnly || (app.remote && !bundlePixels(app)) || !app.stitched[areaId]) return;
+  if (app.readOnly || (app.remote && !publishedAreaReady(app,areaId)) || !app.stitched[areaId]) return;
   const replay = app.processingReplay?.delete(areaId) ?? false;
   if (!replay) enableGrainGuard(app, areaId);
-  if (bundlePixels(app)) app.params[areaId] = { ...app.params[areaId], tone: curveTone(JSON.parse(JSON.stringify(app.tone[areaId] ?? app.params[areaId].tone))) };
+  if (app.remote && publishedAreaReady(app,areaId)) app.params[areaId] = { ...app.params[areaId], tone: curveTone(JSON.parse(JSON.stringify(app.tone[areaId] ?? app.params[areaId].tone))) };
   const l: LiveState = (app.live[areaId] ??= { seq: 0, settled: 0, timer: 0, previewing: false, again: false, settling: null });
   l.savedPlacement = replay;
-  if (app.liveKeys) app.liveKeys[areaId] = liveKey(app.params[areaId], app.tone[areaId], app.grains[areaId]);
+  if (app.liveKeys) app.liveKeys[areaId] = liveKey(app.params[areaId], app.tone[areaId], app.grains[areaId], true);
   l.seq++; l.error = undefined;
   if (!app.liveBusy[areaId]) app.liveBusy = { ...app.liveBusy, [areaId]: true };
   clearTimeout(l.timer);
@@ -665,7 +672,7 @@ async function livePreview(app: AppState, areaId: string) {
     await syncGrains(app, areaId);
     if (l.seq !== seq) return;
     const params = renderParams(app, areaId);
-    if (bundlePixels(app)) params.tone = curveTone(params.tone);
+    if (app.remote && publishedAreaReady(app,areaId)) params.tone = curveTone(params.tone);
     const img = await core.preview(areaId, params, level);
     if (seq === l.seq && app.live[areaId] === l && app.core === session && seq > l.settled && img) {
       app.preview = { ...app.preview, [areaId]: { level, img, over: app.pixelsVersion } };
@@ -689,10 +696,10 @@ async function settle(app: AppState, areaId: string) {
       const core = await session;
       await syncGrains(app, areaId);
       if (!latest()) return;
-      if (app.readOnly || (app.remote && !bundlePixels(app))) { l.settled = seq; return; }
+      if (app.readOnly || (app.remote && !publishedAreaReady(app,areaId))) { l.settled = seq; return; }
       const params = renderParams(app, areaId);
-      if (bundlePixels(app)) params.tone = JSON.parse(JSON.stringify(app.params[areaId].tone));
-      const published = bundlePixels(app);
+      if (app.remote && publishedAreaReady(app,areaId)) params.tone = JSON.parse(JSON.stringify(app.params[areaId].tone));
+      const published = (!!app.remote && publishedAreaReady(app,areaId));
       const r = published ? { ...app.stitched[areaId], mosaic: await core.retone(areaId, params.tone) }
         : await (l.savedPlacement && core.renderSaved ? core.renderSaved(areaId, params) : core.recompute(areaId, params));
       // Wasm is synchronous inside its worker. Cancel obsolete publication, never terminate
@@ -746,6 +753,7 @@ export async function liveIdle(areaId: string, app: AppState = current(), cancel
  * for Before / After; every manual control stays editable. */
 export async function autoTone(areaId: string) {
   const app = current();
+  try {await requirePublishedAreas(app,[areaId]);}catch(error){app.error=String(error);return;}
   const core = await app.core;
   if (!app.stitched[areaId]) return;
   const before = $snapshotParams(app, areaId);
@@ -770,9 +778,10 @@ export function toggleBeforeAfter(areaId: string) {
 /** Back to the defaults for correction, blending and tone (stitch and segmentation are kept). */
 export async function resetTone(areaId: string) {
   const app = current();
+  try {await requirePublishedAreas(app,[areaId]);}catch(error){app.error=String(error);return;}
   const core = await app.core;
   const cur = $snapshotParams(app, areaId);
-  const d = bundlePixels(app) ? { ...cur, tone: neutralTone() } : await core.defaultParams();
+  const d = (!!app.remote && publishedAreaReady(app,areaId)) ? { ...cur, tone: neutralTone() } : await core.defaultParams();
   app.checkpoint();
   app.compare = { ...app.compare, [areaId]: null };
   applyParams(app, areaId, { ...cur, photometric: d.photometric, blend: d.blend, tone: neutralTone() });
@@ -781,7 +790,7 @@ export async function resetTone(areaId: string) {
 
 function applyParams(app: AppState, areaId: string, p: AreaParams) {
   const cur = app.params[areaId];
-  const curve = bundlePixels(app) ? curveTone(JSON.parse(JSON.stringify(p.tone))) : p.tone;
+  const curve = (!!app.remote && publishedAreaReady(app,areaId)) ? curveTone(JSON.parse(JSON.stringify(p.tone))) : p.tone;
   app.params = { ...app.params, [areaId]: { ...cur, photometric: p.photometric, blend: p.blend, tone: curve } };
   app.tone = { ...app.tone, [areaId]: p.tone };
 }
@@ -847,6 +856,7 @@ export async function saveProjectFile(app: AppState = current(), ask = true) {
 
 export async function exportPng(areaId: string) {
   const app = current();
+  try {await requirePublishedAreas(app,[areaId]);}catch(error){app.error=String(error);return;}
   const core = await app.core;
   const tone = app.tone[areaId];
   const png = await app.run('Exporting PNG', () => core.exportPng(areaId, tone));

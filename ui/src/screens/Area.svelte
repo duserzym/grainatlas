@@ -4,7 +4,8 @@
   import StatusChip from '../lib/ui/StatusChip.svelte';
   import { stitchSettingsChanged } from '../lib/stitch-state';
   import { areaImageEdits, levelsLut } from '../lib/image-edits';
-  import { bundlePixels, neutralTone } from '../lib/bundle-tone';
+  import {publishedAreaReady,requirePublishedAreas} from '../lib/published-pixels';
+  import { neutralTone } from '../lib/bundle-tone';
   import GrainToneControls from '../components/GrainToneControls.svelte';
   import LightingNotice from '../components/LightingNotice.svelte';
   // Area screen: the area in the shared image view (tile thumbnails at their
@@ -34,7 +35,7 @@
   let lut = $state<Uint8Array>(Uint8Array.from({ length: 256 }, (_, i) => i));
   let before=$state(false), showClipping=$state(false), gpu=$state(false);
   $effect(() => {
-    const id = app.areaId; app.bundle; app.loadingProject; app.storedCopy;
+    const id = app.areaId; app.bundle; app.publishedAreas; app.loadingProject; app.storedCopy;
     const editable = !app.readOnly && app.screen === 'area';
     const defaultTone = app.toneState.default;
     if (id && editable && defaultTone) untrack(() => app.pinTone(id));
@@ -48,9 +49,19 @@
   let showResiduals = $state(true);
   let showTiles = $state(false);
 
+  $effect(()=>{
+    const state=current(),id=state.areaId,remote=state.remote;
+    if(!id || !remote || state.readOnly || state.screen!=='area' || publishedAreaReady(state,id))return;
+    const controller=new AbortController();
+    // Allow the existing Viewer to request its coarse screen tiles first.
+    const start=()=>{void requirePublishedAreas(state,[id],controller.signal).catch(error=>{if(!controller.signal.aborted)state.error=String(error);});};
+    const idle='requestIdleCallback' in window ? window.requestIdleCallback(start) : undefined;
+    const timer=idle===undefined ? setTimeout(start,100) : undefined;
+    return ()=>{if(idle!==undefined)window.cancelIdleCallback(idle);clearTimeout(timer);controller.abort();};
+  });
   const published = $derived(!!app.remote);
   let waitingTone = $state(neutralTone());
-  const bundle = $derived(bundlePixels(app));
+  const bundle = $derived(published && publishedAreaReady(current(),app.areaId));
   const remoteTiles = $derived(!bundle ? app.remoteTiles : null);
   const tiles = $derived(remoteTiles ?? core);
   const areas = $derived<AreaMeta[]>(app.pkg?.areas ?? (published ? (app.project?.areas ?? []).map(a => ({ id: a.id, name: a.name, pixel_size_nm: a.pixel_size_nm, stage_sign: a.stage_sign, tiles: [], grid: null, field_um: null, pitch_um: null, meta: {} })) : []));

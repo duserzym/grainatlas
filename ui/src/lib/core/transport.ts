@@ -23,11 +23,20 @@ function isPolygon(value: unknown): value is number[][] {
   }
   return true;
 }
-function compactGrains(source: Record<string, unknown[]>) {
+interface PackedArea { copied: unknown[]; outlines?: GrainOutlines }
+function compactGrains(source: Record<string, unknown[]>, cache: WeakMap<unknown[], PackedArea>) {
   const outlines: Record<string, GrainOutlines> = Object.create(null);
   const transfers: ArrayBuffer[] = [];
   const grains = Object.fromEntries(Object.entries(source).map(([area, rows]) => {
     if (!Array.isArray(rows)) return [area, rows];
+    const cached=cache.get(rows);
+    if(cached) {
+      if(cached.outlines) {
+        const packed={...cached.outlines,points:cached.outlines.points.slice(),ends:cached.outlines.ends.slice()};
+        outlines[area]=packed;transfers.push(packed.points.buffer,packed.ends.buffer);
+      }
+      return [area,cached.copied];
+    }
     const polygons: { row: number; points: number[][] }[] = [];
     const copied = rows.map((row, index) => {
       if (!row || typeof row !== 'object') return row;
@@ -46,8 +55,13 @@ function compactGrains(source: Record<string, unknown[]>) {
         ends[i + 1] = offset;
       });
       outlines[area] = { points, ends, rows: polygons.map(p => p.row) };
-      transfers.push(points.buffer, ends.buffer);
+      // The cached originals remain attached; only transfer this send's copy.
+      cache.set(rows,{copied,outlines:outlines[area]});
+      const outgoing={...outlines[area],points:points.slice(),ends:ends.slice()};
+      outlines[area]=outgoing;
+      transfers.push(outgoing.points.buffer, outgoing.ends.buffer);
     }
+    if(!polygons.length)cache.set(rows,{copied});
     return [area, copied];
   }));
   return { grains, outlines, transfers };
@@ -57,6 +71,7 @@ function compactGrains(source: Record<string, unknown[]>) {
  * structured clone; the worker restores the complete map in original key order.
  * Prepare/commit prevents a failed postMessage from advancing the sender. */
 export class GrainTransport {
+  private packed = new WeakMap<unknown[], PackedArea>();
   private sent = new Map<string, Record<string, unknown[]>>();
   prepare(op: string, args: unknown) {
     const input = args as { grains?: unknown } | null;
@@ -67,7 +82,7 @@ export class GrainTransport {
     const source = grains as Record<string, unknown[]>;
     const keys = Object.keys(source), previous = this.sent.get(op);
     const changed = Object.fromEntries(keys.filter(key => !previous || !Object.hasOwn(previous, key) || source[key] !== previous[key]).map(key => [key, source[key]]));
-    const packed = compactGrains(changed);
+    const packed = compactGrains(changed,this.packed);
     const snapshot = transportSnapshot({ ...input, grains: packed.grains });
     // Keep only area array references, never another copy of their geometry.
     const next = Object.fromEntries(keys.map(key => [key, source[key]]));
@@ -96,5 +111,21 @@ export class WorkerGrains {
     }));
     this.maps.set(op, grains);
     return { ...args, grains };
+  }
+}
+
+/** Exact JSON for immutable area arrays. Map order and JSON omission semantics
+ * remain those of JSON.stringify; this cache never belongs to mutable callers. */
+export class ImmutableGrainJson {
+  private arrays=new WeakMap<object,string>();
+  readonly work={areas:0};
+  area(rows:unknown):string|undefined {
+    if(!rows || typeof rows!=='object')return JSON.stringify(rows);
+    let value=this.arrays.get(rows);
+    if(value===undefined){value=JSON.stringify(rows);this.arrays.set(rows,value);this.work.areas++;}
+    return value;
+  }
+  map(grains:Record<string,unknown>):string {
+    return '{'+Object.keys(grains).flatMap(id=>{const value=this.area(grains[id]);return value===undefined?[]:[JSON.stringify(id)+':'+value];}).join(',')+'}';
   }
 }

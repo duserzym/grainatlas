@@ -39,7 +39,9 @@ type RasterCore = Pick<Core,'printCropPlan'|'printCropPixels'>;
  * Two tiles in flight, at most 4 MiB of assembled grey pixels, no whole area. */
 export class TilePrintCrops implements PrintCropProvider {
   readonly work={tiles:0,bytesDecoded:0,patchBytes:0};
-  constructor(private core:RasterCore,private access:PrintTileAccess) {}
+  private core:RasterCore;
+  private access:PrintTileAccess;
+  constructor(core:RasterCore,access:PrintTileAccess) {this.core=core;this.access=access;}
   async crop(request:PrintCropRequest,signal:AbortSignal):Promise<RawImage> {
     signal.throwIfAborted();
     const published=this.access.publishedTone?.(request.area);

@@ -15,3 +15,33 @@ it('bounds retained plan memory and permits retry after an idle failure',async()
   expect(await ahead.prepare('b',async()=>{throw Error('cancelled');})).toBeNull();
   expect(await ahead.prepare('b',async()=>({id:'retry'} as unknown as SheetPlan))).toEqual({id:'retry'});
 });
+
+it('joins first-page preparation once and transfers its resources to the foreground',async()=>{
+  const {warmPrintOpening,takeWarmOpening,cancelWarmOpening}=await import('./print-ahead');
+  const owner={},screen={release:vi.fn()},core={printTask:vi.fn()},result={job_id:17,pages:['invented']};
+  let finish!:(value:any)=>void;
+  const work=vi.fn(async()=>new Promise<any>(resolve=>finish=resolve));
+  const first=warmPrintOpening(owner,'same',work);
+  expect(warmPrintOpening(owner,'same',work)).toBe(first);
+  await Promise.resolve();const joined=takeWarmOpening(owner,'same');cancelWarmOpening(owner);
+  finish({screen,core,result});expect(await joined).toEqual({screen,core,result});
+  expect(work).toHaveBeenCalledOnce();expect(screen.release).not.toHaveBeenCalled();expect(core.printTask).not.toHaveBeenCalled();
+});
+it('cancels late first-page publication and disposes an unclaimed cached page',async()=>{
+  const {warmPrintOpening,cancelWarmOpening}=await import('./print-ahead');
+  const owner={},screen={release:vi.fn()},core={printTask:vi.fn(async()=>new Uint8Array())},result={job_id:18,pages:['invented']};
+  let finish!:(value:any)=>void;
+  const late=warmPrintOpening(owner,'old',async()=>new Promise<any>(resolve=>finish=resolve));
+  await Promise.resolve();cancelWarmOpening(owner);finish({screen,core,result});expect(await late).toBeNull();
+  expect(screen.release).toHaveBeenCalledOnce();expect(core.printTask).toHaveBeenCalledWith(18,'cancel');
+  await warmPrintOpening(owner,'new',async()=>({screen,core,result} as any));cancelWarmOpening(owner);
+  expect(screen.release).toHaveBeenCalledTimes(2);
+});
+it('reports an idle acquisition failure and keeps cancellation quiet',async()=>{
+  const {warmPrintOpening,cancelWarmOpening}=await import('./print-ahead');
+  const owner={},failed=vi.fn();
+  expect(await warmPrintOpening(owner,'failed',async()=>{throw Error('503 invented tile');},failed)).toBeNull();
+  expect(failed).toHaveBeenCalledOnce();expect(String(failed.mock.calls[0][0])).toContain('503');
+  const cancelled=warmPrintOpening(owner,'cancelled',async signal=>{await Promise.resolve();signal.throwIfAborted();throw Error('unreachable');},failed);
+  cancelWarmOpening(owner);expect(await cancelled).toBeNull();expect(failed).toHaveBeenCalledOnce();
+});

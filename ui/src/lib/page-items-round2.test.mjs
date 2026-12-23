@@ -7,6 +7,7 @@ import '../../../scripts/perf/store-loader.mjs';
 const {emptyItems, readItems} = await import('./page-items/model.ts');
 const {itemPages, separatePage} = await import('./page-items/adapter.ts');
 import {mapDraft} from './page-items/selection.ts';
+import {openingPages,EMPTY_PRINT_THUMBNAIL} from './print-opening-pages.ts';
 const layout=readFileSync(new URL('../screens/Layout.svelte',import.meta.url),'utf8');
 const editor=readFileSync(new URL('../components/page-items/PageItemsEditor.svelte',import.meta.url),'utf8');
 const section=(source,start,end)=>{const at=source.indexOf(start),to=source.indexOf(end,at);assert.ok(at>=0&&to>at);return source.slice(at,to);};
@@ -40,23 +41,23 @@ test('entering Edit layout reuses measured pages and measures defaults only on t
  assert.equal(result.measured,rendered[3]);assert.equal(result.livePage,rendered[3]);assert.equal(result.note,'');assert.deepEqual(calls,[4]);
 });
 
-test('seven thumbnails fill cooperatively, current first; cancellation stops old work without any core call',async()=>{
+test('only current and two neighbouring thumbnails fill cooperatively, current first; cancellation stops old work without any core call',async()=>{
  const effect=section(layout,'  $effect(() => {\n    if (!editMode || !result) return;','  $effect(() => {\n    screenRetry;');
- const run=new Function('result','URL','setTimeout',`let editMode=true,pageIdx=3,urls=result.pages.map(()=>''),destroyed=false,cleanup,screen=null;const createScreenPage=svg=>URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));const $effect=fn=>cleanup=fn();${effect}return {urls,cancel:()=>cleanup()};`);
+ const run=new Function('result','URL','setTimeout','openingPages','EMPTY_PRINT_THUMBNAIL',`let editMode=true,pageIdx=3,urls=result.pages.map(()=>''),destroyed=false,cleanup,screen=null;const createScreenPage=svg=>URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));const $effect=fn=>cleanup=fn();${effect}return {urls,cancel:()=>cleanup()};`);
  const scheduled=[],created=[];const url={createObjectURL:blob=>{created.push(blob);return 'blob:invented-'+created.length;}};
  const pages=Array.from({length:7},(_,i)=>`<svg>${i}</svg>`);
- const result=run({pages},url,fn=>scheduled.push(fn));assert.equal(created.length,0);
+ const result=run({pages},url,fn=>scheduled.push(fn),openingPages,EMPTY_PRINT_THUMBNAIL);assert.equal(created.length,0);
  scheduled.shift()();await flush();assert.equal(await created[0].text(),pages[3]);assert.equal(result.urls[3],'blob:invented-1');assert.equal(created.length,1);
- for(let i=0;i<6;i++){assert.equal(scheduled.length,1);scheduled.shift()();await flush();}
- assert.equal(result.urls.filter(Boolean).length,7);assert.equal(created.length,7);
- const cancelled=run({pages},url,fn=>scheduled.push(fn));cancelled.cancel();scheduled.shift()();await flush();assert.equal(created.length,7);
+ for(let i=0;i<2;i++){assert.equal(scheduled.length,1);scheduled.shift()();await flush();}
+ assert.equal(result.urls.filter(Boolean).length,3);assert.equal(created.length,3);
+ const cancelled=run({pages},url,fn=>scheduled.push(fn),openingPages,EMPTY_PRINT_THUMBNAIL);cancelled.cancel();scheduled.shift()();await flush();assert.equal(created.length,3);
 });
 
 test('replaced page URLs remain live until the UI has detached them',async()=>{
  const fn=js(section(layout,'  function replacePages(', '  // Only materialise'));
  let rendered;const revoked=[];const tick=()=>new Promise(resolve=>rendered=resolve);
- const run=new Function('tick','URL',`let urls=['blob:old'];const screen=null,createScreenPage=()=> 'page:new';const revokeScreenPage=url=>URL.revokeObjectURL(url);${fn}replacePages(['<svg/>']);return ()=>urls;`);
- const urls=run(tick,{revokeObjectURL:url=>revoked.push(url)});assert.deepEqual(urls(),['page:new']);assert.deepEqual(revoked,[]);
+ const run=new Function('tick','URL','openingPages','EMPTY_PRINT_THUMBNAIL',`let urls=['blob:old'],pageIdx=0;const screen=null,createScreenPage=()=> 'page:new';const revokeScreenPage=url=>URL.revokeObjectURL(url);${fn}replacePages(['<svg/>']);return ()=>urls;`);
+ const urls=run(tick,{revokeObjectURL:url=>revoked.push(url)},openingPages,EMPTY_PRINT_THUMBNAIL);assert.deepEqual(urls(),['page:new']);assert.deepEqual(revoked,[]);
  rendered();await flush();assert.deepEqual(revoked,['blob:old']);
 });
 

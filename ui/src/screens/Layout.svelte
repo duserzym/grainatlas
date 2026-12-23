@@ -2,11 +2,13 @@
   import { printPreview, focusPrintPreview } from '../lib/print-preview';
   import { printExport } from '../lib/print-export';
   import { defaultPrintSheet } from '../lib/print-defaults';
-  import { printAhead, preparationKey } from '../lib/print-ahead';
+  import { printAhead, preparationKey, takeWarmOpening, cancelWarmOpening, type PreparedOpening } from '../lib/print-ahead';
+  import {publishedPrintTones,preparePublishedPrintTones,printScreenIdentities} from '../lib/published-print';
   import { printScreenSource } from '../lib/print-crops';
   import { printProject } from '../lib/print-project';
   import type { Core } from '../lib/core/core';
   import PrintPage from '../components/PrintPage.svelte';
+  import {openingPages,EMPTY_PRINT_THUMBNAIL} from '../lib/print-opening-pages';
   import { PrintOpening } from '../lib/print-opening';
   import { PrintScreen } from '../lib/print-screen';
   import { createScreenPage, revokeScreenPage, screenPage } from '../lib/print-page-urls';
@@ -26,7 +28,7 @@
   // Two styles: print sheets (every grain of
   // the mount once, at a fixed scale, with a mount map and the print_sheet
   // registration for hand spot registration) and the grain / area layout.
-  import { current } from '../lib/store.svelte';
+  import { current, tabs } from '../lib/store.svelte';
   import { download, savePrintPdf } from '../lib/files';
   import { wholePrintOptions } from '../lib/whole-print';
   import type { DroppedEdit, Grain, LayoutParams, LayoutResult, SheetParams, SheetPlan, SheetResult, WholeParams, WholeResult, Spot, Label, ToneParams } from '../lib/core/types';
@@ -46,6 +48,8 @@
 
   import PickListImport from '../components/PickListImport.svelte';
   import { buildPickListRows, renderPickList, type PickListOptions } from '../lib/tims-picklist';
+  import { overlayFor } from '../lib/bundle-tone';
+  import { requirePublishedAreas, loadRemainingPublished, publishedAreaReady } from '../lib/published-pixels';
   import { bundlePixels } from '../lib/bundle-tone';
 
   const app = current();
@@ -142,7 +146,7 @@
       if (style === 'spots') { delete base.params.template; delete base.params.print_items; base.params.planner_version = 2; base.params.grain_labels = true; }
       const stored = readPrintEdits($state.snapshot(app.project?.print_sheets));
       const input = history.count ? makePrintEdits(base, $state.snapshot(history.edits), $state.snapshot(sheets?.plan ?? base), stored?.anchors, stored?.version === 3) : [];
-      const r = await core.printPlanRender(base, input, $state.snapshot(app.grains), $state.snapshot(app.tone));
+      const r = await core.printPlanRender(base, input, app.grains, $state.snapshot(publishedPrintTones(app)));
       if (destroyed || token !== displayRequest || key !== displayKey()) { if(r.job_id) await core.printTask(r.job_id,'cancel').catch(()=>{}); return; }
       automaticPlan = base; showSheets(r,core); madeControls = c; madeWith = generationKey; renderedDisplay = key;
     } catch (error) { app.error = String(error); }
@@ -164,7 +168,7 @@
   const hasPlucks = $derived.by(() => { app.tims.version; return !!pickStore?.fractions.some(f => !f.retired_at && f.sources.some(s => !s.retired_at)); });
   const pickSets = $derived.by(() => { app.tims.version; return pickStore?.data.sets ?? []; });
   const pickBatches = $derived.by(() => { app.tims.version; return pickStore?.batches.filter(b => !pick.set || b.capsule_set_id === pick.set) ?? []; });
-  const pickPixelsReady = $derived(!app.remote || bundlePixels(app));
+  const pickPixelsReady = $derived(!app.readOnly);
 
 
   /** Preview pixels per paper millimetre (zooming in re-rasterises the SVG page). */
@@ -202,7 +206,7 @@
   const defaultDesign = readItems($state.snapshot(app.project?.print_items));
   let itemDefaultTemplate = $state(readDefault(appStorage)?.template);
   const hasItemDefault = $derived(!!itemDefaultTemplate);
-  let sheet = $state<SheetParams>(defaultPrintSheet($state.snapshot(app.project)));
+  let sheet = $state<SheetParams>($state.snapshot(defaultPrintSheet(app.project)));
   const template = $derived(readItems(app.project?.print_items)?.template ?? sheet.template ?? (sheet.header === 'full' ? 'header' : 'strip'));
   const unsupportedDesign = $derived(app.project?.print_items !== undefined && !readItems(app.project.print_items));
   const legacyPages = $derived(!!readPrintEdits(app.project?.print_sheets) && !readItems(app.project?.print_items) && !sheet.template);
@@ -249,13 +253,21 @@
   let result = $state.raw<LayoutResult | null>(null);
   let pageIdx = $state(0);
   let urls = $state<string[]>([]);
+  let visibleUrl = $state('');
   let history = $state.raw(new StripHistory());
   let automaticPlan = $state.raw<SheetPlan | null>(null);
   let editMode = $state(savedPrint?.version === 2 || savedPrint?.version === 3);
   let sideScroll = $state<HTMLDivElement>();
   // Each mode has its own controls, so opening one starts at its first control.
   $effect(() => { void editMode; void editor.arrange; if (sideScroll) sideScroll.scrollTop = 0; });
-  const stripEditing = $derived(!!sheets && !!automaticPlan && isSheetsStyle(style) && sheetMode === 'grains' && editMode && !moveLabels && !app.readOnly);
+  const editorAreaIds=$derived([...new Set(sheets?.plan.strips.filter(s=>!s.hidden && s.sheet===pageIdx).map(s=>s.area) ?? [])]);
+  const editorPixelsReady=$derived(editorAreaIds.every(id=>publishedAreaReady(app,id)));
+  $effect(()=>{
+    if(!editMode || !app.remote || editorPixelsReady)return;
+    const ids=editorAreaIds;
+    void untrack(()=>requirePublishedAreas(app,ids)).catch(error=>{if(!destroyed)app.error=String(error);});
+  });
+  const stripEditing = $derived(editorPixelsReady && !!sheets && !!automaticPlan && isSheetsStyle(style) && sheetMode === 'grains' && editMode && !moveLabels && !app.readOnly);
   let compactEditing = $state(savedPrint?.version === 3 || savedPrint?.version === 2);
   let stripEditor = $state<ReturnType<typeof StripEditor>>();
   let editor = $state<PrintEditorState>({ arrange: !!savedPrint?.edits.some(e => e.op === 'arrange' || e.op === 'auto_arrange' || e.op === 'transform' && e.pieces.some(p => p.scale !== 1 || p.rotation_deg !== 0)), selections: [], snap: true, selection: null, splitting: false, axis: 'x' });
@@ -276,7 +288,7 @@
   let screenRevision = $state(0);
   let screenRetry = $state(0);
   const screenState = $derived.by(() => { screenRevision; return screen ? {stage:screen.stage,error:screen.error,stopped:screen.stopped} : null; });
-  function stopOpening() { const active=opening.busy; opening.cancel(); screen?.stop(); if (active && isDesktop()) {const session=app.core;void session.then(core=>{if(app.core===session)core.cancel();}).catch(()=>{});} }
+  function stopOpening() { const active=opening.busy; opening.cancel(); cancelWarmOpening(app,true); app.cancelPixelsLoad?.(); screen?.stop(); if (active && isDesktop()) {const session=app.core;void session.then(core=>{if(app.core===session)core.cancel();}).catch(()=>{});} }
 
   let printDocument: PrintDocument | undefined;
   let windowsPrint = $state<{ doc: PrintDocument; source: string[]; title: string; paper: [number, number]; pages: number } | null>(null);
@@ -304,13 +316,15 @@
 
   }
   let jobCore: Core | null = null;
+  let warmedScreen: PrintScreen | null = null;
   function beginQuality(r: { job_id?: number; pages: string[] }, core: Core | null = quality?.core ?? jobCore) {
     quality?.release(); quality = null;
     const previousScreen=screen; screen = null;
     qualityCancelled = false;
     jobCore = core;
     if (r.job_id && core) {
-      if (r.pages.some(p => /grainatlas-(band|frame):/.test(p))) screen = new PrintScreen(core,r.job_id,()=>{},'plan' in r ? r as SheetResult : undefined,Object.fromEntries((app.project?.areas ?? []).map(a=>[a.id,JSON.stringify([app.id,app.project?.uuid,app.tone[a.id],revision(app.grains[a.id]),app.project?.image_edits?.areas[a.id],app.stitched[a.id]?.mosaic.sha256 ?? a.mosaic?.sha256])])),previousScreen,printScreenSource(app));
+      if(warmedScreen) {screen=warmedScreen;warmedScreen=null;}
+      else if (r.pages.some(p => /grainatlas-(band|frame):/.test(p))) screen = new PrintScreen(core,r.job_id,()=>{},'plan' in r ? r as SheetResult : undefined,printScreenIdentities(app),previousScreen,printScreenSource(app));
       quality = new PrintQuality(core,r.job_id,r.pages.length,r.pages.reduce((n,p)=>n+p.length*3,0));
     }
     previousScreen?.release();
@@ -329,13 +343,13 @@
       : c.style === 'layout' && c.params.area_ids.length ? c.params.area_ids : (app.project?.areas ?? []).filter(a=>a.mosaic || app.stitched[a.id]).map(a=>a.id);
     return printFingerprint({
       identity: [app.id, app.project?.uuid, app.projectPath, revision(app.packageSource), revision(app.pkg),
-        app.project?.package, includeSampleDetails ? app.project?.sample_metadata : undefined, app.project?.revision, app.pixelsVersion,
+        app.project?.package, includeSampleDetails ? app.project?.sample_metadata : undefined, app.project?.revision, app.remote ? 0 : app.pixelsVersion,
         app.remote?.server, app.remote?.projectId, app.remote?.version, app.sync.baseRevision],
       controls: c.style === 'picklist' ? { ...c, rows: pickRows } : c,
       areas: app.project?.areas.filter(a => ids.includes(a.id)).map(a => [a.id, a.uuid, a.name, a.sample, a.pixel_size_nm,
         revision(a.tiles), revision(a.placement), revision(app.stitched[a.id]?.placement),
-        a.stage_sign, a.mosaic, app.stitched[a.id]?.mosaic, a.params, app.params[a.id], a.area_meta]),
-      tone: Object.fromEntries(ids.map(id => [id, app.tone[id]])),
+        a.stage_sign, a.mosaic, app.remote ? undefined : app.stitched[a.id]?.mosaic, a.params, app.remote ? undefined : app.params[a.id], a.area_meta]),
+      tone: Object.fromEntries(ids.map(id => [id, app.tone[id] ?? (app.remote && app.project ? overlayFor(app.project,id,app.remote.atlas.areas.find(a=>a.id===id)?.mosaic_sha256 ?? '').display : undefined)])),
       grains: Object.fromEntries(ids.map(id => [id, app.grains[id]])),
       spots: includeSampleDetails && (c.style === 'spots' || c.style === 'sheets' && c.sheet.spots !== 'none' || c.style === 'picklist' || c.style === 'layout' && c.params.show_spots) ? app.spots : undefined,
       labels: c.style === 'layout' && c.params.show_labels ? app.labels : undefined,
@@ -365,7 +379,7 @@
     clearTimeout(displayTimer); displayRequest++;
     printDocument?.cleanup();
     destroyed = true; if (opening.busy) stopOpening(); else opening.cancel(); screen?.stop(); const stopped = quality?.stop(); qualityUnsubscribe?.();
-    if (result && !pending && madeWith && madeWith === fingerprint()) {
+    if (tabs.list.includes(app) && result && !pending && madeWith && madeWith === fingerprint()) {
       // At most two bytes per JS code unit plus three in its UTF-8 Blob.
       const bytes = result.pages.reduce((n, p) => n + p.length * 5, 0);
       const cached = { fingerprint: madeWith, controls: controls(),
@@ -395,7 +409,8 @@
   }
   function replacePages(pages: string[]) {
     const old = urls;
-    urls = pages.map((svg,i) => createScreenPage(screen?.page(i)?.svg ?? svg,screen));
+    const near=new Set(openingPages(pages.length,pageIdx));
+    urls = pages.map((svg,i) => near.has(i) ? createScreenPage(screen?.page(i)?.svg ?? svg,screen) : EMPTY_PRINT_THUMBNAIL);
     void tick().then(() => { for (const url of old) url && revokeScreenPage(url); });
   }
   // Only materialise page handles for visited pages.
@@ -404,17 +419,21 @@
   $effect(() => {
     screenRevision;
     const svg = screen?.page(pageIdx)?.svg ?? result?.pages[pageIdx];
-    if (svg && !urls[pageIdx]) urls[pageIdx] = createScreenPage(svg,screen);
+    if (!svg) return;
+    if (!urls[pageIdx] || urls[pageIdx]===EMPTY_PRINT_THUMBNAIL) urls[pageIdx] = createScreenPage(svg,screen);
+    // Keep the existing main-page component while another page is staged.
+    // PrintPage then swaps its decoded replacement without a blank frame.
+    visibleUrl=urls[pageIdx];
   });
   $effect(() => {
     if (!editMode || !result) return;
     const pages = result.pages, current = pageIdx, owner=screen;
     let cancelled = false;
     void (async () => {
-      for (const index of [current,...pages.map((_,i)=>i).filter(i=>i!==current)]) {
+      for (const index of openingPages(pages.length,current)) {
         await new Promise(resolve=>setTimeout(resolve,0));
         if(cancelled || destroyed) return;
-        if(pages[index] && !urls[index]) urls[index]=createScreenPage(owner?.page(index)?.svg ?? pages[index],owner);
+        if(pages[index] && (!urls[index] || urls[index]===EMPTY_PRINT_THUMBNAIL)) urls[index]=createScreenPage(owner?.page(index)?.svg ?? pages[index],owner);
       }
     })();
     return ()=>{cancelled=true;};
@@ -436,12 +455,37 @@
     return ()=>{cancelled=true;owner.stop();};
   });
   $effect(() => screen?.subscribe(()=>screenRevision++));
+  $effect(()=>{
+    screenRevision;
+    if(!app.remote || bundlePixels(app) || app.readOnly || app.busy || !screen?.page(pageIdx))return;
+    let idle:number|undefined,timer:ReturnType<typeof setTimeout>|undefined;
+    let controller=new AbortController();
+    const stop=()=>{
+      if(idle!==undefined)window.cancelIdleCallback(idle);
+      clearTimeout(timer);controller.abort();
+    };
+    const run=()=>{
+      const active=controller;
+      if(active.signal.aborted || destroyed || app.busy)return;
+      void loadRemainingPublished(app,()=>sheets?.plan.strips.filter(s=>s.sheet===pageIdx).map(s=>s.area) ?? [],active.signal).catch(error=>{
+        if(!active.signal.aborted)app.error=String(error);
+        else if(app.pixelsLoad?.error==='Stopped.')app.pixelsLoad=null;
+      });
+    };
+    const schedule=()=>{timer=setTimeout(()=>{if('requestIdleCallback' in window)idle=window.requestIdleCallback(run);else run();},250);};
+    const input=()=>{stop();controller=new AbortController();schedule();};
+    schedule();
+    document.addEventListener('pointerdown',input,true);document.addEventListener('keydown',input,true);
+    document.addEventListener('wheel',input,{capture:true,passive:true});
+    window.addEventListener('pagehide',stop);
+    return ()=>{stop();document.removeEventListener('pointerdown',input,true);document.removeEventListener('keydown',input,true);document.removeEventListener('wheel',input,true);window.removeEventListener('pagehide',stop);};
+  });
   const grainAreas = $derived((app.project?.areas ?? []).filter(a => (app.grains[a.id] ?? []).some(g => !g.artifact)));
   const loadedGrainAreas = $derived(grainAreas.filter(a => !!app.stitched[a.id]));
   const imagesReady = $derived(grainAreas.length > 0 && loadedGrainAreas.length === grainAreas.length && !app.loadingProject && (!app.remote || bundlePixels(app)) && !app.pixelsLoad);
   const hasGrains = $derived(grainAreas.length > 0);
   const geometryReady=$derived(hasGrains && !app.loadingProject && grainAreas.every(a=>!!app.stitched[a.id] || !!a.mosaic));
-  const previewReady=$derived(geometryReady && (imagesReady || !!printScreenSource(app)));
+  const previewReady=$derived.by(()=>{app.printSourceVersion;return geometryReady && (imagesReady || !!printScreenSource(app));});
 
   $effect(() => {
     const key = fingerprint(), ready = geometryReady, busy = app.busy;
@@ -513,6 +557,7 @@
   }
   async function generatePickList() {
     if (app.busy || !app.project || !pickStore || !pickPixelsReady) return;
+    try {await requirePublishedAreas(app,[...new Set(pickRows.flatMap(r=>r.grains.map(g=>g.area)).filter((id):id is string=>!!id))]);}catch(error){app.error=String(error);return;}
     const { liveIdle } = await import('../lib/actions');
     for (const id of new Set(pickRows.flatMap(r => r.grains.map(g => g.area)))) if (id) await liveIdle(id, app);
     const core = await app.core;
@@ -547,6 +592,9 @@
         stage('Waiting for image adjustments');
         const { liveIdle } = await import('../lib/actions');
         for (const id of stitchedIds) { await job.wait(liveIdle(id, app, () => { try { check(); return false; } catch { return true; } })); check(); }
+        if (sheetMode==='whole') {stage('Loading area images');await job.wait(requirePublishedAreas(app,[wholeArea]));}
+        stage('Checking saved image adjustments');
+        await job.wait(preparePublishedPrintTones(app));check();
         stage('Loading print settings');
         const core = await job.wait(session); engine=core; check();
         if (app.project) await job.wait(core.loadProject(JSON.stringify($state.snapshot(printProject(app.project, app.spots, app.printLabels)))));
@@ -567,7 +615,7 @@
         p.project = projectFile;
         // The print timestamp belongs to this result; the clock is not a cache input.
         p.printed = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-        const tones = $state.snapshot(app.tone) as Record<string, ToneParams>;
+        const tones = $state.snapshot(publishedPrintTones(app)) as Record<string, ToneParams>;
         const previousPlan = automaticPlan;
         const stored = app.project?.print_sheets !== undefined
           ? readPrintEdits($state.snapshot(app.project.print_sheets))
@@ -575,28 +623,35 @@
         const generationControls = controls();
         const generationKey = fingerprint(generationControls);
         const generationGeometry = geometryKey(generationControls);
-        const prepared=sheetMode==='grains' && app.project && style==='sheets'
-          ? await job.wait(printAhead(app).join(preparationKey(printProject(app.project,app.spots,app.printLabels),p,app.grains,app.tone))) : null;
+        const warmKey=app.project ? preparationKey(printProject(app.project,app.spots,app.printLabels),p,app.grains,publishedPrintTones(app)) : '';
+        const warmTask=style==='sheets' && sheetMode==='grains' ? takeWarmOpening(app,warmKey) : Promise.resolve(null);
+        void warmTask.then(value=>{let active=valid();try{job.check();}catch{active=false;}if(value && !active){value.screen.release();void value.core.printTask(value.result.job_id!,'cancel').catch(()=>{});}},()=>{});
+        let warmed:PreparedOpening|null=await job.wait(warmTask);
+        const warmPlan=warmed?.base;
+        if(warmed && warmed.result.plan.params.printed!==p.printed){warmed.screen.release();void core.printTask(warmed.result.job_id!,'cancel').catch(()=>{});warmed=null;}
+        const prepared=!warmed && sheetMode==='grains' && app.project && style==='sheets'
+          ? warmPlan ?? await job.wait(printAhead(app).join(preparationKey(printProject(app.project,app.spots,app.printLabels),p,app.grains,publishedPrintTones(app)))) : null;
         const preparedMeta=prepared ? await job.wait(core.sheetMeta()) : null;
         stage(sheetMode==='whole'?'Preparing whole-area sheet':'Planning print sheets');
-        const request: Promise<WholeResult | SheetResult> = sheetMode === 'whole'
+        const request: Promise<WholeResult | SheetResult> = warmed ? Promise.resolve(warmed.result) : sheetMode === 'whole'
           ? core.printWhole({ ...wholePrintOptions(p, { areaId: wholeArea, orientation, scale: wholeScale, grid }), ...(style === 'spots' ? { print_spots: $state.snapshot(app.spots), print_labels: $state.snapshot(app.printLabels), print_grains: $state.snapshot(app.grains[wholeArea] ?? []) } : {}) }, tones)
           : stored?.edits.length && previousPlan && p.template
-            ? core.printPlanRender({...$state.snapshot(previousPlan),params:{...p},print_spots:$state.snapshot(app.spots)}, [], $state.snapshot(app.grains), tones)
-            : prepared ? core.printPlanRender({...prepared,params:p,meta:preparedMeta!}, [], $state.snapshot(app.grains),tones)
-            : core.printSheets(p, $state.snapshot(app.grains) as Record<string, Grain[]>, tones);
+            ? core.printPlanRender({...$state.snapshot(previousPlan),params:{...p},print_spots:$state.snapshot(app.spots)}, [], app.grains, tones)
+            : prepared ? core.printPlanRender({...prepared,params:p,meta:preparedMeta!}, [], app.grains,tones)
+            : core.printSheets(p, app.grains, tones);
         const tracked = <T extends {job_id?:number}>(request: Promise<T>) => {
           void request.then(r=>{let active=valid();try{job.check();}catch{active=false;}if(r.job_id) { if(active) jobs.add(r.job_id); else void core.printTask(r.job_id,'cancel').catch(()=>{}); }},()=>{});
           return job.wait(request);
         };
         const r = await tracked(request); check();
+        if(warmed)warmedScreen=warmed.screen;
         if (!r) return;
         if ('ownership' in r) {
           r.plan = spotDisplay(r.plan, style === 'spots' || !!p.template && p.spots !== 'none', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
           app.ownership = r.ownership;
           whole = null;
-          const replayed = stored?.edits.length || style === 'spots'
-            ? await tracked(core.printPlanRender($state.snapshot(r.plan) as SheetPlan, (stored ?? []) as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, tones))
+          const replayed = !warmed && (stored?.edits.length || style === 'spots')
+            ? await tracked(core.printPlanRender($state.snapshot(r.plan) as SheetPlan, (stored ?? []) as Parameters<typeof core.printPlanRender>[1], app.grains, tones))
             : r;
           if (replayed !== r && r.job_id) { await core.printTask(r.job_id,'cancel').catch(()=>{}); jobs.delete(r.job_id); }
           check();
@@ -606,7 +661,7 @@
           if (replayed?.dropped?.length) history.rebase(replayed.dropped.map(d => d.index));
           savedDrops = replayed.dropped ?? [];
           refusedDrops = [];
-          automaticPlan = r.plan;
+          automaticPlan = warmed?.base ?? r.plan;
           pending = false;
           showSheets({ ...replayed, dropped: [] },core);
           if(replayed.job_id) jobs.delete(replayed.job_id);
@@ -624,16 +679,21 @@
         renderedDisplay = displayKey();
         renderedGeometry = generationGeometry;
         opening.attempted = generationKey;
-      } finally { for(const id of jobs) void engine?.printTask(id,'cancel').catch(()=>{}); if(valid()) opening.attempted = fingerprint(); if (app.cancelTask === stopOpening) app.cancelTask = previousCancel; }
+      } finally { warmedScreen?.release();warmedScreen=null;for(const id of jobs) void engine?.printTask(id,'cancel').catch(()=>{}); if(valid()) opening.attempted = fingerprint(); if (app.cancelTask === stopOpening) app.cancelTask = previousCancel; }
     });
+  }
+  async function outputPixels() {
+    const ids=sheets ? [...new Set(sheets.plan.strips.filter(s=>!s.hidden).map(s=>s.area))]
+      : whole ? [wholeArea] : params.area_ids.length ? params.area_ids : stitchedIds;
+    await requirePublishedAreas(app,ids);
   }
   async function registration() {
     if (exportBlocked) return;
     const exportResult = result, exportQuality = quality;
     let cancelled = false;
-    app.cancelTask = () => { cancelled = true; cancelQuality(); };
+    app.cancelTask = () => { cancelled = true; cancelQuality(); app.cancelPixelsLoad?.(); };
     try {
-      const ready = await app.run('Preparing registration', async progress => exportResult ? printExport(exportResult,exportQuality,progress,()=>cancelled || destroyed || stale || result !== exportResult) : null);
+      const ready = await app.run('Preparing registration', async progress => exportResult ? (await outputPixels(), printExport(exportResult,exportQuality,progress,()=>cancelled || destroyed || stale || result !== exportResult)) : null);
       const registration=ready?.summary?.registration ?? (!exportResult?.job_id ? (whole ?? sheets)?.registration : null);
       if(ready && registration && !cancelled && !destroyed && !stale) download(JSON.stringify(registration,null,1),registration.registration_file || registration.package+'_print_registration.json','application/json');
     } finally { app.cancelTask = null; }
@@ -643,6 +703,7 @@
     if (app.busy) return;
     const { liveIdle } = await import('../lib/actions');
     for (const id of stitchedIds) await liveIdle(id);
+    try {await requirePublishedAreas(app,params.area_ids.length ? params.area_ids : stitchedIds);}catch(error){app.error=String(error);return;}
     const core = await app.core;
     if (app.project) await core.loadProject(JSON.stringify($state.snapshot(printProject(app.project, app.spots, app.printLabels))));
     const p = $state.snapshot(params) as LayoutParams;
@@ -652,7 +713,7 @@
     const generationControls = controls();
     const generationKey = fingerprint(generationControls);
     const r = await app.run('Laying out pages', () =>
-      core.layout(p, $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.spots) as Spot[], $state.snapshot(app.labels) as Label[], $state.snapshot(app.tone) as Record<string, ToneParams>),
+      core.layout(p, app.grains, $state.snapshot(app.spots) as Spot[], $state.snapshot(app.labels) as Label[], $state.snapshot(publishedPrintTones(app)) as Record<string, ToneParams>),
     );
     if (!r) return;
     replacePages(r.pages);
@@ -668,9 +729,10 @@
     const exportResult = result, exportQuality = quality;
     const core = await app.core;
     let cancelled = false;
-    app.cancelTask = () => { cancelled = true; cancelQuality(); };
+    app.cancelTask = () => { cancelled = true; cancelQuality(); app.cancelPixelsLoad?.(); };
     try {
       await app.run('Exporting PDF', async progress => {
+        await outputPixels();
         const source = await printExport(exportResult!,exportQuality,progress,()=>cancelled || destroyed || stale || result !== exportResult);
         const bytes = source.quality ? await source.quality.pdf(progress,()=>cancelled || destroyed || stale || result !== exportResult,outputPaper()) : await core.pdf(await core.paperOutput(source.pages,outputPaper()));
         if (cancelled || destroyed || stale) throw new Error('cancelled');
@@ -686,10 +748,11 @@
     printDocument = undefined;
     const exportResult = result, exportQuality = quality;
     let cancelled = false;
-    app.cancelTask = () => { cancelled = true; cancelQuality(); };
+    app.cancelTask = () => { cancelled = true; cancelQuality(); app.cancelPixelsLoad?.(); };
     try {
       const core = await app.core;
       const pages = await app.run('Preparing print quality', async progress => {
+        await outputPixels();
         return (await printExport(exportResult!,exportQuality,progress,()=>cancelled || destroyed || stale || result !== exportResult)).pages;
       });
       if (!pages || cancelled || destroyed || stale) return;
@@ -1026,14 +1089,14 @@
     <div class="preview-paper">
     {#if sheets && automaticPlan && editorControls && isSheetsStyle(style) && sheetMode === 'grains'}
 
-        <StripEditor placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
+        <StripEditor placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
 
     {/if}
-    {#if result && urls[pageIdx] && !stripEditing}
+    {#if result && visibleUrl && !stripEditing}
       {@const pw = result.paper_mm[0] * PX_PER_MM}
       {@const ph = result.paper_mm[1] * PX_PER_MM}
       <PanZoom bind:this={panzoom} w={pw} h={ph} fitKey={result.paper_mm.join(',')} label="Page preview">
-        <PrintPage class="page" src={urls[pageIdx]} alt="Page {pageIdx + 1}" width={pw} height={ph} data-testid="page" />
+        <PrintPage class="page" src={visibleUrl} alt="Page {pageIdx + 1}" width={pw} height={ph} data-testid="page" />
         {#if style === 'spots' && moveLabels}
           <SpotLabelOverlay report={visibleLabelReports.find(p => p.sheet === pageIdx + 1)} paper={result.paper_mm} pixelsPerMM={PX_PER_MM} onpin={savePin} />
         {/if}

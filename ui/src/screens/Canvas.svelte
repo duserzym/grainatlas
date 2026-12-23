@@ -11,12 +11,11 @@
   import StatusChip from '../lib/ui/StatusChip.svelte';
   import ImageEditPanel, { type ImageTool } from '../components/ImageEditPanel.svelte';
   import PixelsLoading from '../components/PixelsLoading.svelte';
-  import { loadPublishedPixels } from '../lib/published-pixels';
+  import { publishedAreaReady, requirePublishedAreas } from '../lib/published-pixels';
   import ImageEditOverlay from '../components/ImageEditOverlay.svelte';
   import { areaImageEdits, imagePointVisible, levelsLut, overviewHistogram, pointBounds, inverseAffine, storeImageEdits, type Point } from '../lib/image-edits';
   import type { AreaImageEdits } from '../lib/core/types';
   import { oversightSession } from '../lib/oversight';
-  import { bundlePixels } from '../lib/bundle-tone';
   // Canvas screen: the infinite canvas with grains and spots.
   // Pointer-first: navigate with trackpad or mouse, click to place, drag a spot
   // to move it, use the size input to resize, double-click its name to rename;
@@ -188,9 +187,9 @@
   // Server tiles already contain the raw display tone. Load their source and
   // adopt its hash-bound overlay before exposing editable tone controls.
   $effect(() => {
-    if (editImage && app.remote && !ro && !bundlePixels(app)) {
+    if (editImage && app.remote && !ro && !publishedAreaReady(current(),app.areaId)) {
       const state = current();
-      untrack(() => { if (!state.pixelsLoad) void loadPublishedPixels(state); });
+      untrack(() => { if (state.areaId) void requirePublishedAreas(state,[state.areaId]).catch(error=>{state.error=String(error);}); });
     }
   });
   let publicationOpen = $state(false);
@@ -538,8 +537,8 @@
 
   /** A bundle from a server shown read-only; `noPixels`: no stitched mosaic in the core (server tiles). */
   const ro = $derived(app.readOnly);
-  const noPixels = $derived(!!app.remote && !bundlePixels(app));
-  const tiles = $derived(app.remote && app.remoteTiles ? app.remoteTiles : core);
+  const noPixels = $derived(!publishedAreaReady(current(),areaId));
+  const tiles = $derived(app.remote && app.remoteTiles && noPixels ? app.remoteTiles : core);
   const areaView = $derived(canvasArea(areaId, app.project?.areas ?? [], app.stitched));
   const area = $derived(areaView.area);
   const mosaic = $derived(areaView.mosaic);
@@ -600,7 +599,7 @@
   });
   let before=$state(false), showClipping=$state(false), gpu=$state(false);
   $effect(() => {
-    const id = areaId; app.bundle; app.loadingProject; app.storedCopy;
+    const id = areaId; app.bundle; app.publishedAreas; app.loadingProject; app.storedCopy;
     const editable = !app.readOnly && app.screen === 'canvas';
     const defaultTone = app.toneState.default;
     if (id && editable && defaultTone) untrack(() => app.pinTone(id));
@@ -736,7 +735,7 @@
   let addBox = $state<{ start: Point; end: Point } | null>(null);
   let spotAfterGrain = $state<{ area: string; id: string } | null>(null);
   let thenSpot = $state(appStorage.getItem('grainatlas.add-grain-spot') === 'true');
-  const addNeedsPixels = $derived(noPixels || !!app.remote && !app.bundle?.[areaId ?? ''] || !mosaic || !Number.isFinite(umPerPx));
+  const addNeedsPixels = $derived(noPixels || !!app.remote && !(app.bundle?.[areaId ?? ''] ?? app.publishedAreas[areaId ?? '']) || !mosaic || !Number.isFinite(umPerPx));
   const effectiveAddMode = $derived(addNeedsPixels ? 'draw' : addMode);
   const addModeOptions = $derived([
     { value: 'click', label: 'Click', testid: 'add-mode-click', disabled: addNeedsPixels, title: addNeedsPixels ? 'Click needs image pixels. Use Draw.' : 'Click' },
@@ -2701,7 +2700,7 @@
     {#if !isViewer}
     {#if editImage}
       <aside class="glass side image-editor" data-ui data-mount-inset-right aria-label="Edit image controls">
-        {#if app.remote && !bundlePixels(app)}
+        {#if noPixels}
           <PixelsLoading />
         {:else}
         <ImageEditPanel edits={imageEdits} bind:tool={imageTool} bind:radius={brushRadius} hist={rawImageHist} tone={app.tone[areaId]??app.params[areaId].tone} lut={imageLut} bind:more={app.layout.toneMore} bind:before bind:showClipping {gpu} autoDisabled={!!app.busy||!mosaic} autoTone={()=>void autoTone(areaId)} toneStart={()=>app.checkpoint()} toneEnd={(carry=true)=>app.rememberTone(areaId,carry)} leftOff={cropExcluded.size} registered={cropRegistered} canUndo={app.canUndo} canRedo={app.canRedo} change={changeImage} undo={()=>app.undo()} redo={()=>app.redo()} close={()=>{editImage=false;imageTool=null;polygonPoints=[];}} finishPolygon={finishImagePolygon} polygonCount={polygonPoints.length} readOnly={ro} />

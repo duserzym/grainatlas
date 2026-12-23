@@ -1,6 +1,7 @@
 import { untrack } from 'svelte';
 import { toneWork } from './tone-work';
 import { readProjectTone, projectToneUI, displayTone, hasDisplayTone, toneApplication, toneOutliers, type ToneScope, type ProjectToneState } from './project-tone';
+import {printAhead,cancelWarmOpening} from './print-ahead';
 import { neutralTone } from './bundle-tone';
 import { nextSpotDiameter } from './spot-size';
 import { stitchSettingsChanged, type StitchSource } from './stitch-state';
@@ -225,9 +226,18 @@ class AppState {
     return toneApplication(this.project?.areas ?? [], this.tone, this.toneState, id, scope);
   }
   applyTone(id: string, scope: ToneScope, confirmed = false): boolean {
-    if (this.readOnly || this.loadingProject || this.storedCopy || this.remote && !this.bundle) return false;
+    if (this.readOnly || this.loadingProject || this.storedCopy || this.remote && !(this.bundle?.[id] || this.publishedAreas[id])) return false;
     const plan = this.toneApplication(id, scope);
     if (!plan?.changed.length || plan.overwrite && !confirmed) return false;
+    if(this.remote && plan.changed.some(target=>!(this.bundle?.[target] || this.publishedAreas[target]))) {
+      const atlas=this.remote.atlas,project=this.project?.uuid,key=JSON.stringify(displayTone(plan.tone));
+      void import('./published-pixels').then(({requirePublishedAreas})=>requirePublishedAreas(this,plan.changed)).then(()=>{
+        if(this.remote?.atlas!==atlas || this.project?.uuid!==project || this.readOnly)return;
+        if(JSON.stringify(displayTone(this.tone[id] ?? neutralTone()))!==key)throw new Error('Tone changed while loading images. Apply it again.');
+        this.applyTone(id,scope,confirmed);
+      }).catch(error=>{this.error=String(error);});
+      return false;
+    }
     this.checkpoint();
     const display = displayTone($state.snapshot(plan.tone)), own = new Set(this.toneState.own);
     for (const target of plan.changed) {
@@ -258,7 +268,7 @@ class AppState {
   /** Reviewing an editable image pins its effective tone without an edit or sync event. */
   pinTone(id: string): boolean {
     if (this.readOnly || this.loadingProject || this.storedCopy || !this.project?.areas.some(a=>a.id===id)
-      || !this.toneState.default || this.toneState.own.includes(id) || this.remote && !this.bundle?.[id]) return false;
+      || !this.toneState.default || this.toneState.own.includes(id) || this.remote && !(this.bundle?.[id] || this.publishedAreas[id])) return false;
     const tone = { ...($state.snapshot(this.tone[id] ?? this.params[id]?.tone) ?? neutralTone()), ...displayTone($state.snapshot(this.toneState.default)) };
     this.tone[id] = tone;
     this.toneState.own.push(id);
@@ -278,7 +288,7 @@ class AppState {
   refreshInheritedTone() {
     for (const a of this.project?.areas ?? []) {
       if (!this.toneState.own.includes(a.id))
-        this.tone[a.id] = { ...($state.snapshot(this.tone[a.id] ?? this.params[a.id]?.tone) ?? neutralTone()), ...displayTone(this.toneState.default ?? neutralTone()) };
+        this.tone[a.id] = { ...($state.snapshot(this.tone[a.id] ?? (this.remote ? neutralTone() : this.params[a.id]?.tone)) ?? neutralTone()), ...displayTone(this.toneState.default ?? neutralTone()) };
     }
   }
   clearToneDefault() {
@@ -365,6 +375,9 @@ class AppState {
   /** A published bundle opened from a server (pixels from its tiles); null for local projects. */
   remote = $state<import('./remote').Remote | null>(null);
   bundle = $state<BundleSources | null>(null);
+  /** Exact resident sources; partial readiness is never whole-bundle readiness. */
+  publishedAreas = $state<BundleSources>({});
+  printSourceVersion = $state(0);
   remoteTiles: import('./remote').RemoteTiles | null = null;
   pixelsLoad = $state<{ done: number; total: number; error: string | null } | null>(null);
   cancelPixelsLoad = $state<(() => void) | null>(null);
@@ -668,7 +681,7 @@ class AppState {
     const p = $state.snapshot(record) as Project;
     // Segmentation controls are UI-held until the next run; save edits immediately too.
     for (const a of p.areas) {
-      if(this.tone[a.id]) a.params.tone=$state.snapshot(this.tone[a.id]);
+      if(this.tone[a.id] && (!this.remote || this.bundle?.[a.id] || this.publishedAreas[a.id])) a.params.tone=$state.snapshot(this.tone[a.id]);
       const segment = this.params[a.id]?.segment;
       if (segment) a.params.segment = { ...$state.snapshot(segment), signal: segment.signal ?? null };
     }
@@ -683,7 +696,16 @@ class AppState {
       tone: (this.project.grainatlas_ui as { tone?: unknown } | undefined)?.tone,
       bundle_tone: (this.project.grainatlas_ui as { bundle_tone?: unknown } | undefined)?.bundle_tone,
     } }) as unknown as Project;
-    saveBundleTones(p, $state.snapshot(this.bundle), $state.snapshot(this.params), $state.snapshot(this.tone), adopted);
+    saveBundleTones(p, $state.snapshot(this.bundle ?? (Object.keys(this.publishedAreas).length ? this.publishedAreas : null)), $state.snapshot(this.params), $state.snapshot(this.tone), adopted);
+    if(this.remote && !this.bundle) {
+      // An inherited display can be changed before its area is resident. Keep
+      // baked publication values in the record; tone_defaults carries that edit.
+      const ui=p.grainatlas_ui as {tone:Record<string,ToneParams>};
+      const raw=(adopted.grainatlas_ui as {tone?:Record<string,ToneParams>})?.tone ?? {};
+      for(const a of p.areas)if(!this.publishedAreas[a.id]) {
+        if(Object.hasOwn(raw,a.id))ui.tone[a.id]=raw[a.id];else delete ui.tone[a.id];
+      }
+    }
     return p;
   }
 
@@ -857,6 +879,8 @@ class Tabs {
     if (i < 0) return;
     const [t] = this.list.slice(i, i + 1);
     printCache.clearOwner(t.id, true);
+    printAhead(t).clear();cancelWarmOpening(t,true);
+    t.cancelPixelsLoad?.();
     t.stopNumbering();
     t.sync.dispose();
     const list = this.list.filter((x) => x.id !== id);

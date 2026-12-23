@@ -28,10 +28,12 @@ const source = `
 import { readPrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
 import { printProject } from '${new URL('./print-project.ts', import.meta.url).href}';
 import { PrintOpening } from '${new URL('./print-opening.ts', import.meta.url).href}';
-import { printAhead,preparationKey } from '${new URL('./print-ahead.ts', import.meta.url).href}';
+import { printAhead,preparationKey,takeWarmOpening } from '${new URL('./print-ahead.ts', import.meta.url).href}';
+import {publishedPrintTones,preparePublishedPrintTones} from '${new URL('./published-print.ts', import.meta.url).href}';
+import {requirePublishedAreas} from '${new URL('./published-pixels.ts', import.meta.url).href}';
 import { spotDisplay } from '${new URL('./print-labels.ts', import.meta.url).href}';
 export function createLayout(app, initial) {
-  let screen=null,screenRetry=0;let sheet=$state(initial), sheets, whole, result, automaticPlan, pending=false, stale=false, savedDrops=[], refusedDrops=[], pageIdx=0, madeWith='', madeControls, renderedDisplay='', renderedGeometry='';
+  let screen=null,screenRetry=0,warmedScreen=null;let sheet=$state(initial), sheets, whole, result, automaticPlan, pending=false, stale=false, savedDrops=[], refusedDrops=[], pageIdx=0, madeWith='', madeControls, renderedDisplay='', renderedGeometry='';
   const sheetMode='grains', style='sheets', stitchedIds=['a'], spotText='15,20,25,30,35,50', history=new StripHistory();
   const opening=new PrintOpening(), destroyed=false, stopOpening=()=>opening.cancel();
   const controls=()=>({sheet}), fingerprint=()=>'', geometryKey=()=>'', displayKey=()=>'';
@@ -236,7 +238,7 @@ test('a superseded display refresh releases its reply without a stale global err
   const app={busy:null,core:Promise.resolve(core),project:{sample_metadata:{}},spots:[],printLabels:{},grains:{},tone:{},error:null};
   const harness=new Function('app',`let destroyed=false,pending=false,result={},style='sheets',sheetMode='grains',automaticPlan={meta:{sample_metadata:{}},params:{}},renderedGeometry='',displayRequest=0,sheet={spots:'placed',spot_names:'full',grain_labels:false},history={count:0};
     const isSheetsStyle=()=>true,geometryKey=()=>'',displayKey=()=>'',controls=()=>({}),fingerprint=()=>'',spotDisplay=p=>p,readItems=()=>null,readPrintEdits=()=>null,showSheets=()=>{throw Error('installed stale reply');};
-    const $state={snapshot:v=>v};${action}return {run:refreshLabels,leave:()=>destroyed=true};`)(app);
+    const publishedPrintTones=state=>state.tone;const $state={snapshot:v=>v};${action}return {run:refreshLabels,leave:()=>destroyed=true};`)(app);
   const running=harness.run();await Promise.race([running,started]);assert.equal(entered,true,app.error);harness.leave();resolve({job_id:7});await running;
   assert.deepEqual(cancelled,[[7,'cancel']]);assert.equal(app.error,null);
 });

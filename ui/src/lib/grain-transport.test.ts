@@ -64,3 +64,20 @@ it('areas with no detections yet preserve undefined/null fields and key order on
     }
   }
 });
+
+it('reuses compact outlines across operations without detached buffers or repeated vertex walks',()=>{
+  const sender=new GrainTransport(),receiver=new WorkerGrains(),{grains}=screenPerformanceMount();
+  let visits=0;
+  for(const g of Object.values(grains).flat()) {const polygon=g.polygon_um;Object.defineProperty(g,'polygon_um',{enumerable:true,get(){visits++;return polygon;}});}
+  // Functions are not cloneable: clone only the protocol, as the real adapter does.
+  for(const op of ['ownership','printSheets','printPlanRender']) {
+    const message=sender.prepare(op,{grains});
+    const wire=structuredClone({args:message.args,outlines:message.grainOutlines},{transfer:message.transfers});
+    const result=receiver.receive(op,wire.args,message.grainKeys,wire.outlines);message.commit();
+    expect(JSON.stringify(result)).toBe(JSON.stringify({grains}));
+    if(op==='ownership')visits=0;
+    else { // JSON above deliberately reads original polygons; exclude that reference encoding.
+      expect(visits).toBe(2200);visits=0;
+    }
+  }
+});

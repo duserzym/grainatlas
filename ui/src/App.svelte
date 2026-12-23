@@ -1,8 +1,8 @@
 <script lang="ts">
   import { processingTone } from './lib/tone-table';
   import { installToneEvents, toneWork } from './lib/tone-work';
-  import { bundlePixels } from './lib/bundle-tone';
-  import { loadPublishedPixels } from './lib/remote';
+  import { installPublishedPrintSource } from './lib/published-print';
+  import { publishedAreaReady } from './lib/published-pixels';
   import { screenEnabled } from './lib/screens';
   import { grainNumber } from './lib/grain-lineage';
   import { onMount, tick, untrack } from 'svelte';
@@ -25,7 +25,7 @@
   import PrintAhead from './components/PrintAhead.svelte';
   import Settings from './screens/Settings.svelte';
   import Busy from './components/Busy.svelte';
-  import PixelsLoading from './components/PixelsLoading.svelte';
+  import PixelsLoading from './components/PublishedPixelsProgress.svelte';
   import ScaleDialog from './components/ScaleDialog.svelte';
   import SyncChip from './components/SyncChip.svelte';
   import SyncDetails from './components/SyncDetails.svelte';
@@ -162,15 +162,16 @@
   }
 
   $effect(() => {
-    if (app.remote && !app.readOnly && !app.bundle && (app.screen === 'area' || app.screen === 'layout')) {
-      const state = current();
-      untrack(() => { if (!state.pixelsLoad) void loadPublishedPixels(state); });
-    }
     if (!app.remote || app.readOnly) {
       const state = current();
       untrack(() => { state.cancelPixelsLoad?.(); state.pixelsLoad = null; });
     }
     if (app.remote && app.readOnly && (app.screen === 'area' || app.screen === 'layout')) app.screen = 'canvas';
+  });
+
+  $effect(() => {
+    const state=current(); state.remote?.atlas; state.readOnly; state.project?.uuid;
+    return untrack(()=>installPublishedPrintSource(state));
   });
 
   // Hash routing (#/canvas) so the build works from file://, any static host and Tauri.
@@ -189,17 +190,18 @@
   // any screen, Auto and Reset included) re-renders its mosaic live.
   // (Per tab: two projects can have areas of the same id.)
   $effect(() => {
-    if (app.loadingProject || app.readOnly || (app.remote && !bundlePixels(app))) return;
+    if (app.loadingProject || app.readOnly) return;
     const liveKeys = app.liveKeys;
     for (const id of Object.keys(liveKeys)) if (!app.stitched[id]) delete liveKeys[id];
     for (const id of Object.keys(app.stitched)) {
+      if (app.remote && !app.bundle?.[id] && !app.publishedAreas?.[id]) continue;
       // First sight of a stitched area: compare with what the core used (a change made while
       // the stitch ran must not be lost).
       if (liveKeys[id] === undefined) {
         const used = app.project?.areas.find((a) => a.id === id)?.params;
-        liveKeys[id] = app.bundle?.[id] ? liveKey(app.params[id], processingTone(app.tone[id]), app.grains[id]) : used ? liveKey(used, processingTone(used.tone), app.grains[id]) : '';
+        liveKeys[id] = (app.bundle?.[id] ?? app.publishedAreas?.[id]) ? liveKey(app.params[id], processingTone(app.tone[id]), app.grains[id], true) : used ? liveKey(used, processingTone(used.tone), app.grains[id], true) : '';
       }
-      const key = liveKey(app.params[id], processingTone(app.tone[id]), app.grains[id]);
+      const key = liveKey(app.params[id], processingTone(app.tone[id]), app.grains[id], true);
       if (key !== liveKeys[id]) {
         liveKeys[id] = key;
         liveChanged(id);
@@ -209,8 +211,8 @@
 
   onMount(() => installToneEvents(document, window, flushWrites));
   $effect(() => {
-    if (!bundlePixels(app)) return;
     const state = current(), id = app.areaId;
+    if (!state.remote || !publishedAreaReady(state,id)) return;
     const tone = id ? state.tone[id] : null;
     if (!id || !tone) return;
     $state.snapshot(tone); // Track one small record, never serialize the mount on input.

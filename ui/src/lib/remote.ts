@@ -80,10 +80,10 @@ export interface Remote {
 export class RemoteTiles {
   constructor(private r: Remote) {}
 
-  async pyramidTile(areaId: string, level: number, col: number, row: number): Promise<RawImage> {
+  async pyramidTile(areaId: string, level: number, col: number, row: number, signal?: AbortSignal): Promise<RawImage> {
     const area = this.r.atlas.areas.find((a) => a.id === areaId);
     if (!area) throw new Error(`no area ${areaId}`);
-    const bytes = await publishedFile(this.r, `${area.path}/${level}/${col}_${row}.webp`);
+    const bytes = await publishedFile(this.r, `${area.path}/${level}/${col}_${row}.webp`, signal);
     return decodeTile(bytes);
   }
 }
@@ -219,6 +219,7 @@ async function showBundle(app: AppState, r: { atlas: AtlasJson; project: Project
   app.clearHistory(); app.viewMode = false; app.draftHere = null;
   app.bundle = null;
   app.remote = remote;
+  app.publishedAreas = {};
   app.remoteTiles = new RemoteTiles(remote);
   app.pkg = null;
   app.params = {};
@@ -299,6 +300,7 @@ export async function editCopy(app: AppState = current()) {
   const core = await app.core;
   const ok = await app.run('Making a local copy', async () => {
     await core.blank(p.package.name);
+    app.publishedAreas = {}; // The new engine session has no resident areas.
     const { grainatlas_ui: _ui, ...record } = p as Project & { grainatlas_ui?: unknown };
     await core.loadProject(JSON.stringify(record));
     return true;

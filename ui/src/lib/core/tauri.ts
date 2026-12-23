@@ -1,3 +1,4 @@
+import {ImmutableGrainJson} from './transport';
 import { nativeItems, nativeFonts } from '../page-items/adapter';
 import { flushWrites } from '../deferred-writes';
 import { canWrite } from '../presentation';
@@ -42,6 +43,7 @@ export function setSaveTab(tab: number) {
 
 export class TauriCore implements Core {
   readonly kind = 'tauri' as const;
+  private grainJson=new ImmutableGrainJson();
   private onProgress: ((p: Progress) => void) | null = null;
   private unlisten: Promise<() => void>;
 
@@ -139,7 +141,7 @@ export class TauriCore implements Core {
     return JSON.parse(await this.call<string>('auto_params', { areaId, params: JSON.stringify(params) }));
   }
   async setGrains(areaId: string, grains: Grain[]): Promise<void> {
-    await this.call('set_grains', { areaId, grains: JSON.stringify(grains) });
+    await this.call('set_grains', { areaId, grains: this.grainJson.area(grains) });
   }
   async defaultParams(): Promise<AreaParams> {
     return JSON.parse(await this.call<string>('default_params'));
@@ -199,7 +201,7 @@ export class TauriCore implements Core {
     return JSON.parse(await this.call<string>('check_project', { project: JSON.stringify(project), labels: JSON.stringify(labels) }));
   }
   async exportSpots(spots: Spot[], grains: Record<string, Grain[]>, format: 'csv' | 'geojson'): Promise<string> {
-    return this.call<string>('export_spots', { spots: JSON.stringify(spots), grains: JSON.stringify(grains), format });
+    return this.call<string>('export_spots', { spots: JSON.stringify(spots), grains: this.grainJson.map(grains), format });
   }
   async setLink(mountId: string | null, samples: Record<string, string>): Promise<void> {
     await this.call('set_link', { mountId: mountId ?? '', samples: JSON.stringify(samples) });
@@ -226,7 +228,7 @@ export class TauriCore implements Core {
     return bytes(await this.call<ArrayBuffer>('export_png', { areaId, tone: JSON.stringify(tone) }));
   }
   async layout(params: LayoutParams, grains: Record<string, Grain[]>, spots: Spot[], labels: Label[], tone: Record<string, ToneParams>): Promise<LayoutResult> {
-    return JSON.parse(await this.call<string>('layout', { params: JSON.stringify(params), grains: JSON.stringify(grains), spots: JSON.stringify(spots), labels: JSON.stringify(labels), tone: JSON.stringify(tone) }));
+    return JSON.parse(await this.call<string>('layout', { params: JSON.stringify(params), grains: this.grainJson.map(grains), spots: JSON.stringify(spots), labels: JSON.stringify(labels), tone: JSON.stringify(tone) }));
   }
   async register(pairs: [[number, number], [number, number]][]) {
     return JSON.parse(await this.call<string>('register', { pairs: JSON.stringify(pairs) }));
@@ -275,7 +277,7 @@ export class TauriCore implements Core {
     return this.call<string | null>('save_project', { project: JSON.stringify(project), ask: false, dir });
   }
   async ownership(grains: Record<string, Grain[]>): Promise<Ownership> {
-    return JSON.parse(await this.call<string>('ownership', { grains: JSON.stringify(grains) }));
+    return JSON.parse(await this.call<string>('ownership', { grains: this.grainJson.map(grains) }));
   }
   private printClosed = false;
   private printParser: Worker | null = null;
@@ -315,14 +317,14 @@ export class TauriCore implements Core {
   async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { return nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args), plan, data, sheet); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { return nativeFonts((op,args)=>this.call<string | ArrayBuffer>(op,args)); }
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult> {
-    return this.printResult('print_plan_render', { plan: JSON.stringify(plan), edits: JSON.stringify(edits), grains: JSON.stringify(grains), tone: JSON.stringify(tone) });
+    return this.printResult('print_plan_render', { plan: JSON.stringify(plan), edits: JSON.stringify(edits), grains: this.grainJson.map(grains), tone: JSON.stringify(tone) });
   }
   async printBandImage(areaId: string, mosaicRectUm: SheetRect, tone: Record<string, ToneParams>): Promise<Uint8Array> {
     return bytes(await this.call<ArrayBuffer>('print_band_image', { areaId, mosaicRectUm, tone: JSON.stringify(tone) }));
   }
 
   async printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits): Promise<SheetResult> {
-    return this.printResult('print_sheets', { params: JSON.stringify(params), grains: JSON.stringify(grains), tone: JSON.stringify(tone), edits: edits ? JSON.stringify(edits) : null });
+    return this.printResult('print_sheets', { params: JSON.stringify(params), grains: this.grainJson.map(grains), tone: JSON.stringify(tone), edits: edits ? JSON.stringify(edits) : null });
   }
 }
 

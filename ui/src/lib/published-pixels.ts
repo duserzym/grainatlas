@@ -5,14 +5,16 @@ import { bundlePixels, isNeutral, overlayFor, type BundleSources } from './bundl
 import { publishedFile, registerPublishedReader } from './published-files.ts';
 import type { Remote } from './remote';
 import type { AppState } from './store.svelte';
-import type { MosaicJson } from './core/types';
+import type { Grain, MosaicJson } from './core/types';
 
 export interface PublishedFullArea { kind: 'full'; areaId: string; mosaic: MosaicJson }
 export type FullAreaReady = (event: PublishedFullArea) => void | Promise<void>;
 
 // One background load per tab, independent of the modal task runner.
-const loading = new WeakMap<AppState, { remote: Remote; promise: Promise<boolean>; cancel: () => void; listeners: Set<FullAreaReady> }>();
-export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Promise<boolean> {
+const loading = new WeakMap<AppState, { remote: Remote; promise: Promise<boolean>; cancel: () => void; listeners: Set<FullAreaReady>; selective: boolean; cancelled: () => boolean }>();
+const lastDemand=new WeakMap<AppState,{atlas:Remote['atlas'];areas?:readonly string[]}>();
+export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaIds?: readonly string[], signal?:AbortSignal): Promise<boolean> {
+  if(signal?.aborted)return Promise.resolve(false);
   if (bundlePixels(app)) {
     if (!onArea) return Promise.resolve(true);
     return (async () => {
@@ -25,26 +27,44 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
   const remote = app.remote;
   const pending = loading.get(app);
   if (pending) {
-    if (pending.remote.atlas === remote.atlas) { if (onArea) pending.listeners.add(onArea); return pending.promise; }
+    if (pending.remote.atlas === remote.atlas) {
+      if (onArea) pending.listeners.add(onArea);
+      if (!areaIds && !pending.selective) return pending.promise;
+      return pending.promise.then(ok => {
+        if(signal?.aborted)return false;
+        if(!ok && !pending.cancelled())return false;
+        if(ok && (areaIds ? areaIds.every(id=>app.publishedAreas?.[id]) : bundlePixels(app)))return true;
+        return loadPublishedPixels(app,onArea,areaIds,signal);
+      });
+    }
     pending.cancel();
-    return pending.promise.then(() => loadPublishedPixels(app, onArea));
+    return pending.promise.then(() => loadPublishedPixels(app, onArea, areaIds,signal));
   }
   const listeners = new Set<FullAreaReady>(onArea ? [onArea] : []);
-  const project = app.fullProject()!;
+  lastDemand.set(app,{atlas:remote.atlas,areas:areaIds?[...areaIds]:undefined});
+  // Image acquisition is background work, never a reason to finish a gesture
+  // or flush a pending edit in another control.
+  const project = app.fullProject(false)!;
+  const available = app.publishedAreas ?? {};
+  if (areaIds?.some(id => !remote.atlas.areas.some(a => a.id === id))) {
+    app.pixelsLoad = {done:0,total:0,error:'A requested published area is missing from the bundle.'};
+    return Promise.resolve(false);
+  }
   const controller = new AbortController();
   const sameProject = () => app.remote?.atlas === remote.atlas && app.remote?.server === remote.server && app.remote?.projectId === remote.projectId && !app.readOnly;
   function check() {
     controller.signal.throwIfAborted();
     if (!sameProject()) { controller.abort(); throw new Error('Published image loading stopped.'); }
   }
-  const cancel = () => controller.abort();
+  let cancelled=false;
+  const cancel = () => {cancelled=true;controller.abort();};
   app.cancelPixelsLoad = cancel;
   const tile = remote.atlas.tile_size;
-  const areas = [...remote.atlas.areas].sort((a, b) => Number(b.id === app.areaId) - Number(a.id === app.areaId));
+  const areas = [...remote.atlas.areas].filter(a => !areaIds || areaIds.includes(a.id)).sort((a, b) => Number(b.id === app.areaId) - Number(a.id === app.areaId));
   const initialDisplay = new Map(areas.map(area => [area.id, JSON.stringify(app.tone[area.id])]));
   const total = areas.reduce((n, area) => n + Math.ceil(area.w / tile) * Math.ceil(area.h / tile), 0);
   app.pixelsLoad = { done: 0, total, error: null };
-  const earlyGrains = new Map<string, string>();
+  const earlyGrains = new Map<string, Grain[]>();
   const delivered = new Map<FullAreaReady, Set<string>>();
   const emit = async (areaId: string, mosaic: MosaicJson, changed = false) => {
     for (const listener of listeners) {
@@ -60,7 +80,12 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
       check();
       const sources: BundleSources = {};
       const mosaics: typeof app.stitched = {};
-      await decodePublishedAreas(publishedManifests(areas.map(({ id, path, w, h, mosaic_sha256 }) => ({ id, path, w, h, sha256: mosaic_sha256 })), tile, remote.atlas.files), tile, async path => {
+      for (const area of areas) if (available[area.id]) {
+        sources[area.id] = available[area.id];
+        mosaics[area.id] = app.stitched[area.id];
+        if (app.pixelsLoad) app.pixelsLoad.done += Math.ceil(area.w / tile) * Math.ceil(area.h / tile);
+      }
+      await decodePublishedAreas(publishedManifests(areas.filter(a => !available[a.id]).map(({ id, path, w, h, mosaic_sha256 }) => ({ id, path, w, h, sha256: mosaic_sha256 })), tile, remote.atlas.files), tile, async path => {
         check();
         const bytes = await publishedFile(remote, path, controller.signal);
         check();
@@ -77,8 +102,8 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
         sources[area.id] = { rawCurve: transportSnapshot(raw.params.tone), rawDisplay: transportSnapshot(rawDisplay), sha256: mosaic.sha256 };
         mosaics[area.id] = { ...app.stitched[area.id], mosaic };
         if (listeners.size) {
-          const grains = JSON.stringify(app.grains[area.id] ?? []);
-          await core.setGrains(area.id, JSON.parse(grains));
+          const grains = app.grains[area.id] ?? [];
+          await core.setGrains(area.id, grains);
           check();
           earlyGrains.set(area.id, grains);
           const overlay = overlayFor(project, area.id, mosaic.sha256);
@@ -91,8 +116,8 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
       // areas assembled early. Do this after all pixels arrive, before re-toning.
       for (const area of areas) {
         check();
-        const grains = JSON.stringify(app.grains[area.id] ?? []);
-        await core.setGrains(area.id, JSON.parse(grains));
+        const grains = app.grains[area.id] ?? [];
+        if(earlyGrains.get(area.id)!==grains)await core.setGrains(area.id, grains);
         check();
         const overlay = overlayFor(project, area.id, sources[area.id].sha256);
         const early = earlyGrains.get(area.id);
@@ -105,7 +130,7 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
         await new Promise<void>(resolve => setTimeout(resolve, 0));
       }
       check();
-      await core.setPackageDigest(remote.atlas.package.content_sha256, remote.atlas.package.content_files);
+      if (!areaIds || remote.atlas.areas.every(a=>available[a.id] || sources[a.id])) await core.setPackageDigest(remote.atlas.package.content_sha256, remote.atlas.package.content_files);
       check();
       for (const area of areas) if (listeners.size) await emit(area.id, mosaics[area.id].mosaic);
       for (const [id, source] of Object.entries(sources)) {
@@ -116,9 +141,11 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
         if (JSON.stringify(app.tone[id]) === initialDisplay.get(id)) app.tone[id] = overlay.display;
       }
       // The only readiness switch: never expose a partially loaded pixel bundle.
-      app.stitched = mosaics;
-      app.bundle = sources;
-      app.remoteTiles = null;
+      app.stitched = areaIds ? { ...app.stitched, ...mosaics } : mosaics;
+      app.publishedAreas = { ...available, ...sources };
+      const complete = remote.atlas.areas.every(a => app.publishedAreas[a.id]);
+      if (complete) app.bundle = app.publishedAreas;
+      if (complete) app.remoteTiles = null;
       // remoteTiles is not reactive. Refresh the remote reference so an already
       // mounted Canvas also switches its tile provider to the completed core.
       app.remote = { ...app.remote! };
@@ -141,7 +168,7 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
     if (app.cancelPixelsLoad === cancel) app.cancelPixelsLoad = null;
   });
   const unregister = registerPublishedReader(() => { cancel(); return promise; });
-  loading.set(app, { remote, promise, cancel, listeners });
+  loading.set(app, { remote, promise, cancel, listeners, selective: !!areaIds, cancelled:()=>cancelled });
   return promise;
 }
 
@@ -149,4 +176,50 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
 export async function cancelPublishedPixels(app: AppState): Promise<void> {
   const pending = loading.get(app);
   if (pending) { pending.cancel(); await pending.promise; }
+}
+
+/** Retry the failed request, retaining its exact area demand. */
+export function retryPublishedPixels(app:AppState):Promise<boolean> {
+  const demand=lastDemand.get(app);
+  if(!app.remote || demand?.atlas!==app.remote.atlas)return Promise.resolve(false);
+  return loadPublishedPixels(app,undefined,demand.areas);
+}
+
+/** Pixel tools name their area. A failed or cancelled read never looks ready. */
+export async function requirePublishedAreas(app: AppState, ids: readonly string[], signal?: AbortSignal): Promise<void> {
+  if (!app.remote) return;
+  signal?.throwIfAborted();
+  const missing = [...new Set(ids)].filter(id => !(app.bundle?.[id] || app.publishedAreas?.[id]));
+  if (!missing.length) return;
+  const unknown=missing.find(id=>!app.remote!.atlas.areas.some(area=>area.id===id));
+  if(unknown)throw new Error(`Published area ${unknown} is missing from the bundle.`);
+  const stop = () => app.cancelPixelsLoad?.();
+  signal?.addEventListener('abort', stop, {once:true});
+  try {
+    if (!await loadPublishedPixels(app, undefined, missing,signal)) throw new Error(app.pixelsLoad?.error ?? 'Published images could not be loaded.');
+    signal?.throwIfAborted();
+  } finally { signal?.removeEventListener('abort', stop); }
+}
+export function publishedAreaReady(app: Pick<AppState,'remote'|'readOnly'|'bundle'|'publishedAreas'>, id: string | null): boolean {
+  return !app.remote || !!id && !app.readOnly && !!(app.bundle?.[id] ?? app.publishedAreas?.[id]);
+}
+
+const remaining=new WeakMap<AppState,{promise:Promise<void>;signal?:AbortSignal}>();
+/** One area at a time after the sharp page; re-read priority at every boundary.
+ * Foreground requirePublishedAreas joins an in-flight area and does not restart. */
+export function loadRemainingPublished(app:AppState,priority:()=>readonly string[],signal?:AbortSignal):Promise<void> {
+  const prior=remaining.get(app);if(prior)return prior.signal?.aborted ? prior.promise.catch(()=>{}).then(()=>loadRemainingPublished(app,priority,signal)) : prior.promise;
+  const remote=app.remote;
+  if(!remote || app.readOnly)return Promise.resolve();
+  const promise=(async()=>{
+    while(app.remote?.atlas===remote.atlas && !app.readOnly) {
+      signal?.throwIfAborted();
+      const ids=[...new Set([...priority(),...remote.atlas.areas.map(a=>a.id)])];
+      const next=ids.find(id=>!app.publishedAreas?.[id]);
+      if(!next) {if(!bundlePixels(app) && !await loadPublishedPixels(app))throw new Error(app.pixelsLoad?.error??'Published images could not be loaded.');return;}
+      await requirePublishedAreas(app,[next],signal);
+      await new Promise<void>(resolve=>setTimeout(resolve,0));
+    }
+  })().finally(()=>{if(remaining.get(app)?.promise===promise)remaining.delete(app);});
+  remaining.set(app,{promise,signal});return promise;
 }
