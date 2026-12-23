@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {idlePrintNotices} from '../lib/print-notices';
   import { printPreview, focusPrintPreview } from '../lib/print-preview';
   import { printExport } from '../lib/print-export';
   import { defaultPrintSheet } from '../lib/print-defaults';
@@ -302,8 +303,9 @@
   let qualityCancelled = $state(false);
   const qualityState = $derived.by(() => { qualityRevision; return quality ? { running: quality.running, ready: quality.ready, next: quality.next, total: quality.total, error: quality.error } : null; });
   const fullSummary = $derived.by(()=>{qualityRevision;return quality?.summary;});
+  const stripNoticeStats=$derived.by(()=>{screenRevision;return screen?.stripStats;});
   const offBandNames = $derived((fullSummary?.spots_left_off ?? sheets?.plan.item_context?.spots_left_off ?? []).map(id=>app.spots.find(s=>s.id===id)?.name ?? id));
-  const labelReports = $derived(fullSummary?.registration.spot_labels ?? (whole ?? sheets)?.registration.spot_labels ?? []);
+  const labelReports = $derived.by(()=>{screenRevision;return fullSummary?.registration.spot_labels ?? (screen ? screen.reports : (whole ?? sheets)?.registration.spot_labels) ?? [];});
   const visibleLabelReports = $derived.by(()=>{screenRevision;return [...Array(result?.pages.length ?? 0).keys()].flatMap(i=>{const page=screen?.page(i);const report=page?.spot_page?.report ?? page?.report ?? labelReports.find(p=>p.sheet===i+1);return report?[report]:[];});});
   const labelOverlap = $derived(labelReports.reduce((sum, page) => sum + page.counts.still_overlapping, 0));
   const labelPinnedOverlap = $derived(labelReports.reduce((sum, page) => sum + (page.counts.pinned_overlapping ?? 0), 0));
@@ -491,6 +493,13 @@
     return ()=>{cancelled=true;owner.stop();};
   });
   $effect(() => screen?.subscribe(()=>screenRevision++));
+  const noticesPaused=$derived(!!screenState?.stopped || !!screenState?.error);
+  const sharpPageReady=$derived.by(()=>{screenRevision;return !!screen?.sharpReady(pageIdx);});
+  $effect(()=>{
+    screenRetry;
+    if(!screen || noticesPaused || !sharpPageReady || pending || app.busy || openingState.busy || !result)return;
+    return idlePrintNotices(screen,result.pages.length);
+  });
   $effect(()=>{
     screenRevision;
     if(!app.remote || bundlePixels(app) || app.readOnly || app.busy || !screen?.page(pageIdx))return;
@@ -932,7 +941,7 @@
       {#if app.printLabels.size_mm === 'auto' && visibleLabelReports.find(p => p.sheet === pageIdx + 1)}
         <p class="faint small" data-testid="spot-label-chosen-size">Labels {visibleLabelReports.find(p => p.sheet === pageIdx + 1)?.size_mm.toFixed(1)} mm on this page</p>
       {/if}
-      <p class="faint small" role="status" data-testid="spot-label-overlaps">{#if quality && !fullSummary}Spot label totals are ready after export.{:else}{labelOverlap} spot labels still overlap; {labelAmbiguous} ambiguous; {labelTicks} ticks; {labelLeaders} leaders{#if labelPinnedOverlap}; {labelPinnedOverlap} pinned label{labelPinnedOverlap === 1 ? ' overlaps' : 's overlap'}{/if}{#if labelContextOmitted}; {labelContextOmitted} repeated context labels omitted{/if}.{#if labelOverlap || labelAmbiguous || labelPinnedOverlap}{' '}<button onclick={() => { pageIdx = Math.max(0, (labelReports.find(p => p.counts.still_overlapping || p.counts.ambiguous || p.counts.pinned_overlapping)?.sheet ?? 1) - 1); editMode = false; moveLabels = true; }}>Show page</button>{/if}{/if}</p>
+      <p class="faint small" role="status" data-testid="spot-label-overlaps">{#if screen && !fullSummary && !screen.noticesComplete(result?.pages.length ?? 0)}Checking print notices across all pages… {/if}{labelOverlap} spot labels still overlap; {labelAmbiguous} ambiguous; {labelTicks} ticks; {labelLeaders} leaders{#if labelPinnedOverlap}; {labelPinnedOverlap} pinned label{labelPinnedOverlap === 1 ? ' overlaps' : 's overlap'}{/if}{#if labelContextOmitted}; {labelContextOmitted} repeated context labels omitted{/if}.{#if labelOverlap || labelAmbiguous || labelPinnedOverlap}{' '}<button onclick={() => { pageIdx = Math.max(0, (labelReports.find(p => p.counts.still_overlapping || p.counts.ambiguous || p.counts.pinned_overlapping)?.sheet ?? 1) - 1); editMode = false; moveLabels = true; }}>Show page</button>{/if}</p>
     {/if}
     {#if unplacedCount}<p class="faint small" data-testid="unplaced-export-warning">{unplacedCount} unplaced grain{unplacedCount === 1 ? '' : 's'} will not be printed. They remain registered; print and PDF are available.</p>{/if}
     {#if style === 'sheets' && sheetMode === 'grains'}
@@ -950,7 +959,7 @@
         <button onclick={() => pasteOpen = true} disabled={app.readOnly} data-testid="paste-details">Paste Excel…</button>
       </div>
     {/if}
-    {#if (fullSummary?.stats as SheetResult['stats'] | undefined)?.placed_spots_left_off}<p class="faint small" role="status" data-testid="off-band-spots">{(fullSummary!.stats as SheetResult['stats']).placed_spots_left_off} {(fullSummary!.stats as SheetResult['stats']).placed_spots_left_off === 1 ? 'spot' : 'spots'} outside printed bands: {offBandNames.join(', ')}.</p>{/if}
+    {#if offBandNames.length}<p class="faint small" role="status" data-testid="off-band-spots">{offBandNames.length} {offBandNames.length === 1 ? 'spot' : 'spots'} outside printed bands: {offBandNames.join(', ')}.</p>{/if}
     <div bind:this={editorControls}></div>
     {#if isSheetsStyle(style)}
       <PaperBrightness value={paperBrightness} onchange={changePaperBrightness} testStrip={() => testStrip()} saveStrip={() => testStrip(true)} disabled={!!app.busy || pending} />
@@ -1076,7 +1085,7 @@
 
         {#if st.grain_labels_skipped}<p class="faint small">{st.grain_labels_skipped} grain labels omitted where there is no clear space.</p>{/if}
         {@const packed = sheets.registration.layout === 'packed' || sheets.registration.layout === 'edited'}
-        <p class="muted" data-testid="sheet-stats">{st.sheets} sheet{st.sheets === 1 ? '' : 's'}, {sheets.registration.layout === 'edited' ? 'edited' : packed ? 'packed' : 'in lines'}, {st.bands} bands, {st.grains} grains at <b>{Object.keys(sheets.registration.sample_scales??{}).length>1 ? 'one scale per sample (see each sheet)' : `1 mm = ${sheets.registration.um_per_mm} µm`}</b>{sheets.registration.auto_scale && Object.keys(sheets.registration.sample_scales??{}).length<=1 ? ` (auto: median grain ${Math.round(sheets.registration.auto_scale.median_um)} µm prints ${(sheets.registration.auto_scale.median_um / sheets.registration.um_per_mm).toFixed(1)} mm)` : ''}{sheets.registration.spot_sizes_left_off_um?.length ? `, spot key without ${sheets.registration.spot_sizes_left_off_um.join(', ')} µm` : ''}; {st.duplicates} duplicates left to their owner area{st.artifacts ? `, ${st.artifacts} flagged artifacts left off` : ''}{st.filtered ? `, ${st.filtered} below the size limit` : ''}{st.strays ? `, ${st.strays} strays left off` : ''}{st.isolated ? `, ${st.isolated} grains with fewer than two neighbours in their band` : ''}{st.cuts ? `, ${st.cuts} cuts` : ''}{st.forced_cuts ? `, ${st.forced_cuts} forced cuts` : ''}{sheet.enhance.strip ? `; background stripped in ${st.stripped} bands, kept in ${st.strip_refused} for safety` : ''}. Check: {st.grains_cut ? `${st.grains_cut} grains cut by a band edge` : 'every grain whole in a band'}{st.grains_twice ? `, ${st.grains_twice} printed twice` : ''}{st.grains_unmarked ? `, ${st.grains_unmarked} grains visible but not marked` : ''}{st.bands_outside_body ? `, ${st.bands_outside_body} bands outside the sheet body` : ''}{st.bands_overlapping ? `, ${st.bands_overlapping} bands overlap` : ''}. {sheets.left_off_summary.cropped} grains left off by crop, {sheets.left_off_summary.hidden} in hidden strips.</p>
+        <p class="muted" data-testid="sheet-stats">{st.sheets} sheet{st.sheets === 1 ? '' : 's'}, {sheets.registration.layout === 'edited' ? 'edited' : packed ? 'packed' : 'in lines'}, {st.bands} bands, {st.grains} grains at <b>{Object.keys(sheets.registration.sample_scales??{}).length>1 ? 'one scale per sample (see each sheet)' : `1 mm = ${sheets.registration.um_per_mm} µm`}</b>{sheets.registration.auto_scale && Object.keys(sheets.registration.sample_scales??{}).length<=1 ? ` (auto: median grain ${Math.round(sheets.registration.auto_scale.median_um)} µm prints ${(sheets.registration.auto_scale.median_um / sheets.registration.um_per_mm).toFixed(1)} mm)` : ''}{sheets.registration.spot_sizes_left_off_um?.length ? `, spot key without ${sheets.registration.spot_sizes_left_off_um.join(', ')} µm` : ''}; {st.duplicates} duplicates left to their owner area{st.artifacts ? `, ${st.artifacts} flagged artifacts left off` : ''}{st.filtered ? `, ${st.filtered} below the size limit` : ''}{st.strays ? `, ${st.strays} strays left off` : ''}{st.isolated ? `, ${st.isolated} grains with fewer than two neighbours in their band` : ''}{st.cuts ? `, ${st.cuts} cuts` : ''}{st.forced_cuts ? `, ${st.forced_cuts} forced cuts` : ''}{sheet.enhance.strip ? `; background stripped in ${fullSummary ? st.stripped : stripNoticeStats?.stripped ?? st.stripped} bands, kept in ${fullSummary ? st.strip_refused : stripNoticeStats?.strip_refused ?? st.strip_refused} for safety${!fullSummary && stripNoticeStats && !stripNoticeStats.ready ? ' (checking remaining bands)' : ''}` : ''}. Check: {st.grains_cut ? `${st.grains_cut} grains cut by a band edge` : 'every grain whole in a band'}{st.grains_twice ? `, ${st.grains_twice} printed twice` : ''}{st.grains_unmarked ? `, ${st.grains_unmarked} grains visible but not marked` : ''}{st.bands_outside_body ? `, ${st.bands_outside_body} bands outside the sheet body` : ''}{st.bands_overlapping ? `, ${st.bands_overlapping} bands overlap` : ''}. {sheets.left_off_summary.cropped} grains left off by crop, {sheets.left_off_summary.hidden} in hidden strips.</p>
         {#if !editMode || app.readOnly}{@render droppedNotice(false)}{/if}
         <p class="faint small">Header {st.header_mm[0]} mm on sheet 1, {st.header_mm[1]} mm after; band fill {(st.fill.band_area * 100).toFixed(1)}%{packed ? '' : `, line width ${(st.fill.line_width * 100).toFixed(1)}%`}, repeated {(st.fill.repeated * 100).toFixed(1)}% (worst band {(st.worst_repeated_fraction * 100).toFixed(1)}%), empty rows inside bands {(st.fill.empty_epoxy * 100).toFixed(1)}%; {#if packed}blank on this sheet {((st.height_budget[pageIdx]?.blank_mm2 ?? 0) / 100).toFixed(1)} cm²{:else}blank below this sheet's last line {st.height_budget[pageIdx]?.blank_below_mm.toFixed(1) ?? '0'} mm{/if}.</p>
       {/if}

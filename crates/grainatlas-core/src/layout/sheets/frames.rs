@@ -5,6 +5,7 @@ use super::*;
 pub struct FrameCache {
     pub(crate) requested: Option<usize>,
     pub(crate) warnings: Vec<Vec<String>>,
+    pub(crate) grain_labels: Vec<usize>,
     materialized: Vec<bool>,
     pub(crate) published: usize,
     source: std::sync::Arc<str>,

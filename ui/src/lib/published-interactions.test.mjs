@@ -43,9 +43,9 @@ for(const action of ['save folder','save zip','publish'])test(`${action} waits f
   const pending=m.withCanvasPixels(()=>ran++,true);assert.equal(ran,0);assert.deepEqual(demands,[['a','b']]);
   m.setArea('b');release();await pending;assert.equal(ran,0);assert.match(m.app.error,/area changed/);
 });
-for(const action of ['findGrains','findMissedGrains'])test(`${action} waits for the legacy whole-bundle guard, then uses the clicked area`,async()=>{
+for(const action of ['findGrains','findMissedGrains'])test(`${action} waits only for the clicked area`,async()=>{
   let release;const demands=[],m=model((app,ids)=>{demands.push(ids);return new Promise(r=>release=r);});
-  const pending=m[action]();assert.deepEqual(m.calls,[]);assert.deepEqual(demands,[['a','b']]);release();await pending;
+  const pending=m[action]();assert.deepEqual(m.calls,[]);assert.deepEqual(demands,[['a']]);release();await pending;
   assert.equal(m.calls[0][1],'a');assert.equal(m.calls[0][2],action==='findMissedGrains'?true:undefined);
 });
 

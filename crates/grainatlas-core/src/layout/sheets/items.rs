@@ -3300,6 +3300,12 @@ pub fn prepare_spots(
     prepare_spots_page(plan, areas, grains, None);
 }
 
+/// Compute project-wide visibility in the same serial anchor-claim order, without
+/// polygons, text placement or page frames. Zero denotes no placement page.
+pub fn prepare_spot_coverage(plan: &mut SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>) {
+    prepare_spots_page(plan, areas, grains, Some(0));
+}
+
 /// A screen page needs placement only for its own labels. Other bands still
 /// claim anchors in the same order, preserving once-only spot ownership.
 pub fn prepare_spots_page(plan: &mut SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, only: Option<usize>) {

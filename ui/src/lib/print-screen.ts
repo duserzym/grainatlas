@@ -37,18 +37,55 @@ export class PrintScreen {
   private imageListeners = new Set<(key: string) => void>();
   private requests = new Map<string, Promise<void>>();
   private sheets = new Map<number, ScreenSheet>();
+  private noticePages = new Set<number>();
+  private noticeSpots = new Map<number, ItemSpotPage>();
+  private noticeCosts = new Map<number,number>();
+  private noticeBytes=0;
+  private noticeReports = new Map<number, NonNullable<ScreenSheet['report']>>();
+  get reports() {return [...this.noticeReports.values()].sort((a,b)=>a.sheet-b.sheet);}
+  noticesComplete(total:number) {return this.noticePages.size>=total && (!this.stripped || this.stripNotices.size===this.bandPlans.length);}
+  private recordNotice(page:number,value:Pick<ScreenSheet,'report'|'spot_page'>) {
+    const report=value.spot_page?.report ?? value.report;
+    const cost=JSON.stringify(value.spot_page ?? report ?? null).length*2;
+    const bytes=this.noticeBytes-(this.noticeCosts.get(page) ?? 0)+cost;
+    if(bytes>SCREEN_PAGE_BUDGET)throw new Error('Print notices exceed the preview memory limit. Export or use a smaller layout to complete the checks.');
+    this.noticeBytes=bytes;this.noticeCosts.set(page,cost);
+    this.noticePages.add(page);
+    if(report)this.noticeReports.set(page,report);
+    if(value.spot_page)this.noticeSpots.set(page,value.spot_page);
+    this.notify();
+  }
+  async nextNotice(total:number) {
+    const page=Array.from({length:total},(_,i)=>i).find(i=>!this.noticePages.has(i));
+    if(this.disposed)return;
+    if(page!==undefined) {
+      const bytes=await this.core.printTask(this.job,'notices',page);
+      if(!this.disposed)this.recordNotice(page,JSON.parse(new TextDecoder().decode(bytes)));
+    } else if(this.stripped) {
+      const band=this.bandPlans.findIndex((_,i)=>!this.stripNotices.has(i));
+      if(band<0)return;
+      await this.crops?.requireArea?.(this.bandPlans[band].area,'Checking print background needs full-resolution images',this.controller.signal);
+      if(this.disposed)return;
+      const bytes=await this.core.printTask(this.job,'strip_notice',band);
+      if(!this.disposed){this.stripNotices.set(band,JSON.parse(new TextDecoder().decode(bytes)));this.notify();}
+    }
+  }
   private sheetCosts=new Map<number,number>();
   private token = 0;
   private cancelEpoch=0;
   private disposed = false;
   private controller=new AbortController();
   private enhanced=false;
+  private stripped=false;
+  private stripNotices=new Map<number,string>();
+  get stripStats() {return this.stripped ? {stripped:[...this.stripNotices.values()].filter(s=>s==='stripped').length,strip_refused:[...this.stripNotices.values()].filter(s=>s.startsWith('kept:')).length,ready:this.stripNotices.size===this.bandPlans.length} : null;}
   private bandPlans: {area:string;rect:[number,number,number,number];k:number}[]=[];
   private bytes = 0;
   error = '';
   stage = '';
   stopped = false;
   constructor(readonly core: Core, readonly job: number, private changed: () => void = () => {}, result?: SheetResult, source: string | Record<string,string> = '', previous?: PrintScreen | null, private crops?:PrintScreenSource) {
+    this.stripped=!!result?.plan.params.enhance?.strip;
     this.enhanced=!!result && Object.entries(result.plan.params.enhance ?? {}).some(([key,value])=>['denoise','sharpen','strip'].includes(key) && value===true);
     this.bandPlans=result?.plan.strips.filter(s=>!s.hidden).flatMap(s=>s.bands.map(b=>({area:s.area,rect:b.mosaic_rect_um,k:(s.section_um_per_mm ?? result.plan.sample_scales?.[s.sample]?.um_per_mm ?? result.plan.um_per_mm)/(s.transform?.scale ?? 1)*Math.max(...result.plan.paper_mm)}))) ?? [];
     result?.pages.forEach((svg,i)=>this.pageIndices.set(svg,i));
@@ -85,9 +122,11 @@ export class PrintScreen {
     this.sheets.set(index,value);this.sheetCosts.set(index,cost);
   }
   page(page: number) { return this.sheets.get(page); }
+  sharpReady(page:number) {const sheet=this.sheets.get(page);return !!sheet && bandsIn(sheet.svg).every(band=>(this.levels.get(band) ?? 0)>=1600);}
   /** An ephemeral view for editors; the original plan/registration/stats stay intact. */
   display(result: SheetResult): SheetResult {
     const spotPages = new Map((result.plan.item_context?.spot_pages ?? []).map(p=>[p.sheet,p]));
+    for(const page of this.noticeSpots.values())spotPages.set(page.sheet,page);
     for(const page of this.sheets.values())if(page.spot_page)spotPages.set(page.spot_page.sheet,page.spot_page);
     return {...result, pages:result.pages.map((svg,i)=>this.page(i)?.svg ?? svg),
       items:result.items?.map((items,i)=>this.page(i)?.items ?? items),
@@ -104,7 +143,7 @@ export class PrintScreen {
     }
   }
   get residentBytes() { return this.bytes; }
-  get retainedBytes() { return [...this.images.values()].reduce((n,p)=>n+p.bytes+p.pixels,0) + [...this.sheets.values()].reduce((n,p)=>n+JSON.stringify(p).length*2,0); }
+  get retainedBytes() { return this.noticeBytes + [...this.images.values()].reduce((n,p)=>n+p.bytes+p.pixels,0) + [...this.sheets.values()].reduce((n,p)=>n+JSON.stringify(p).length*2,0); }
   image(key: string) { const value=this.images.get(key); if (!value) return ''; this.images.delete(key); this.images.set(key,value); return value.url; }
   private publish(band: number, pictures: PrintPicture[], pixels: number) {
     // Both images have decoded. Publish the pair in one turn; never clear hrefs.
@@ -192,6 +231,7 @@ export class PrintScreen {
       await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch);check();
       if(!this.disposed) {
         this.cacheSheet(page,value,bytes.length*2);
+        this.recordNotice(page,value);
       }
       return value;
     })().finally(()=>this.pageRequests.delete(page));
@@ -202,7 +242,7 @@ export class PrintScreen {
   /** Deferred thumbnails resolve their own frame, at thumbnail density only. */
   async pictures(svg: string) { await this.ready(svg,640); }
   stop(stopped = false) { this.token++; this.cancelEpoch++; this.stage = ''; this.stopped = stopped; this.notify(); }
-  release() { this.disposed = true; this.controller.abort(); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
+  release() { this.disposed = true; this.controller.abort(); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.noticePages.clear(); this.noticeReports.clear(); this.noticeSpots.clear(); this.noticeCosts.clear(); this.noticeBytes=0; this.stripNotices.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
   async show(svg: string, page: number, total: number, update: (value: ScreenSheet) => void) {
     const token = ++this.token;
     const current = () => !this.disposed && token === this.token;

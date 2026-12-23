@@ -54,9 +54,11 @@ async function renderFinished(page: Page) {
   await expect(page.getByTestId('busy')).toHaveCount(0);
   await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
 }
-async function remakeSheets(page: Page) {
+async function remakeSheets(page: Page, changed = true) {
+  const previous = await readDisplayedPageSvg(page);
   await page.getByTestId('sheets').click();
   await renderFinished(page);
+  if (changed) await expect.poll(() => readDisplayedPageSvg(page)).not.toBe(previous);
   await expect.poll(() => readDisplayedPageSvg(page)).toContain('<svg');
 }
 async function firstStrip(page: Page) {
@@ -205,7 +207,7 @@ test('drag changes only paper position; arrow keys nudge exactly and remaking re
   await page.keyboard.press('Shift+ArrowRight');
   const shifted = sameBand(await registration(page), band);
   expect(shifted.sheet_rect_mm[0] - nudged.sheet_rect_mm[0]).toBeCloseTo(5, 6);
-  await remakeSheets(page);
+  await remakeSheets(page, false);
   expect(sameBand(await registration(page), band).sheet_rect_mm).toEqual(shifted.sheet_rect_mm);
   const savedEdits = JSON.parse(await saveProject(page)).print_sheets;
   // Saving also offers the database; decline it to reach the page again.
@@ -350,7 +352,7 @@ test('a refused thumbnail drop is reported and removed from history and saved ed
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Redo', exact: true }).click();
   await renderFinished(page);
-  await remakeSheets(page);
+  await remakeSheets(page, false);
   await expect(page.getByTestId('dropped-edits')).toHaveCount(0);
   expect(JSON.parse(await saveProject(page)).print_sheets.edits).toEqual(saved.print_sheets.edits);
   expect(unexpected).toEqual([]);

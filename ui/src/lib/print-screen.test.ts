@@ -137,3 +137,35 @@ it('upgrades a visited deferred sheet when zoom uses its original placeholder',a
   expect(printTask.mock.calls.slice(calls).map(c=>c[1])).toEqual(['sharp:3200']);
   expect(screen.image('grainatlas-band:0')).toMatch(/^blob:/);screen.release();
 });
+it('collects unvisited page reports without images, frames or changing the export result',async()=>{
+  const initial={pages:['first','second','third'],plan:{params:{},strips:[],item_context:{spot_pages:[],spots_left_off:['outside']}}} as any;
+  const report=(sheet:number)=>({sheet,counts:{still_overlapping:sheet},labels:[]});
+  const printTask=vi.fn(async(_job:number,action:string,page=0)=>new TextEncoder().encode(JSON.stringify(action==='screen'?{svg:'first',spot_page:{sheet:1,markers:[],report:report(1)}}:{spot_page:{sheet:page+1,markers:[],report:report(page+1)}})));
+  const screen=new PrintScreen({printTask} as unknown as Core,1,()=>{},initial);
+  const before=JSON.stringify(initial);
+  await screen.complete('first');
+  await screen.nextNotice(3);await screen.nextNotice(3);await screen.nextNotice(3);
+  expect(printTask.mock.calls.map(c=>[c[1],c[2]])).toEqual([['screen',0],['notices',1],['notices',2]]);
+  expect(screen.noticesComplete(3)).toBe(true);
+  expect(screen.reports.map(r=>r.sheet)).toEqual([1,2,3]);
+  expect(screen.display(initial).plan.item_context?.spot_pages?.map(p=>p.sheet)).toEqual([1,2,3]);
+  expect(screen.page(1)).toBeUndefined();expect(screen.page(2)).toBeUndefined();
+  expect(JSON.stringify(initial)).toBe(before);screen.release();
+});
+it('a thumbnail cannot start idle notices before its page has sharp images',async()=>{
+  const {core}=fixture(),placeholder='<svg data-print-deferred-sheet="1"/>';
+  const screen=new PrintScreen(core,1,()=>{},{pages:[placeholder],plan:{params:{},strips:[]}} as any);
+  await screen.complete(placeholder,160);expect(screen.page(0)).toBeDefined();expect(screen.sharpReady(0)).toBe(false);
+  await screen.complete(placeholder,1600);expect(screen.sharpReady(0)).toBe(true);screen.release();
+});
+it('background stripping requests full area pixels and publishes only aggregate statuses',async()=>{
+  const calls:string[]=[];
+  const printTask=vi.fn(async(_job:number,action:string)=>{calls.push(action);return new TextEncoder().encode(JSON.stringify(action==='notices'?{spot_page:null}:'kept: something outside every grain outline'));});
+  const result={pages:['page'],plan:{params:{enhance:{strip:true}},paper_mm:[100,100],um_per_mm:1,strips:[{area:'a',bands:[{mosaic_rect_um:[0,0,10,10]}]}]}} as any;
+  const crops={requireArea:async(area:string)=>{calls.push(`full ${area}`);}} as any;
+  const screen=new PrintScreen({printTask} as unknown as Core,1,()=>{},result,'',null,crops);
+  await screen.nextNotice(1);expect(screen.noticesComplete(1)).toBe(false);
+  await screen.nextNotice(1);expect(calls).toEqual(['notices','full a','strip_notice']);
+  expect(screen.stripStats).toEqual({stripped:0,strip_refused:1,ready:true});expect(screen.noticesComplete(1)).toBe(true);
+  expect(screen.page(0)).toBeUndefined();screen.release();
+});

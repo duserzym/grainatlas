@@ -589,3 +589,99 @@ fn resident_item_edit_invalidates_the_frame_transport_predecessor() {
     assert!(restored["pages"].as_array().unwrap().iter().all(|p|!p.is_null()));
     assert_eq!(restored["pages"],opened["pages"]);
 }
+
+#[test]
+fn legacy_grain_number_counts_do_not_materialize_other_sheets() {
+    let (session,project)=support::print_edit();
+    let before=session.project_json().unwrap();
+    let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+    for params in [
+        r#"{"planner_version":3,"template":"strip","grain_labels":true,"um_per_mm":3,"printed":"fixed"}"#,
+        r#"{"planner_version":2,"grain_labels":true,"um_per_mm":3,"printed":"fixed"}"#,
+        r#"{"planner_version":0,"grain_labels":true,"um_per_mm":3,"printed":"fixed"}"#,
+    ] {
+        let eager:serde_json::Value=serde_json::from_str(&session.print_sheets_open(params,&grains,"{}","").unwrap()).unwrap();
+        print_work::take();
+        let lazy:serde_json::Value=serde_json::from_str(&session.print_sheets_lazy(params,&grains,"{}","",0,&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+        let work=print_work::take();
+        assert!(work.frame_pages<=1,"{work:?}");
+        let pages=lazy["pages"].as_array().unwrap();assert!(pages.len()>1);
+        for page in &pages[1..] {assert!(page.as_str().unwrap().contains("data-print-deferred-sheet"));}
+        for field in ["plan","registration","stats","audit","problems","left_off","dropped"] {assert_eq!(lazy[field],eager[field],"{params}: {field}");}
+        // A second identical call reuses frames but must retain all label counts.
+        let repeat:serde_json::Value=serde_json::from_str(&session.print_sheets_lazy(params,&grains,"{}","",0,&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+        assert_eq!(repeat["stats"],eager["stats"]);
+        let id=repeat["job_id"].as_u64().unwrap() as usize;
+        for page in 0..pages.len(){session.print_task(id,"quality",page).unwrap();}
+        assert_eq!(session.print_task(id,"full",0).unwrap(),session.print_sheets(params,&grains,"{}").unwrap().as_bytes());
+    }
+    assert_eq!(before,session.project_json().unwrap());
+}
+
+#[test]
+fn all_print_notices_are_available_without_export_or_other_page_frames() {
+    let (mut session,mut project)=support::print_edit();
+    let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+    let gs=project.extra["grainatlas_ui"]["grains"]["a"].as_array().unwrap().clone();
+    let mut spots=Vec::new();
+    for (i,g) in gs.iter().enumerate().step_by(10) {
+        spots.push(serde_json::json!({"id":uuid::Uuid::from_u128(9000+i as u128),"area_id":"a","grain_id":g["id"],"name":format!("Invented{i:02}"),"sample":"zr","x_um":g["centroid_um"][0],"y_um":g["centroid_um"][1],"diameter_um":15,"kind":"spot","n":1}));
+    }
+    let mut off=spots[0].clone();off["id"]=serde_json::json!(uuid::Uuid::from_u128(9999));off["x_um"]=999999.into();off["name"]="Invented off band".into();spots.push(off);
+    project.extra.get_mut("grainatlas_ui").unwrap()["spots"]=spots.into();
+    session.load_project(&project.to_json()).unwrap();let before=session.project_json().unwrap();
+    let params=r#"{"planner_version":3,"template":"strip","spots":"placed","um_per_mm":3,"printed":"fixed"}"#;
+    print_work::take();
+    let lazy:serde_json::Value=serde_json::from_str(&session.print_sheets_lazy(params,&grains,"{}","",0,&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+    let work=print_work::take();assert_eq!(work.label_pages,0);assert_eq!(work.frame_pages,1);
+    assert_eq!(lazy["stats"]["placed_spots_left_off"],1);
+    assert_eq!(lazy["plan"]["item_context"]["spots_left_off"],serde_json::json!([uuid::Uuid::from_u128(9999)]));
+    let id=lazy["job_id"].as_u64().unwrap() as usize;
+    session.print_task(id,"screen",0).unwrap();
+    let mut reports=Vec::new();
+    for page in 0..lazy["pages"].as_array().unwrap().len() {
+        print_work::take();
+        let notice:serde_json::Value=serde_json::from_slice(&session.print_task(id,"notices",page).unwrap()).unwrap();
+        let work=print_work::take();
+        // Label solving needs one measured decoration layer, but no band frame,
+        // crop, image encoding or any other page's placement.
+        assert_eq!((work.frame_pages,work.crops,work.images_encoded),(0,0,0),"{work:?}");
+        assert!(work.item_pages<=1 && work.label_pages<=1,"{work:?}");
+        if !notice["spot_page"].is_null(){reports.push(notice["spot_page"]["report"].clone());}
+    }
+    let full:serde_json::Value=serde_json::from_str(&session.print_sheets(params,&grains,"{}").unwrap()).unwrap();
+    assert_eq!(serde_json::json!(reports),full["registration"]["spot_labels"]);
+    for page in 0..lazy["pages"].as_array().unwrap().len(){session.print_task(id,"quality",page).unwrap();}
+    assert_eq!(session.print_task(id,"full",0).unwrap(),serde_json::to_vec(&full).unwrap());
+    assert_eq!(before,session.project_json().unwrap());
+}
+
+#[test]
+fn frame_resolution_warning_matches_full_native_crop_without_pixels() {
+    let (session,project)=support::print_edit();
+    let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+    for scale in [0.3,3.0,80.0] {
+        let params=serde_json::json!({"planner_version":3,"template":"strip","um_per_mm":scale}).to_string();
+        let full:serde_json::Value=serde_json::from_str(&session.print_sheets(&params,&grains,"{}").unwrap()).unwrap();
+        let frames:serde_json::Value=serde_json::from_str(&session.print_sheets_lazy(&params,&grains,"{}","",0,&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+        assert_eq!(full["stats"]["resolution"],frames["stats"]["resolution"],"{scale}");
+        assert_eq!(full["registration"]["resolution"],frames["registration"]["resolution"],"{scale}");
+    }
+}
+
+#[test]
+fn background_strip_notices_match_complete_export_without_preparing_a_pdf() {
+    let (session,project)=support::print_edit();let before=session.project_json().unwrap();
+    let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+    let params=r#"{"planner_version":3,"template":"strip","um_per_mm":3,"printed":"fixed","enhance":{"strip":true}}"#;
+    let lazy:serde_json::Value=serde_json::from_str(&session.print_sheets_lazy(params,&grains,"{}","",0,&grainatlas_core::Ctl::NONE).unwrap()).unwrap();
+    let id=lazy["job_id"].as_u64().unwrap() as usize;
+    let mut stripped=0;let mut refused=0;
+    for band in 0..lazy["stats"]["bands"].as_u64().unwrap() as usize {
+        let status:String=serde_json::from_slice(&session.print_task(id,"strip_notice",band).unwrap()).unwrap();
+        stripped+=usize::from(status=="stripped");refused+=usize::from(status.starts_with("kept:"));
+    }
+    let full:serde_json::Value=serde_json::from_str(&session.print_sheets(params,&grains,"{}").unwrap()).unwrap();
+    assert_eq!(full["stats"]["stripped"],serde_json::json!(stripped));assert_eq!(full["stats"]["strip_refused"].as_u64().unwrap_or_default(),refused as u64);
+    assert_eq!(before,session.project_json().unwrap());
+}

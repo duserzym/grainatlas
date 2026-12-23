@@ -1,4 +1,4 @@
-import { bundlePixels } from './bundle-tone';
+import { requirePublishedAreas } from './published-pixels';
 import { keepPrintEdits } from './strip-edit';
 import type { AppState } from './store.svelte.ts';
 import type { AreaParams, Grain, SegmentParams } from './core/types.ts';
@@ -7,9 +7,13 @@ import { keepSpotGrains, restoreSpotGrains } from './keep-spot-grains.ts';
 
 /** Keep the operation busy until its grains, spot links and stored copy agree. */
 export async function findGrainsInArea(app: AppState, id: string, missing = false) {
-  if (app.readOnly || (app.remote && !bundlePixels(app)) || app.busy || !app.params[id] || (missing && app.grains[id] === undefined)) return;
-  const core = await app.core;
-  if (app.busy) return;
+  if (app.readOnly || app.busy || !app.params[id] || (missing && app.grains[id] === undefined)) return;
+  const session = app.core, uuid = app.project?.uuid;
+  try { await requirePublishedAreas(app, [id]); }
+  catch (error) { app.error = String(error); return; }
+  if (app.readOnly || app.busy || app.core !== session || app.project?.uuid !== uuid) return;
+  const core = await session;
+  if (app.readOnly || app.busy || app.core !== session || app.project?.uuid !== uuid) return;
   const params = JSON.parse(JSON.stringify(app.params[id].segment)) as SegmentParams;
   const previous = JSON.parse(JSON.stringify(app.grains[id] ?? [])) as Grain[];
   return await app.run(missing ? 'Finding missed grains' : 'Finding grains', async () => {
@@ -45,8 +49,13 @@ export async function findGrainsInArea(app: AppState, id: string, missing = fals
  * One checkpoint restores all grain lists and spot links together.
  */
 export async function findGrainsInAreas(app: AppState) {
-  if (app.readOnly || (app.remote && !bundlePixels(app)) || app.busy) return;
-  const core = await app.core;
+  if (app.readOnly || app.busy) return;
+  const session = app.core, uuid = app.project?.uuid;
+  try { await requirePublishedAreas(app, (app.project?.areas ?? []).map(a => a.id)); }
+  catch (error) { app.error = String(error); return; }
+  if (app.readOnly || app.busy || app.core !== session || app.project?.uuid !== uuid) return;
+  const core = await session;
+  if (app.readOnly || app.busy || app.core !== session || app.project?.uuid !== uuid) return;
   const areas = app.project?.areas ?? [];
   const missing = areas.filter((a) => app.grains[a.id] === undefined);
   const todo = missing.length ? missing : areas;

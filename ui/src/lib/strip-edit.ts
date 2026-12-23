@@ -497,8 +497,10 @@ export function moveSelectedGrains(plan: SheetPlan, selection: GrainSelection[],
   });
 }
 
-/** Follow the destination restored by undo/redo, including a restored blank page. */
-export function historyPage(plan: SheetPlan, edits: StripEdit[], current: number): number {
+/** Follow the destination restored by undo/redo, including a restored blank page.
+ * Before replay, null returns the destination hint without guessing the page
+ * count. The engine bounds it against its actual restored plan. */
+export function historyPage(plan: SheetPlan | null, edits: StripEdit[], current: number): number {
   const last = edits.at(-1);
   const destination = last?.op === 'add_sheet' ? last.at
     : last?.op === 'move_sheet' ? last.to
@@ -507,7 +509,7 @@ export function historyPage(plan: SheetPlan, edits: StripEdit[], current: number
     : last?.op === 'move_grains' && 'sheet' in last.to ? last.to.sheet
     : last?.op === 'transform' ? last.pieces[0]?.sheet
     : undefined;
-  return Math.max(0, Math.min(destination ?? current, plan.sheet_bodies.length - 1));
+  return Math.max(0, plan ? Math.min(destination ?? current, plan.sheet_bodies.length - 1) : destination ?? current);
 }
 
 /** Measure decorations with the engine before fitting complete section blocks.

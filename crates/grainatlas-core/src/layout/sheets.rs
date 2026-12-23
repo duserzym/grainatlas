@@ -1789,13 +1789,21 @@ pub use frames::FrameCache;
 pub fn render_plan_frames_cached(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, source: &std::sync::Arc<str>, cache: &mut FrameCache) -> Result<SheetResult,String> {
     let reused = cache.prepare(source,plan);
     cache.warnings.resize(plan.sheet_bodies.len(),Vec::new());
+    cache.grain_labels.resize(plan.sheet_bodies.len(),0);
     if items::enabled(plan) {for (pi,same) in reused.iter().enumerate() {if !same {
         match items::page_validate(plan,None,pi+1) {
-            Ok(page)=>cache.warnings[pi]=page.warnings,
+            Ok(page)=>{
+                cache.grain_labels[pi]=page.items.iter().filter(|it|it.kind==items::ItemKind::Grainlabel).count();
+                cache.warnings[pi]=page.warnings;
+            },
             Err(error)=>{cache.clear();return Err(error);}
         }
     }}}
-    let result = render_plan_mode(plan,areas,grains,ownership,&|_,_|(Vec::new(),"kept".into()),true,None,Some((cache,&reused)));
+    let mut result = render_plan_mode(plan,areas,grains,ownership,&|_,_|(Vec::new(),"kept".into()),true,None,Some((cache,&reused)));
+    if items::enabled(plan) && plan.params.grain_labels {
+        let placed=cache.grain_labels.iter().sum::<usize>();
+        result.stats.grain_labels_skipped=result.registration.bands.iter().map(|b|b.grains.len()).sum::<usize>().saturating_sub(placed);
+    }
     cache.store(&result);
     Ok(result)
 }
@@ -1900,7 +1908,10 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
         let q = &runs[ri].pieces[qi];
         let scale = strip.transform.unwrap_or_default().scale;
         let size = [q.w(sample_k(plan, strip))*scale, q.h(sample_k(plan, strip))*scale];
-        let dpi = automatic::limit_resolution(&mut imgs[j].0, size);
+        let dpi = if frames {
+            let (w,h)=band_dimensions(&areas[runs[ri].area].img,q.rect);
+            automatic::frame_resolution([w,h],size)
+        } else {automatic::limit_resolution(&mut imgs[j].0, size)};
         if dpi > 0.0 { page_dpi[strip.sheet] = page_dpi[strip.sheet].min(dpi); }
     }
     if modern { stats.resolution = page_dpi.iter().enumerate().map(|(i,&dpi)|PageResolution {sheet:i+1,effective_dpi:if dpi.is_finite(){dpi}else{0.0},low_resolution:dpi<200.0}).collect(); }
@@ -2150,6 +2161,10 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
                     );
                 }
                 }
+                if !draw && modern && !page_items && p.grain_labels {
+                    let first_sample_band=mixed || !reg.bands.iter().any(|b|b.sheet==pi+1);
+                    stats.grain_labels_skipped+=automatic::annotations(&mut String::new(),q,if p.planner_version>=3 && !p.repeat_context {&q.grains}else{&printed[run.area]},[px,iy],k,strip.transform.unwrap_or_default().scale,p,first_sample_band,&format!("{} · {}",strip.sample,area_short(a.rec)),(p.planner_version>=3).then_some([strip.origin_mm[0],iy,strip.origin_mm[0]+strip.size_mm[0],iy+ph]),&[]);
+                }
                 band_rects.push((run.area, run.sample.clone(), q.rect));
                 let context = printed[run.area]
                     .iter()
@@ -2245,7 +2260,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
         edit::page_notice(&mut s, plan);
         if !page_items {automatic::footer(&mut s,p,meta,page,pi+1,n);}
         s.push_str("</svg>");
-        if plan.print_spots.is_some() && !page_items && !frames {
+        if plan.print_spots.is_some() && !page_items && (!frames || only.is_some()) {
             let mut labels = super::labels::Page::new(plan.sheet_bodies[pi].body_rect_mm);
             for (_,strip) in &pg {
                 let k = sample_k(plan, strip);
@@ -2453,12 +2468,19 @@ pub fn band_png(img: &AreaImage, rect: [f64; 4], grains: &[Grain], e: &EnhancePa
 pub fn band_pixels(img: &AreaImage, rect: [f64; 4], grains: &[Grain], e: &EnhanceParams) -> (usize, usize, Vec<u8>, String) {
     band_pixels_with(img,rect,grains,e,&|p,bg|img.sample_mount(p,bg))
 }
-pub(super) fn band_pixels_with(img: &AreaImage, rect: [f64;4], grains:&[Grain], e:&EnhanceParams, sample:&impl Fn([f64;2],u8)->u8) -> (usize,usize,Vec<u8>,String) {
+fn band_dimensions(img:&AreaImage,rect:[f64;4])->(usize,usize) {
     let u = img.um_per_px;
     let size = img.display_size();
     let (x0,y0)=((rect[0]/u).round() as usize,(rect[1]/u).round() as usize);
     let (x1,y1)=(((rect[2]/u).round() as usize).min(size[0]),((rect[3]/u).round() as usize).min(size[1]));
     let (cw,ch)=(x1.saturating_sub(x0).max(1),y1.saturating_sub(y0).max(1));
+    (cw,ch)
+}
+
+pub(super) fn band_pixels_with(img: &AreaImage, rect: [f64;4], grains:&[Grain], e:&EnhanceParams, sample:&impl Fn([f64;2],u8)->u8) -> (usize,usize,Vec<u8>,String) {
+    let u = img.um_per_px;
+    let (x0,y0)=((rect[0]/u).round() as usize,(rect[1]/u).round() as usize);
+    let (cw,ch)=band_dimensions(img,rect);
     let inv=crate::project::image_edits::inverse(img.image_transform());
     let background=if e.strip { e.strip_grey } else { 255 };
     let mut g=Gray::new(cw,ch);

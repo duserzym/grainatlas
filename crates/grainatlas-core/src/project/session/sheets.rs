@@ -288,16 +288,15 @@ impl Session {
             edited.plan.print_spots=ui.and_then(|v|v.get("spots")).map(|v|serde_json::from_value(v.clone()).map_err(invalid)).transpose()?;
             if edited.plan.print_labels.is_none() {edited.plan.print_labels=Some(crate::layout::labels::Options {size_mm:ui.and_then(|v|v.get("print_label_size_mm")).and_then(|v|v.as_f64()).unwrap_or_default(),pins:ui.and_then(|v|v.get("print_label_pins")).map(|v|serde_json::from_value(v.clone()).map_err(invalid)).transpose()?.unwrap_or_default()});}
         }
+        if frames {sheets::items::prepare_spot_coverage(&mut edited.plan,&areas,&grains);}
         let last_sheet = LastSheet { params: edited.plan.params.clone(), grains: grains.clone() };
         let styles: Vec<_> = areas.iter().map(|a| image_style(&edited.plan.params.enhance, &a.img, grains.get(&a.rec.id).map_or(&[], Vec::as_slice))).collect();
         ctl.check()?;
         let mut frame_cache=self.sheet_images.frames.lock().unwrap();
         // Removing the visible last sheet moves the screen to its predecessor.
         // The page is a display hint; the edit and saved plan remain unchanged.
-        let requested=requested.map(|page|if edited.summary.sheets_removed>0 {page.min(edited.plan.sheet_bodies.len().saturating_sub(1))}else{page});
-        // Legacy grain-label counts are aggregate render statistics. Keep the
-        // eager path for this optional mode until those counts are page-local.
-        frame_cache.requested=requested.filter(|_|!edited.plan.params.grain_labels);
+        let requested=requested.map(|page|page.min(edited.plan.sheet_bodies.len().saturating_sub(1)));
+        frame_cache.requested=requested;
         if requested.is_some_and(|page|page>=edited.plan.sheet_bodies.len()) {return Err(invalid("invalid requested print sheet"));}
         let frame_source=&geometry.source;
         let mut r = if incremental {sheets::render_plan_frames_cached(&edited.plan,&areas,&grains,own,frame_source,&mut frame_cache).map_err(invalid)?}
@@ -438,14 +437,30 @@ impl Session {
         if action == "cancel" { *guard = None; return Ok(b"{}".to_vec()); }
         if action == "pdf_abort" { job.pdf = None; return Ok(b"{}".to_vec()); }
         if !job.sources.iter().all(|(id, source)| self.outputs.get(id).is_some_and(|o| source.ptr_eq(&std::sync::Arc::downgrade(&o.base)))) { return Err(invalid("print source changed; make sheets again")); }
-        if action == "screen" {
+        if action == "notices" || action == "screen" {
+            let project = self.project.as_ref().ok_or_else(|| invalid("no project"))?;
+            let plan=job.plan.as_ref().ok_or_else(||invalid("this print job has no bands"))?;
+            if page>=plan.sheet_bodies.len(){return Err(invalid("invalid notice page"));}
+            if !plan.item_context.as_ref().is_some_and(|c|c.spot_pages.iter().any(|p|p.sheet==page+1)) {
+                let areas:Vec<_>=project.areas.iter().filter_map(|rec|Some(SheetArea{rec,img:print_geometry(project,rec,self.outputs.get(&rec.id),job.tone.get(&rec.id).unwrap_or(&rec.params.tone))?})).collect();
+                sheets::items::prepare_spots_page(job.plan.as_mut().unwrap(),&areas,&job.grains,Some(page+1));
+            }
+            if action=="notices" && !sheets::items::enabled(job.plan.as_ref().unwrap()) {
+                let areas:Vec<_>=project.areas.iter().filter_map(|rec|Some(SheetArea{rec,img:print_geometry(project,rec,self.outputs.get(&rec.id),job.tone.get(&rec.id).unwrap_or(&rec.params.tone))?})).collect();
+                let own=serde_json::from_value(job.result["ownership"].clone()).map_err(invalid)?;
+                let result=sheets::render_plan_frames_page(job.plan.as_ref().unwrap(),&areas,&job.grains,&own,page);
+                return serde_json::to_vec(&serde_json::json!({"report":result.stats.spot_labels.iter().flatten().find(|r|r.sheet==page+1)})).map_err(invalid);
+            }
+            if action=="notices" {
+                let context=job.plan.as_ref().and_then(|p|p.item_context.as_ref());
+                return serde_json::to_vec(&serde_json::json!({"spot_page":context.and_then(|c|c.spot_pages.iter().find(|p|p.sheet==page+1))})).map_err(invalid);
+            }
             if !job.screen.contains_key(&page) {
                 if job.screen.len() >= 2 { job.screen.clear(); }
                 let project = self.project.as_ref().ok_or_else(|| invalid("no project"))?;
                 let areas: Vec<_> = project.areas.iter().filter_map(|rec| Some(SheetArea {rec, img:print_geometry(project,rec,self.outputs.get(&rec.id),job.tone.get(&rec.id).unwrap_or(&rec.params.tone))?})).collect();
                 let mut screen_plan = job.plan.as_ref().ok_or_else(|| invalid("this print job has no bands"))?.clone();
                 let plan = &mut screen_plan;
-                sheets::items::prepare_spots_page(plan, &areas, &job.grains, Some(page+1));
                 if let Some(context)=&mut plan.item_context {context.spot_pages.retain(|p|p.sheet==page+1 || job.screen.contains_key(&(p.sheet-1)));}
                 // A materialized geometry frame is immutable for this job. Only
                 // replace its item layer after label placement; no registration,
@@ -485,6 +500,19 @@ impl Session {
             let n = image.0.len() as u32;
             let mut bytes = n.to_le_bytes().to_vec(); bytes.extend(image.0); bytes.extend(frame);
             return Ok(bytes);
+        }
+        if action == "strip_notice" {
+            let plan=job.plan.as_ref().ok_or_else(||invalid("this print job has no bands"))?;
+            if !plan.params.enhance.strip {return Err(invalid("background stripping is not enabled"));}
+            let (strip,band)=plan.strips.iter().filter(|s|!s.hidden).flat_map(|s|s.bands.iter().map(move |b|(s,b))).nth(page).ok_or_else(||invalid("invalid notice band"))?;
+            let project=self.project.as_ref().ok_or_else(||invalid("no project"))?;
+            let rec=project.areas.iter().find(|a|a.id==strip.area).ok_or_else(||invalid("notice area missing"))?;
+            let output=self.outputs.get(&rec.id).ok_or_else(||invalid("notice images not loaded"))?;
+            let img=print_image(project,rec,output,job.tone.get(&rec.id).unwrap_or(&rec.params.tone));
+            // Share the bounded enhancement cache with sharp screens and export.
+            // Keep only the status in the UI, never all full-quality page images.
+            let (_,status)=self.sheet_images.image(&img,band.mosaic_rect_um,&job.styles[&rec.id],&output.base,job.grains.get(&rec.id).map_or(&[],Vec::as_slice),&plan.params.enhance);
+            return serde_json::to_vec(&status).map_err(invalid);
         }
         if action == "quality" {
             // A metadata-only job can acquire pixels later, but full quality must

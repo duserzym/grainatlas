@@ -24,7 +24,7 @@
     const a=app.project?.areas.find(a=>a.id===id),m=app.stitched[id]?.mosaic??a?.mosaic;
     return [id,m?printViewGrains(gs,areaImageEdits(app.project,id),[m.w*m.um_per_px,m.h*m.um_per_px]):gs];
   })));
-  let { placement = true, lazyFrames = false, base, result, urls, controls, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
+  let { placement = true, lazyFrames = true, base, result, urls, controls, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
     placement?: boolean; lazyFrames?: boolean; onautomatic?:()=>void; editorState: PrintEditorState;
     base: SheetPlan; result: SheetResult; urls: string[]; controls: HTMLElement; history: StripHistory; page?: number; enabled: boolean;
     storedDropped?: number; onresult: (r: SheetResult) => void; onpending: (v: boolean) => void; onchange: () => void;
@@ -153,7 +153,7 @@
         }
       }
       const beforeEmpty = new Set(emptyPages(result.plan));
-      const proposed = await proposeLayoutEdits(result.plan, history.edits, actions, replay);
+      const proposed = await proposeLayoutEdits(result.plan, history.edits, actions, candidate => replay(candidate, candidate.length === history.edits.length ? page : destination ?? page));
       if (!proposed || disposed) return;
       if ('refused' in proposed) { if (proposed.result) onresult(proposed.result); lastGroup = ''; onrefused(proposed.refused); announce(proposed.refused); return; }
       const { edits, result: r } = proposed;
@@ -171,7 +171,7 @@
   }
   function fitBands(keys: StripKey[], gap: number, destination: number) {
     edit(() => measuredFullWidthBands(result.plan, keys, gap, async actions => {
-      const r = await replay([...history.edits, ...actions]);
+      const r = await replay([...history.edits, ...actions], destination);
       if (r?.dropped?.length) { onrefused(r.dropped[0].reason); announce(r.dropped[0].reason); return null; }
       return r;
     }), destination);
@@ -236,7 +236,7 @@
     });
     return queue;
   }
-  async function replay(edits: StripEdit[]): Promise<SheetResult | null> {
+  async function replay(edits: StripEdit[], destination = page): Promise<SheetResult | null> {
     const core = await app.core;
     const stored = readPrintEdits($state.snapshot(app.project?.print_sheets));
     const raw = $state.snapshot(app.project?.print_items);
@@ -244,18 +244,19 @@
     const display = {spot_names:stored?.params.spot_names ?? 'full',spots:stored?.params.spots ?? (targetTemplate ? 'placed' : 'none'), grain_labels:stored?.params.grain_labels ?? !targetTemplate} as const;
     // Automatic pages must regain their former body as well as their text on undo.
     if (!edits.length && targetTemplate !== base.params.template) {
-      // A new template can have fewer pages. Its first frame is always valid;
-      // the screen materializes the restored visible page after planning.
-      return (await app.run('Updating page layout', () => renderJob(core, core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, $state.snapshot(app.grains), $state.snapshot(app.tone),undefined,lazyFrames ? 0 : undefined)))) ?? null;
+      // Template changes can alter the page count. The engine clamps this
+      // display hint to the restored plan before materializing its frame.
+      return (await app.run('Updating page layout', () => renderJob(core, core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, $state.snapshot(app.grains), $state.snapshot(app.tone),undefined,lazyFrames ? destination : undefined)))) ?? null;
     }
     // Send anchors as well as edits so the engine can rematch saved band identities.
     const input = edits.length ? makePrintEdits($state.snapshot(base), edits, $state.snapshot(result.plan), stored?.anchors, placement && !editorState.arrange) : [];
-    return (await renderJob(core, core.printPlanRender({ ...$state.snapshot(base), print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items: $state.snapshot(app.project?.print_items), template: targetTemplate } } as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>,lazyFrames ? page : undefined))) ?? null;
+    return (await renderJob(core, core.printPlanRender({ ...$state.snapshot(base), print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items: $state.snapshot(app.project?.print_items), template: targetTemplate } } as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>,lazyFrames ? destination : undefined))) ?? null;
   }
   async function restore(text: string) {
     historySeen = app.historyRevision; lastGroup = '';
     history.load(readPrintEdits($state.snapshot(app.project?.print_sheets))?.edits ?? []);
-    const r = await replay(history.edits);
+    const destination = historyPage(null, history.edits, page);
+    const r = await replay(history.edits, destination);
     if (r && !disposed) { onresult(r); page = historyPage(r.plan, history.edits, page); onrestored(); revision++; announce(text); }
   }
   // App-wide undo also works when invoked from the shell or another screen.

@@ -1098,10 +1098,10 @@
 
   // ---- grains -----------------------------------------------------------------
   async function findGrains() {
-    if (areaId) {const id=areaId;await withCanvasPixels(()=>findGrainsInArea(current(),id),true);}
+    if (areaId) {const id=areaId;await withCanvasPixels(()=>findGrainsInArea(current(),id));}
   }
   async function findMissedGrains() {
-    if (areaId) {const id=areaId;await withCanvasPixels(()=>findGrainsInArea(current(),id,true),true);}
+    if (areaId) {const id=areaId;await withCanvasPixels(()=>findGrainsInArea(current(),id,true));}
   }
   function acceptAdded(ids?: string[]) {
     if (!areaId || app.busy) return;

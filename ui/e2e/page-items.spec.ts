@@ -106,7 +106,7 @@ test('placed spots and grain numbers save, reopen, undo and never alter register
 test('spots outside printed bands are named in a plain notice',async({page})=>{
  const source=JSON.parse(await readFile(fixtureURL,'utf8'));const grain=source.grainatlas_ui.grains.a[0];
  const spot={id:'90000000-0000-4000-8000-000000000099',area_id:'a',grain_id:grain.id,sample:source.areas[0].sample,name:'Outside A99',x_um:999999,y_um:999999,diameter_um:25,kind:'spot',comment:'',created:'',created_by:'',n:1,grain_number:grain.number};
- await open(page,undefined,[spot]);const firstSave=await saved(page);const report=page.waitForEvent('download');await page.getByTestId('export-registration').click();await report;await expect(page.getByTestId('off-band-spots')).toHaveText('1 spot outside printed bands: Outside A99.');
+ await open(page,undefined,[spot]);const firstSave=await saved(page);await expect(page.getByTestId('off-band-spots')).toHaveText('1 spot outside printed bands: Outside A99.');
  await page.getByRole('button',{name:'Switch to automatic layout'}).click();await expect(page.getByTestId('off-band-spots')).toHaveText('1 spot outside printed bands: Outside A99.');expect((await saved(page)).grainatlas_ui.spots).toEqual(firstSave.grainatlas_ui.spots);
 });
 

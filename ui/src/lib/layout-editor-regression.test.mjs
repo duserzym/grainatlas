@@ -34,11 +34,11 @@ import { measuredFullWidthBands, bandImageKey, bandSlot, stepSlot, sheetRows, st
 import { chosen, nudge } from '${new URL('./arrange.ts', import.meta.url).href}';
 `;
 const source = `${imports}
-export function createEditor(app, base, render) {
+export function createEditor(app, base, render, lazyFrames=false) {
   const unsupportedDesign=false;
   let result=$state.raw({plan:structuredClone(base),pages:base.sheet_bodies.map((_,i)=>'p'+i)}), revision=$state(0), busy=false, disposed=false;
   let editorState=$state({arrange:false,selections:[base.strips[0].key],selection:base.strips[0].key,splitting:false});
-  let grainSelection=[], selectionMode='bands', page=0, view, enabled=true, placement=true, lazyFrames=false;
+  let grainSelection=[], selectionMode='bands', page=0, view, enabled=true, placement=true;
   const selected=$derived(result.plan.strips.find(s=>editorState.selection && sameKey(s.key,editorState.selection)));
   const history=new StripHistory(), displayGrains=app.grains;
   let message='', notices=[], madeControls={}, madeWith='', renderedGeometry='', refusedDrops=[], savedDrops=[];
@@ -650,4 +650,29 @@ test('browser Arrange review: actual group resize changes 1-2-5 scale-bar labels
   const before=bars();assert.equal(before.length,2);
   model.edit({op:'transform',pieces:groupScale(model.result.plan.strips.filter(s=>s.sheet===0),.35)});await model.settled();
   assert.equal(model.refused.length,0,model.message);assert.equal(bars().length,2);assert.notDeepEqual(bars(),before);
+});
+
+test('lazy editor transactions request the destination frame, including restored blank pages and undo/redo',async t=>{
+  const f=engineFixture();t.after(()=>f.session.free());
+  const calls=[];
+  const render=async(incoming,input,grains,tone,page)=>{
+    calls.push(page);
+    return JSON.parse(f.session.print_plan_lazy(JSON.stringify(incoming),JSON.stringify(input),JSON.stringify(f.gs),'{}',page));
+  };
+  const {app}=setup();app.grains=f.gs;
+  const model=createEditor(app,f.base,render,true),at=f.base.sheet_bodies.length;
+  model.edit({op:'add_sheet',at},at);await model.settled();
+  assert.equal(app.error,'');assert.equal(calls.at(-1),at);assert.equal(model.page,at);
+  assert.ok(!model.result.pages[model.page].includes('data-print-deferred-sheet'));
+  model.undo();await model.settled();
+  assert.equal(app.error,'');assert.equal(Math.min(calls.at(-1),model.result.pages.length-1),f.base.sheet_bodies.length-1);assert.equal(model.page,f.base.sheet_bodies.length-1);
+  assert.ok(!model.result.pages[model.page].includes('data-print-deferred-sheet'));
+  model.redo();await model.settled();
+  assert.equal(app.error,'');assert.equal(calls.at(-1),at);assert.equal(model.page,at);
+  assert.ok(!model.result.pages[model.page].includes('data-print-deferred-sheet'));
+  model.edit({op:'move_sheet',from:at,to:0},0);await model.settled();
+  assert.equal(calls.at(-1),0);assert.equal(model.page,0);
+  model.undo();await model.settled();assert.equal(calls.at(-1),at);assert.equal(model.page,at);
+  assert.ok(!model.result.pages[model.page].includes('data-print-deferred-sheet'));
+  model.redo();await model.settled();assert.equal(calls.at(-1),0);assert.equal(model.page,0);
 });

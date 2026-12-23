@@ -1176,6 +1176,15 @@ pub(super) fn background_png(png: &[u8], rect: [f64; 4], grains: &[Grain]) -> Ve
     SWATCHES.with(|cache|cache.borrow_mut().entry(level).or_insert_with(||crate::image::encode_png_display_gray(1,1,&[level])).clone())
 }
 
+/// The full renderer's successful native crop/downsample dimensions, without
+/// allocating pixels. Screen warnings must not wait for a PNG or an export.
+pub(super) fn frame_resolution([w,h]:[usize;2],size:[f64;2])->f64 {
+    if size.iter().any(|v|!v.is_finite() || *v<=0.0){return 0.0;}
+    let factor=(600.0*size[0]/25.4/w as f64).min(600.0*size[1]/25.4/h as f64).min(1.0);
+    let dims=if factor<1.0 {[(w as f64*factor).floor().max(1.0),(h as f64*factor).floor().max(1.0)]}else{[w as f64,h as f64]};
+    (dims[0]/size[0]).min(dims[1]/size[1])*25.4
+}
+
 /// Use native crop pixels. Only reduce images whose *embedded* resolution exceeds
 /// 600 dpi. PNG dimensions are authoritative, including staged full-quality jobs.
 pub(super) fn limit_resolution(png: &mut Vec<u8>, size: [f64; 2]) -> f64 {
