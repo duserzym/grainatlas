@@ -1,6 +1,6 @@
 <script lang="ts">
   import {printCache} from '../lib/print-cache';
-  import {untrack} from 'svelte';
+  import {onDestroy,untrack} from 'svelte';
   import {current} from '../lib/store.svelte';
   import {printAhead,preparationKey,warmPrintOpening,cancelWarmOpening,warmOpeningMatches} from '../lib/print-ahead';
   import {defaultPrintSheet,printFileParams} from '../lib/print-defaults';
@@ -30,8 +30,14 @@
     document.addEventListener('wheel',input,{capture:true,passive:true});window.addEventListener('pagehide',stop);
     return ()=>{stop();document.removeEventListener('pointerdown',input,true);document.removeEventListener('keydown',input,true);document.removeEventListener('wheel',input,true);window.removeEventListener('pagehide',stop);};
   });
+  let prepared:ReturnType<typeof current>|null=null; // plain on purpose: never a dependency
+  onDestroy(()=>{if(prepared){printAhead(prepared).clear();cancelWarmOpening(prepared,true);}});
   $effect(()=>{
     const state=current(),owner=printAhead(state),screen=state.screen;
+    // A cleanup sees the values from before the change, so it would throw the
+    // ticket away on the very click that claims it. Decide here instead.
+    if(prepared && prepared!==state){printAhead(prepared).clear();cancelWarmOpening(prepared);}
+    prepared=state;
     if(screen==='layout')return; // Foreground claims the existing ticket.
     if(screen!=='canvas' || !state.project || state.readOnly || state.loadingProject || state.busy) {owner.clear();cancelWarmOpening(state);return;}
     // Layout validates this retained result when it is mounted again. Do not
@@ -94,8 +100,6 @@
       window.removeEventListener('pagehide',close);
       document.removeEventListener('pointerdown',input,true);document.removeEventListener('keydown',input,true);
       document.removeEventListener('wheel',input,true);
-      // Reading live state in cleanup preserves the ticket on a Layout click.
-      if(state.screen!=='layout'){owner.clear();cancelWarmOpening(state);}
     };
   });
 </script>

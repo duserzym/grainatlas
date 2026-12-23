@@ -1088,10 +1088,10 @@
         </label>
       {/if}
       {/if}
-      {#if whole && !openingState.busy && !stale && !pending}
+      {#if whole && !openingState.busy}
         <p class="faint small" data-testid="whole-stats">1 sheet, {whole.stats.orientation}, <b>1 mm = {whole.registration.um_per_mm} µm</b>. Source pixel {whole.stats.source_pixel_um.toFixed(2)} µm; smallest detail about {Math.round(whole.stats.smallest_detail_300_um)} µm at 300 dpi, {Math.round(whole.stats.smallest_detail_600_um)} µm at 600 dpi.</p>
       {/if}
-      {#if sheets && !openingState.busy && !stale && !pending}
+      {#if sheets && !openingState.busy}
         {@const st = fullSummary?.stats as SheetResult['stats'] ?? sheets.stats}
         {#if st.resolution?.some(p => p.low_resolution)}<p class="faint small" data-testid="low-print-dpi">Some pages are under 200 dpi at this print size.</p>{/if}
 
@@ -1197,7 +1197,7 @@
           <SpotLabelOverlay report={visibleLabelReports.find(p => p.sheet === pageIdx + 1)} paper={result.paper_mm} pixelsPerMM={PX_PER_MM} onpin={savePin} />
         {/if}
       </PanZoom>
-      <div class="pager glass" data-ui inert={openingState.busy || stale || pending}>
+      <div class="pager glass" data-ui inert={openingState.busy}>
         <button class="icon" aria-label="Previous page" title="Previous page" disabled={pageIdx === 0} onclick={() => pageIdx--}>‹</button>
         <span class="num">{pageIdx + 1} / {result.pages.length}</span>
         <button class="icon" aria-label="Next page" title="Next page" data-testid="next-page" disabled={pageIdx >= result.pages.length - 1} onclick={() => pageIdx++}>›</button>
