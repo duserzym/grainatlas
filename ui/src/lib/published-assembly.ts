@@ -1,11 +1,20 @@
 /** Worker-only, exact red-channel assembly. At most 64 compressed tiles and
  * eight bitmaps are in flight, with one full-size area buffer. */
 import { ImageCache } from './tile-cache.ts';
-export interface PublishedArea { id: string; path: string; w: number; h: number; level?: number; sha256?: string | null; reused?: boolean }
+export interface PublishedArea { id: string; path: string; w: number; h: number; level?: number; sha256?: string | null; tileHashes?: string[]; reused?: boolean }
 const assembledCache = new ImageCache();
 
-/** Full source hashes key disposable assembled bytes in the same capped cache as
- * compressed tiles. No second mount is retained in JS memory. */
+/** Published level-zero tile hashes identify actual images. mosaic_sha256 is a
+ * raw recipe hash and can remain unchanged when publishing a tone overlay. */
+async function assemblyKey(area: PublishedArea, tile: number): Promise<string | undefined> {
+  const count = Math.ceil(area.w / tile) * Math.ceil(area.h / tile);
+  if (area.tileHashes?.length !== count || !area.tileHashes.every(hash => /^[a-f0-9]{64}$/i.test(hash))) return undefined;
+  const identity = JSON.stringify(['red-channel-v1', area.w, area.h, tile, area.level ?? 0, area.tileHashes]);
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Same capped disposable store as compressed tiles; no second JS mount. */
 export async function assemblePublishedAreas(
   areas: PublishedArea[], tile: number,
   read: (path: string) => Promise<ArrayBuffer>,
@@ -14,11 +23,12 @@ export async function assemblePublishedAreas(
   cache: ImageCache = assembledCache,
 ): Promise<void> {
   try {
-    if (areas.every(area => !area.sha256)) {
+    if (areas.every(area => !area.tileHashes)) {
       await assembleTiles(areas, tile, read, ready, controller);
     } else for (const area of areas) {
       controller.signal.throwIfAborted();
-      const cached = area.sha256 ? await cache.get(area.sha256) : undefined;
+      const key = await assemblyKey(area, tile);
+      const cached = key ? await cache.getAssembly(key) : undefined;
       controller.signal.throwIfAborted();
       if (cached && cached.byteLength === area.w * area.h) {
         await ready({ ...area, reused: true }, new Uint8Array(cached));
@@ -29,8 +39,8 @@ export async function assemblePublishedAreas(
         const cancel = () => local.abort(controller.signal.reason);
         controller.signal.addEventListener('abort', cancel, { once: true });
         try {
-          await assembleTiles([area], tile, read, async (area, pixels) => {
-            if (area.sha256) await cache.put(area.sha256, pixels.buffer as ArrayBuffer);
+          await assembleTiles([area], tile, read, async (area, pixels, verified) => {
+            if (key && verified) await cache.putAssembly(key, pixels.buffer as ArrayBuffer);
             controller.signal.throwIfAborted();
             await ready(area, pixels);
           }, local);
@@ -45,13 +55,14 @@ export async function assemblePublishedAreas(
 async function assembleTiles(
   areas: PublishedArea[], tile: number,
   read: (path: string) => Promise<ArrayBuffer>,
-  ready: (area: PublishedArea, pixels: Uint8Array) => Promise<void>,
+  ready: (area: PublishedArea, pixels: Uint8Array, verified: boolean) => Promise<void>,
   controller: AbortController,
 ): Promise<void> {
+  const unverified = new Set<PublishedArea>();
   const check = () => controller.signal.throwIfAborted();
   const tiles = areas.flatMap(area => Array.from({ length: Math.ceil(area.w / tile) * Math.ceil(area.h / tile) }, (_, i) => {
     const x = i % Math.ceil(area.w / tile), y = Math.floor(i / Math.ceil(area.w / tile));
-    return { area, x, y, path: `${area.path}/${area.level ?? 0}/${x}_${y}.webp` };
+    return { area, x, y, hash: area.tileHashes?.[i], path: `${area.path}/${area.level ?? 0}/${x}_${y}.webp` };
   }));
   const ahead = new Map<number, Promise<{ bytes: ArrayBuffer } | { error: unknown }>>();
   const decoded = new Map<number, Promise<{ bmp: ImageBitmap } | { error: unknown }>>();
@@ -66,6 +77,12 @@ async function assembleTiles(
       try {
         check();
         const bytes = await read(tiles[index].path);
+        const expected = tiles[index].hash;
+        if (expected) {
+          const digest = await crypto.subtle.digest('SHA-256', bytes);
+          const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+          if (actual !== expected.toLowerCase()) unverified.add(tiles[index].area);
+        } else unverified.add(tiles[index].area);
         check();
         return { bytes };
       } catch (error) {
@@ -135,7 +152,7 @@ async function assembleTiles(
         decodeAhead();
       }
       check();
-      await ready(area, pixels);
+      await ready(area, pixels, !unverified.has(area));
     }
   } catch (error) {
     throw failure ?? error;

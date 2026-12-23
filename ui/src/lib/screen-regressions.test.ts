@@ -17,12 +17,12 @@ it('saved project and draft fragments are byte-identical across edits, undo, mut
   const { areas, grains, elements } = screenPerformanceMount();
   const project = { uuid:'invented', areas, grainatlas_ui:{ grains, spots:elements.spots, labels:[], tone:{ a:{gamma:1} } }, optional:undefined, name:'é\n"\\𐐀' };
   const original = JSON.stringify(project);
-  expect(stringifySavedProject(project)).toBe(original);
   let serializations=0;
   for (const g of Object.values(grains).flat()) {
     const points=g.polygon_um;
     Object.defineProperty(g,'polygon_um',{enumerable:true,get(){serializations++;return points;}});
   }
+  expect(stringifySavedProject(project)).toBe(original);
   // Warm this same object cache, then a single replaced row must visit only its outline.
   const changed={...project,grainatlas_ui:{...project.grainatlas_ui,grains:{...grains,'area-0':grains['area-0'].map((g,i)=>i?g:{...g,number:12345})}}};
   serializations=0;

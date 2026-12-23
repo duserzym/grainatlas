@@ -1,34 +1,56 @@
-/** JSON byte preservation with immutable element fragments. The store's grain,
- * spot and label rows are replaced on edit and shared with undo snapshots.
- * Mutable project/area/tone records are ALWAYS serialized afresh. Only rows
- * supplied by these two persistence entry points enter this weak cache. */
-const rows = new WeakMap<object, string>();
-function row(value: object): string {
+import { freezeRow } from './freeze-rows.ts';
+/** Exact JSON plus its contents escaped for the write-ahead journal. Weak row
+ * entries live only as long as their immutable source (including undo history).
+ * Mutable project/area/tone records are always serialized afresh. */
+export interface SavedJSON { text: string; quoted: string }
+type Fragment = { text: string; escaped: string };
+const rows = new WeakMap<object, Fragment>();
+const escape = (text: string) => JSON.stringify(text).slice(1, -1);
+function fragment(text: string): Fragment { return { text, escaped: escape(text) }; }
+function plain(value: unknown): Fragment | undefined {
+  const text = JSON.stringify(value);
+  return text === undefined ? undefined : fragment(text);
+}
+function row(value: object): Fragment {
   let json = rows.get(value);
-  if (json === undefined) { json = JSON.stringify(value); rows.set(value, json); }
+  if (json === undefined) { freezeRow(value); json = fragment(JSON.stringify(value)); rows.set(value, json); }
   return json;
 }
-function list(value: unknown): string | undefined {
-  if (!Array.isArray(value)) return JSON.stringify(value);
-  return `[${Array.from(value, v => v && typeof v === 'object' ? row(v) : JSON.stringify(v) ?? 'null').join(',')}]`;
+function join(parts: Fragment[], left: string, right: string): Fragment {
+  return { text: left + parts.map(v => v.text).join(',') + right,
+    escaped: escape(left) + parts.map(v => v.escaped).join(',') + escape(right) };
 }
-function object(value: object, field: (key: string, value: unknown) => string | undefined): string {
-  return `{${Object.keys(value).flatMap(key => {
+function list(value: unknown): Fragment | undefined {
+  if (!Array.isArray(value)) return plain(value);
+  return join(Array.from(value, v => v && typeof v === 'object' ? row(v) : plain(v) ?? fragment('null')), '[', ']');
+}
+function object(value: object, field: (key: string, value: unknown) => Fragment | undefined): Fragment {
+  return join(Object.keys(value).flatMap(key => {
     const json = field(key, (value as Record<string, unknown>)[key]);
-    return json === undefined ? [] : [`${JSON.stringify(key)}:${json}`];
-  }).join(',')}}`;
+    if (json === undefined) return [];
+    const prefix = JSON.stringify(key) + ':';
+    return [{ text: prefix + json.text, escaped: escape(prefix) + json.escaped }];
+  }), '{', '}');
 }
-function grains(value: unknown): string | undefined {
-  return value && typeof value === 'object' ? object(value, (_k,v) => list(v)) : JSON.stringify(value);
+function grains(value: unknown): Fragment | undefined {
+  return value && typeof value === 'object' ? object(value, (_k,v) => list(v)) : plain(value);
 }
-function elements(value: unknown): string | undefined {
-  return value && typeof value === 'object' ? object(value, (k,v) => ['grains','spots','labels'].includes(k) ? list(v) : JSON.stringify(v)) : JSON.stringify(value);
+function elements(value: unknown): Fragment | undefined {
+  return value && typeof value === 'object' ? object(value, (k,v) => ['grains','spots','labels'].includes(k) ? list(v) : plain(v)) : plain(value);
 }
-export function stringifySavedProject(project: object): string {
-  return object(project, (k,v) => k === 'grainatlas_ui' && v && typeof v === 'object'
-    ? object(v, (key,value) => key === 'grains' ? grains(value) : key === 'spots' || key === 'labels' ? list(value) : JSON.stringify(value))
-    : JSON.stringify(v));
+function saved(json: Fragment): SavedJSON { return { text: json.text, quoted: '"' + json.escaped + '"' }; }
+export function savedProjectJSON(project: object): SavedJSON {
+  return saved(object(project, (k,v) => k === 'grainatlas_ui' && v && typeof v === 'object'
+    ? object(v, (key,value) => key === 'grains' ? grains(value) : key === 'spots' || key === 'labels' ? list(value) : plain(value))
+    : plain(v)));
 }
-export function stringifySavedDraft(draft: object): string {
-  return object(draft, (k,v) => ['base','base_seen','pending','bundle_base','database_added'].includes(k) ? elements(v) : JSON.stringify(v));
+export function savedDraftJSON(draft: object): SavedJSON {
+  return saved(object(draft, (k,v) => ['base','base_seen','pending','bundle_base','database_added'].includes(k) ? elements(v) : plain(v)));
+}
+export function stringifySavedProject(project: object): string { return savedProjectJSON(project).text; }
+export function stringifySavedDraft(draft: object): string { return savedDraftJSON(draft).text; }
+/** Wrap a project in the existing recovery-copy envelope without re-escaping it. */
+export function savedCopyJSON(project: SavedJSON, when: string, path: string): SavedJSON {
+  const prefix = `{"saved_at":${JSON.stringify(when)},"path":${JSON.stringify(path)},"project":`;
+  return { text: prefix + project.text + '}', quoted: '"' + escape(prefix) + project.quoted.slice(1, -1) + '}"' };
 }

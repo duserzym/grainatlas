@@ -1,6 +1,7 @@
+import { imageTasks } from './task-slices.ts';
 /** Disposable published image bytes, separate from project/draft storage. */
 export const IMAGE_CACHE_CAP = 1_000_000_000;
-export interface CacheEntry { hash: string; size: number; lastUsed: number }
+export interface CacheEntry { hash: string; size: number; lastUsed: number; assemblyKey?: string }
 export interface CacheStore {
   get(hash: string): Promise<ArrayBuffer | undefined>;
   metadata(hash: string): Promise<CacheEntry | undefined>;
@@ -82,7 +83,7 @@ export class ImageCache {
   private db() { return this.database ??= this.open(); }
 
   private touches = new Map<string, number>();
-  private writes: { hash: string; bytes: ArrayBuffer; done: () => void; epoch: number }[] = [];
+  private writes: { hash: string | null; assemblyKey?: string; bytes: ArrayBuffer; done: () => void; epoch: number }[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private flushing: Promise<void> | null = null;
   private epoch = 0;
@@ -107,12 +108,30 @@ export class ImageCache {
     } catch { return undefined; }
   }
 
+  /** The recipe's mosaic_sha256 need not describe published toned pixels.
+   * Disposable assembly provenance is the complete ordered compressed manifest. */
+  async getAssembly(assemblyKey: string): Promise<ArrayBuffer | undefined> {
+    const epoch = this.epoch;
+    try {
+      const hit = await (await this.db()).transaction(false, async store => {
+        const entry = (await store.oldest()).find(entry => entry.assemblyKey === assemblyKey);
+        return entry ? { bytes: await store.get(entry.hash), hash: entry.hash } : undefined;
+      });
+      if (hit?.bytes && epoch === this.epoch) { this.touches.set(hit.hash, this.now()); this.schedule(); return hit.bytes; }
+    } catch { /* disposable cache */ }
+    return undefined;
+  }
+  putAssembly(assemblyKey: string, bytes: ArrayBuffer): Promise<void> {
+    return this.queuePut(null, bytes, assemblyKey);
+  }
+
   /** Verified writes still complete before put/load resolves. Only disposable LRU
    * timestamps are deferred; a cache hit never acquires a disk write lock. */
-  put(hash: string, bytes: ArrayBuffer): Promise<void> {
+  put(hash: string, bytes: ArrayBuffer): Promise<void> { return this.queuePut(hash, bytes); }
+  private queuePut(hash: string | null, bytes: ArrayBuffer, assemblyKey?: string): Promise<void> {
     if (bytes.byteLength > this.cap) return Promise.resolve();
     return new Promise(done => {
-      this.writes.push({ hash, bytes, done, epoch: this.epoch });
+      this.writes.push({ hash, bytes, done, epoch: this.epoch, ...(assemblyKey ? { assemblyKey } : {}) });
       // Group concurrently arriving tiles, without delaying a lone tile's durability.
       if (this.timer !== undefined) clearTimeout(this.timer);
       this.timer = undefined;
@@ -135,11 +154,11 @@ export class ImageCache {
     const epoch = this.epoch;
     this.flushing = (async () => {
       try {
-        const verified = await Promise.all(writes.map(async job => {
+        const verified = await Promise.all(writes.map(job => imageTasks.run(async () => {
           const digest = await crypto.subtle.digest('SHA-256', job.bytes);
           const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-          return actual === job.hash.toLowerCase() && job.epoch === this.epoch ? job : null;
-        }));
+          return (job.hash === null || actual === job.hash.toLowerCase()) && job.epoch === this.epoch ? { ...job, hash: actual } : null;
+        })));
         if (epoch !== this.epoch || (!touches.size && !verified.some(Boolean))) return;
         await (await this.db()).transaction(true, async store => {
           if (epoch !== this.epoch) return;
@@ -152,7 +171,7 @@ export class ImageCache {
             if (!job) continue;
             const previous = await store.metadata(job.hash);
             size += job.bytes.byteLength - (previous?.size ?? 0);
-            await store.put({ hash: job.hash, size: job.bytes.byteLength, lastUsed: this.now() }, job.bytes);
+            await store.put({ ...previous, hash: job.hash, size: job.bytes.byteLength, lastUsed: this.now(), ...(job.assemblyKey ? { assemblyKey: job.assemblyKey } : {}) }, job.bytes);
             if (size > this.cap) for (const entry of await store.oldest()) {
               await store.remove(entry.hash);
               size -= entry.size;

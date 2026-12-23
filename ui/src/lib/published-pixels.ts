@@ -1,3 +1,4 @@
+import { publishedManifests } from './published-manifest.ts';
 import { decodePublishedAreas } from './published-decoder.ts';
 import { transportSnapshot } from './core/transport.ts';
 import { bundlePixels, isNeutral, overlayFor, type BundleSources } from './bundle-tone.ts';
@@ -59,7 +60,7 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady): Prom
       check();
       const sources: BundleSources = {};
       const mosaics: typeof app.stitched = {};
-      await decodePublishedAreas(areas.map(({ id, path, w, h, mosaic_sha256 }) => ({ id, path, w, h, sha256: mosaic_sha256 })), tile, async path => {
+      await decodePublishedAreas(publishedManifests(areas.map(({ id, path, w, h, mosaic_sha256 }) => ({ id, path, w, h, sha256: mosaic_sha256 })), tile, remote.atlas.files), tile, async path => {
         check();
         const bytes = await publishedFile(remote, path, controller.signal);
         check();

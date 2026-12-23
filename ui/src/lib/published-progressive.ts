@@ -1,3 +1,4 @@
+import { publishedManifests } from './published-manifest.ts';
 import { bundlePixels } from './bundle-tone.ts';
 import { decodePublishedAreas } from './published-decoder.ts';
 import { cancelPublishedPixels, loadPublishedPixels, type PublishedFullArea } from './published-pixels.ts';
@@ -62,7 +63,7 @@ export async function loadPublishedAreas(
       return level ? [{ id: area.id, path: area.path, w: level.w, h: level.h, level: level.z, scale: level.scale }] : [];
     });
     try {
-      if (coarse.length) await decodePublishedAreas(coarse, remote.atlas.tile_size, async path => {
+      if (coarse.length) await decodePublishedAreas(publishedManifests(coarse, remote.atlas.tile_size, remote.atlas.files), remote.atlas.tile_size, async path => {
         check();
         const bytes = await publishedFile(remote, path, controller.signal);
         check();

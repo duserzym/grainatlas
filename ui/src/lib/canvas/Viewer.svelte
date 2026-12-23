@@ -429,10 +429,13 @@
     // Diagnostic A/B path for the browser harness, never a user GPU setting.
     composite = !(window as Window & { __GRAINATLAS_LIVE_OVERLAY__?: boolean }).__GRAINATLAS_LIVE_OVERLAY__;
     const unregisterZoom = registerZoomView(host, { zoomBy, fit: fitAll });
-    const ro = new ResizeObserver(() => {
-      const r = host.getBoundingClientRect();
+    const ro = new ResizeObserver(entries => {
+      const r = entries[0]?.contentRect;
+      if (!r) return;
       const old = size;
-      size = { w: Math.max(1, r.width), h: Math.max(1, r.height) };
+      const next = { w: Math.max(1, r.width), h: Math.max(1, r.height) };
+      if (old.w === next.w && old.h === next.h) return;
+      size = next;
       navigation.clear();
       camera.immediate(view ? { ...view, w: size.w, h: size.h } : fittedView());
       if (old.w !== size.w || old.h !== size.h) schedule();

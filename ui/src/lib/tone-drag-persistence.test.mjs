@@ -53,6 +53,18 @@ test('an older automatic writer cannot end or serialize a new active drag',t=>{
   assert.equal(saved.length,1);assert.equal(edited.mock.callCount(),1);
   assert.equal(saved[0].grainatlas_ui.tone.a.exposure,.6);
 });
+test('pointer release returns before the real store writes, and close still retains the final tone immediately', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { saved, edited, tracked } = setup(t);
+  drag(); toneWork.release();
+  assert.equal(toneWork.held, false);
+  assert.equal(saved.length, 0); assert.equal(edited.mock.callCount(), 0); assert.equal(tracked.mock.callCount(), 0);
+  app.flushPersistence(); // The same synchronous boundary used before close/save.
+  assert.equal(saved.length, 1); assert.equal(edited.mock.callCount(), 1); assert.equal(tracked.mock.callCount(), 1);
+  assert.equal(saved[0].grainatlas_ui.tone.a.exposure, .6);
+  t.mock.timers.tick(1000); flushWrites();
+  assert.equal(saved.length, 1, 'the cancelled background callback cannot duplicate the close write');
+});
 test('observer and persistence still converge to the final value after keyboard/idle edits',t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {saved,edited}=setup(t);

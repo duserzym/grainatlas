@@ -25,10 +25,10 @@ export class ToneWork {
   }
   cancel(key: object) { this.jobs.delete(key); }
   private cancelTimer() { if (this.timer !== null) clearTimeout(this.timer); this.timer = null; }
-  private schedule() {
+  private schedule(delay = this.delay) {
     this.cancelTimer();
     if (this.held || !this.jobs.size) return;
-    this.timer = setTimeout(() => { this.timer = null; this.active = false; this.flush(); }, this.delay);
+    this.timer = setTimeout(() => { this.timer = null; this.active = false; this.flush(); }, delay);
   }
   flush(durableOnly = false) {
     if (this.draining) return;
@@ -41,7 +41,9 @@ export class ToneWork {
       }
     } finally { this.draining = false; this.schedule(); }
   }
-  end() {
+  /** Input release publishes the final state now; durable callbacks run next task. */
+  release() { this.end(false); }
+  end(drain = true) {
     if (this.ending) return;
     this.ending = true;
     const finish = this.finishGesture; this.finishGesture = null;
@@ -51,7 +53,7 @@ export class ToneWork {
     try { finish?.(); }
     finally {
       this.active = false;
-      try { this.flush(true); }
+      try { if (drain) this.flush(true); else this.schedule(0); }
       finally { this.ending = false; }
     }
   }
@@ -72,8 +74,8 @@ export function installToneEvents(doc: Document, win: Window, flush: () => void)
   const end = () => { toneWork.end(); flush(); };
   // A canvas release may just have queued a large project/draft write. Only
   // tone input owns this boundary; unrelated tools keep their after-paint write.
-  const release = () => { if (toneWork.active) end(); };
-  const change = (event: Event) => { if (toneTarget(event)) { toneWork.end(); flush(); } };
+  const release = () => { if (toneWork.active) toneWork.release(); };
+  const change = (event: Event) => { if (toneTarget(event)) toneWork.release(); };
   const hidden = () => { if (doc.visibilityState === 'hidden') end(); };
   doc.addEventListener('pointerdown', down, true);
   doc.addEventListener('input', input, true);

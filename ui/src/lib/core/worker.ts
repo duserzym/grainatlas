@@ -1,3 +1,4 @@
+import { WorkerGrains } from './transport';
 // Web Worker hosting the wasm core. Messages: {id, op, args}; replies:
 // {id, ok, value} or {id, ok: false, error}; progress: {id, progress}.
 // Image buffers go back as transferables.
@@ -12,6 +13,7 @@ declare module './pkg/grainatlas.js' {
 
 let ready: ReturnType<typeof init> | null = null;
 let session: wasm.Session | null = null;
+const grainTransport = new WorkerGrains();
 
 function img(buf: Uint8Array) {
   if (buf.length < 8) return null;
@@ -136,7 +138,7 @@ self.onmessage = async (e: MessageEvent) => {
     await ready;
     const h = ops[op];
     if (!h) throw new Error(`unknown op ${op}`);
-    let value = await h(args, id);
+    let value = await h(grainTransport.receive(op, args, e.data.grainKeys, e.data.grainOutlines), id);
     // Copy out of wasm memory so the buffer can be transferred.
     if (value instanceof Uint8Array) value = value.slice();
     else if (value instanceof Uint32Array) value = value.slice();

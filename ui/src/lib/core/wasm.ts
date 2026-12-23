@@ -6,7 +6,7 @@
 import type { Core, PackageFile, RawImage } from './core';
 import type { AreaParams, EditOp, AreaRegistration, BundleOptions, Fiducial, Grain, LaserAdapterInfo, LaserFit, Published, LayoutParams, LayoutResult, LooseSpec, MosaicJson, OpenResult, Ownership, PackageInfo, Progress, Project, SegmentParams, OutlinePad, WholeParams, WholeResult, SheetParams, SheetResult, SheetPlan, StripEdit, PrintEdits, SheetRect, Spot, Label, StitchSummary, ToneParams } from './types';
 
-import { transportSnapshot } from './transport';
+import { transportSnapshot, GrainTransport } from './transport';
 
 import wasmUrl from './pkg/grainatlas_bg.wasm?url';
 
@@ -25,6 +25,7 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; onProgre
 export class WasmCore implements Core {
   readonly kind = 'wasm' as const;
   private worker!: Worker;
+  private grainTransport = new GrainTransport();
   private workerReady!: Promise<void>;
   private disposed = false;
   private lutWorker: Worker | null = null;
@@ -44,6 +45,7 @@ export class WasmCore implements Core {
   }
 
   private spawn() {
+    this.grainTransport.clear();
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     const worker = this.worker;
     this.workerReady = compiledModule().then((module) => {
@@ -77,7 +79,11 @@ export class WasmCore implements Core {
     const id = ++this.seq;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject, onProgress });
-      try { this.worker.postMessage({ id, op, args: transportSnapshot(args) }, transfer); }
+      try {
+        const payload = this.grainTransport.prepare(op, args);
+        this.worker.postMessage({ id, op, args: payload.args, ...(payload.grainKeys ? { grainKeys: payload.grainKeys, grainOutlines: payload.grainOutlines } : {}) }, [...transfer, ...payload.transfers]);
+        payload.commit();
+      }
       catch (error) { this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
     });
   }
@@ -379,7 +385,7 @@ export class WasmCore implements Core {
   async mosaicExportNext(): Promise<import('./core').MosaicExportChunk> { return this.call('mosaicExportNext'); }
   async abortMosaicExport(): Promise<void> { await this.call('mosaicExportAbort'); }
   async beginGrainExport(project: Project, options: import('./core').GrainExportOptions): Promise<void> {
-    await this.ready(); return this.call('grainExportBegin', { project: JSON.parse(JSON.stringify(project)), options });
+    await this.ready(); return this.call('grainExportBegin', { project, options });
   }
   async grainExportBatch(zipStream: boolean, onProgress?: (p: Progress) => void): Promise<import('./core').GrainExportBatch> {
     await this.ready(); return this.call('grainExportBatch', { zipStream }, onProgress);

@@ -689,6 +689,7 @@ class AppState {
 
   /** Keep unsaved changes per saved location, or per package for a package opened alone. */
   private tonePersistence = {};
+  private syncWrite = {};
   private toneWatch = {};
   private toneObserved = new Map<string, string>();
   /** The observer tracks only the active record; serialization happens at idle. */
@@ -719,7 +720,11 @@ class AppState {
       const p = this.fullProject(false);
       if (p) {
         appStorage.track(this, 'project', () => persistProject(p, path, undefined, undefined, true));
-        this.sync.track();
+        // Keep diff/projection work out of the project serialization task.
+        // flushWrites still drains project → diff → draft synchronously.
+        deferredWrites.enqueue(this.syncWrite, () => {
+          if (!this.readOnly && !this.loadingProject && !this.storedCopy && this.project?.uuid === uuid && (this.projectPath?.path ?? null) === path) this.sync.track();
+        });
       }
     });
   }

@@ -7,6 +7,30 @@
   } = $props();
   const usable = $derived(grains.filter(g => !g.artifact && g.polygon_um.length >= 3));
   const unavailable = $derived(disabled || usable.length < 2);
+  // Native options keep their exact values/order, but a large area's options
+  // mount in short tasks. Keep its chosen reference visible from the first slice.
+  let shownCount = $state(64);
+  $effect(() => {
+    const length = usable.length;
+    let count = Math.min(64, length), timer: ReturnType<typeof setTimeout> | undefined;
+    shownCount = count;
+    const more = () => {
+      shownCount = count = Math.min(length, count + 64);
+      if (count < length) timer = setTimeout(more, 0);
+    };
+    if (count < length) timer = setTimeout(more, 0);
+    return () => clearTimeout(timer);
+  });
+  const shown = $derived.by(() => {
+    const rows = usable.slice(0, shownCount);
+    const chosen = tone.grain_norm.reference;
+    if (chosen && !rows.some(g => g.id === chosen)) {
+      const row = usable.find(g => g.id === chosen);
+      if (row) rows.push(row);
+    }
+    return rows;
+  });
+  const preparing = $derived(shownCount < usable.length);
   function edit<K extends keyof ToneParams['grain_norm']>(key: K, value: ToneParams['grain_norm'][K]) {
     if (unavailable) return;
     onstart?.();
@@ -31,9 +55,9 @@
     <input type="range" min="0" max="1" step="0.05" value={tone.grain_norm.strength} oninput={e => number('strength', e.currentTarget)} data-testid="grain-norm-strength" /></label>
   <div class="row3">
     <label class="field">Match to
-      <select data-testid="grain-norm-reference" value={tone.grain_norm.reference ?? ''} onchange={e => edit('reference', e.currentTarget.value || null)}>
+      <select data-testid="grain-norm-reference" disabled={preparing} aria-busy={preparing} value={tone.grain_norm.reference ?? ''} onchange={e => edit('reference', e.currentTarget.value || null)}>
         <option value="">the area</option>
-        {#each usable as g (g.id)}<option value={g.id}>grain {grainNumber(g)}</option>{/each}
+        {#each shown as g (g.id)}<option value={g.id}>grain {grainNumber(g)}</option>{/each}
       </select>
     </label>
     <label class="field">Soft edge µm <input data-testid="grain-norm-feather" type="number" min="0" step="0.5" value={tone.grain_norm.feather_um} oninput={e => number('feather_um', e.currentTarget)} /></label>

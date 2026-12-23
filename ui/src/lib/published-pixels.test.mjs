@@ -191,7 +191,10 @@ test('fetching runs 64 tiles ahead of a stalled decoder, with eight ordered deco
   };
   core.setPackageDigest = async () => assert.equal(app.pixelsLoad.done, app.pixelsLoad.total);
   const loading = loadPublishedPixels(app);
-  await settle();
+  // Admission now yields between bounded groups. Still require all 64 reads
+  // before a single decode completes, with the same exact look-ahead bound.
+  const deadline = performance.now() + 2000;
+  while ((paths.length < 64 || app.pixelsLoad.done < 64 || decodes.jobs.length < 8) && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1));
   assert.equal(paths.length, 64, 'network refills without waiting for a decode');
   assert.equal(app.pixelsLoad.done, 64);
   assert.equal(decodes.jobs.length, 8);
@@ -220,7 +223,10 @@ test('all queued and late bitmaps close on stop, decode failure, dimension misma
       getContext() { return { clearRect() {}, drawImage() { throw new Error('Copy failed'); } }; }
     };
     const loading = loadPublishedPixels(app);
-    await settle();
+    t.after(() => { app.cancelPixelsLoad?.(); decodes.release(); });
+    const deadline = performance.now() + 2000;
+    while ((fetched < 64 || decodes.jobs.length < 8) && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1));
+    assert.equal(fetched, 64);
     assert.equal(decodes.jobs.length, 8);
     // Leave one decode pending until after the failure, with six ready bitmaps.
     for (const job of decodes.jobs.slice(1, 7)) job.resolve();

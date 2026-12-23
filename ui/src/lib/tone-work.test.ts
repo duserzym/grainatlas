@@ -49,7 +49,7 @@ test('histogram/inset work freezes while held, keeps only the latest value, and 
   vi.advanceTimersByTime(1);expect(pictures).toEqual([60]);
   work.defer(key,()=>pictures.push(61));work.cancel(key);vi.advanceTimersByTime(1000);expect(pictures).toEqual([60]);
 });
-for(const boundary of ['pointerup','change','pointercancel','beforeunload','pagehide','visibilitychange'])test(`${boundary} drains durable work exactly once, including an empty final event`,()=>{
+for(const boundary of ['pointerup','change','pointercancel','beforeunload','pagehide','visibilitychange'])test(`${boundary} preserves final durable work once with the required task boundary`,()=>{
   vi.useFakeTimers();const doc=new EventTarget() as unknown as Document,win=new EventTarget() as unknown as Window;
   const flush=vi.fn(),saved:number[]=[],key={};let last=0;
   const remove=installToneEvents(doc,win,flush);
@@ -58,5 +58,18 @@ for(const boundary of ['pointerup','change','pointercancel','beforeunload','page
   if(boundary==='change') {Object.defineProperty(e,'target',{value:{closest:()=>({})}});doc.dispatchEvent(e);}
   else if(boundary==='visibilitychange'){Object.defineProperty(doc,'visibilityState',{value:'hidden'});doc.dispatchEvent(e);}
   else win.dispatchEvent(e);
+  const input = ['pointerup','change','pointercancel'].includes(boundary);
+  expect(saved).toEqual(input ? [] : [60]);
+  if (input) { expect(flush).not.toHaveBeenCalled(); vi.advanceTimersByTime(0); }
   expect(saved).toEqual([60]);vi.advanceTimersByTime(1000);expect(saved).toEqual([60]);remove();
+});
+
+test('pagehide immediately after release drains durable work before its scheduled task', () => {
+  vi.useFakeTimers();
+  const doc = new EventTarget() as unknown as Document, win = new EventTarget() as unknown as Window;
+  const saved: number[] = [], remove = installToneEvents(doc, win, () => saved.push(2));
+  toneWork.begin(); toneWork.defer({}, () => saved.push(1), true);
+  win.dispatchEvent(new Event('pointerup')); expect(saved).toEqual([]);
+  win.dispatchEvent(new Event('pagehide')); expect(saved).toEqual([1, 2]);
+  vi.runAllTimers(); expect(saved).toEqual([1, 2]); remove();
 });

@@ -115,9 +115,25 @@ for (const { viewport, mountLabel } of [{ width: 1440, height: 900 }, { width: 1
     await expect(caption).toHaveAttribute('title', 'Sample A, Sample B');
     await expect(caption).toHaveText('');
     const areaSelect = frame.getByRole('combobox', { name: 'Area', exact: true });
-    const camera = frame.locator('.viewer[data-view] > svg.overlay > g');
+    const camera = frame.locator('.viewer[data-view] > svg.image-controls > g');
     const before = await camera.getAttribute('transform');
     const child = page.frames().find(f => f.name() === `${FRAME_NAME_PREFIX}grainatlas`)!;
+    // Sample both live groups in the same animation frame throughout navigation.
+    // This state belongs to the spec's JSHandle, never to application state.
+    const transforms = await child.evaluateHandle(() => {
+      const state = { frames: 0, changes: 0, previous: '', mismatches: [] as string[][], frame: 0 };
+      const sample = () => {
+        const values = Array.from(document.querySelectorAll('.viewer[data-view] > svg.moving-overlay > g'), g => g.getAttribute('transform') ?? '');
+        if (values.length) {
+          state.frames++;
+          if (values.length !== 2 || values[0] !== values[1]) state.mismatches.push(values);
+          if (values[0] !== state.previous) { state.changes++; state.previous = values[0]; }
+        }
+        state.frame = requestAnimationFrame(sample);
+      };
+      state.frame = requestAnimationFrame(sample);
+      return { state, stop() { cancelAnimationFrame(state.frame); return state; } };
+    });
     const savedCopies = () => child.evaluate(() => Object.fromEntries(Object.entries(localStorage)
       .filter(([key]) => /grainatlas\.(project\.|copy\.|draft|journal)/.test(key))));
     const storedBefore = await savedCopies();
@@ -176,5 +192,10 @@ for (const { viewport, mountLabel } of [{ width: 1440, height: 900 }, { width: 1
     if (process.env.SCREENSHOTS === '1') await page.screenshot({ path: testInfo.outputPath(`viewer-region-small-${viewport.width}.png`) });
     expect(await savedCopies()).toEqual(storedBefore);
     expect(writes).toEqual([]); expect(unexpected).toEqual([]);
+    const transformResult = await transforms.evaluate(monitor => monitor.stop());
+    expect(transformResult.frames).toBeGreaterThan(0);
+    expect(transformResult.changes).toBeGreaterThan(1);
+    expect(transformResult.mismatches).toEqual([]);
+    await transforms.dispose();
   });
 }

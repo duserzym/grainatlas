@@ -2,10 +2,11 @@ import { expect, it } from 'vitest';
 import { AppStorage, JOURNAL_PREFIX } from './app-storage';
 import { FileStorage, type FileCommands } from './file-storage';
 import { screenPerformanceMount } from './screen-performance-fixture';
-import { stringifySavedProject, stringifySavedDraft } from './saved-json';
+import { savedProjectJSON, savedDraftJSON } from './saved-json';
 import { persistProject } from './stored-copy';
 import { writeDraft, DRAFT_PREFIX, type Draft } from './drafts';
 import type { Project } from './core/types';
+import { DeferredWrites } from './deferred-writes';
 
 function legacyStore(values: Map<string,string>, step=()=>{}) {
   return { get length(){return values.size;}, key:(i:number)=>[...values.keys()][i]??null,
@@ -24,13 +25,14 @@ async function writes(serialized:boolean) {
   const project={uuid:'invented',areas,grainatlas_ui:{grains,spots:elements.spots,labels:[]}};
   const draft={uuid:'invented',base:elements,base_seen:elements,pending:{...elements,spots:elements.spots.map((s,i)=>i?s:{...s,name:'edit'})},updated_at:'invented'};
   const keys=['grainatlas.project.invented','grainatlas.draft.invented','grainatlas.recent'];
-  const values=[serialized?stringifySavedProject(project):JSON.stringify(project),serialized?stringifySavedDraft(draft):JSON.stringify(draft),'["invented"]'];
+  const prepared = serialized ? [savedProjectJSON(project), savedDraftJSON(draft)] : [];
+  const values=[prepared[0]?.text ?? JSON.stringify(project),prepared[1]?.text ?? JSON.stringify(draft),'["invented"]'];
   const disk=new Map(keys.map(key=>[key,JSON.stringify({version:1,value:'old',committed:true})]));
   const legacy=new Map<string,string>(),crashes:Crash[]=[];
   const record=(step:string)=>crashes.push({disk:new Map(disk),legacy:new Map(legacy),step});
   const storage=new AppStorage({indexedDB:()=>undefined,localStorage:()=>legacyStore(legacy,()=>record('journal written/cleared')),fileCommands:async()=>fileCommands(disk,record)});
   await storage.ready();record('before edits');
-  keys.forEach((key,i)=>storage.setItem(key,values[i]));
+  keys.forEach((key,i)=>storage.setItem(key,values[i],prepared[i]?.quoted));
   await storage.flushed();
   expect([...legacy.keys()].filter(k=>k.startsWith(JOURNAL_PREFIX))).toEqual([]);
   const recovered=[];
@@ -85,6 +87,34 @@ it('failed file commit retains the journal and the last safe edit is recovered',
   await reopened.ready();await reopened.flushed();expect(reopened.getItem(key)).toBe('new');
 });
 
+it('every project/diff/draft task boundary recovers the completed journals, and a lifecycle flush drains all three', async () => {
+  for (const boundary of [0, 1, 2, 3]) for (const flush of [false, true]) {
+    const keys = ['grainatlas.project.invented', 'grainatlas.draft.invented'];
+    const disk = new Map(keys.map(key => [key, JSON.stringify({ version: 1, value: 'old', committed: true })]));
+    const legacy = new Map<string, string>(), tasks: (() => void)[] = [], order: string[] = [];
+    const storage = new AppStorage({ indexedDB: () => undefined, localStorage: () => legacyStore(legacy), fileCommands: async () => fileCommands(disk) });
+    await storage.ready();
+    const queue = new DeferredWrites(run => { tasks.push(run); return () => { const at = tasks.indexOf(run); if (at >= 0) tasks.splice(at, 1); }; });
+    const project = savedProjectJSON({ grainatlas_ui: { grains: {}, spots: [{ id: 's', name: 'final' }], labels: [] } });
+    const draft = savedDraftJSON({ pending: { grains: [], spots: [{ id: 's', name: 'final' }], labels: [] } });
+    queue.enqueue({}, () => {
+      order.push('project'); storage.setItem(keys[0], project.text, project.quoted);
+      queue.enqueue({}, () => { order.push('diff'); queue.enqueue({}, () => { order.push('draft'); storage.setItem(keys[1], draft.text, draft.quoted); }); });
+    });
+    for (let i = 0; i < boundary; i++) tasks.shift()!();
+    if (flush) queue.flush();
+    expect(order).toEqual(['project', 'diff', 'draft'].slice(0, flush ? 3 : boundary));
+    // Crash before the next task or asynchronous file commit can run.
+    const savedDisk = new Map(disk), savedJournal = new Map(legacy);
+    const reopened = new AppStorage({ indexedDB: () => undefined, localStorage: () => legacyStore(savedJournal), fileCommands: async () => fileCommands(savedDisk) });
+    await reopened.ready();
+    expect(keys.map(key => reopened.getItem(key))).toEqual([
+      flush || boundary >= 1 ? project.text : 'old', flush || boundary >= 3 ? draft.text : 'old',
+    ]);
+    await Promise.all([storage.flushed(), reopened.flushed()]);
+  }
+});
+
 it('generic persistence callers retain mutable JSON semantics; only immutable owners opt into caching', () => {
   const { areas, grains, elements } = screenPerformanceMount(), values = new Map<string, string>();
   const storage = legacyStore(values);
@@ -100,12 +130,13 @@ it('generic persistence callers retain mutable JSON semantics; only immutable ow
     expect(writeDraft(draft, storage)).toBe(true);
     expect(values.get(DRAFT_PREFIX + draft.uuid)).toBe(JSON.stringify(draft));
   }
-  expect(persistProject(project, null, 'invented', storage, true)).toBe(true);
-  expect(writeDraft(draft, storage, true)).toBe(true);
   let reads = 0;
   for (const g of [...Object.values(grains).flat(), ...elements.grains]) {
     const p = g.polygon_um; Object.defineProperty(g, 'polygon_um', { enumerable: true, get() { reads++; return p; } });
   }
+  expect(persistProject(project, null, 'invented', storage, true)).toBe(true);
+  expect(writeDraft(draft, storage, true)).toBe(true);
+  reads = 0;
   expect(persistProject(project, null, 'invented', storage, true)).toBe(true);
   expect(writeDraft(draft, storage, true)).toBe(true);
   expect(reads).toBe(0);

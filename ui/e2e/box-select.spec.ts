@@ -93,9 +93,53 @@ async function grainHits(page: Page, mock: Mock, box: Box, artifacts = false) {
   return grains.filter((_, i) => inside(points[i], box)).map(g => g.id);
 }
 
+/** Read every logical row through the public table, including virtual offscreen
+ * rows. Keep the caller's scroll position and prove that traversal missed none. */
+async function selectedRows(page: Page, attribute: 'data-grain-id' | 'data-spot-id', selectedOnly = true) {
+  const table = page.locator('.side table.data[aria-rowcount]:visible');
+  const selected = await table.evaluate(async (table, { attribute, selectedOnly }) => {
+    const host = table.closest<HTMLElement>('.list')!;
+    const original = host.scrollTop, seen = new Map<number, string>(), selected = new Set<string>();
+    const settle = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const collect = () => {
+      for (const row of table.querySelectorAll(`tr[${attribute}]`)) {
+        const id = row.getAttribute(attribute)!;
+        seen.set(Number(row.getAttribute('aria-rowindex')), id);
+        if (!selectedOnly || row.classList.contains('selected')) selected.add(id);
+      }
+    };
+    try {
+      host.scrollTop = 0; host.dispatchEvent(new Event('scroll')); await settle(); collect();
+      for (;;) {
+        const before = host.scrollTop;
+        host.scrollTop = Math.min(host.scrollHeight, before + Math.max(1, host.clientHeight / 2));
+        host.dispatchEvent(new Event('scroll')); await settle(); collect();
+        if (host.scrollTop === before) break;
+      }
+      const expected = Number(table.getAttribute('aria-rowcount')) - 1;
+      // Empty tables advertise one empty row, which has no element ID.
+      if (seen.size || table.querySelector(`tr[${attribute}]`)) {
+        if (seen.size !== expected) throw new Error(`Visited ${seen.size} of ${expected} logical rows`);
+        for (let i = 2; i <= expected + 1; i++) if (!seen.has(i)) throw new Error(`Missed logical row ${i}`);
+      }
+      if (!seen.size && !table.querySelector('tbody tr td.muted')) throw new Error('No logical rows or empty placeholder');
+      if (new Set(seen.values()).size !== seen.size) throw new Error('Duplicate logical row IDs');
+      return [...selected].sort();
+    } finally { host.scrollTop = original; host.dispatchEvent(new Event('scroll')); await settle(); }
+  }, { attribute, selectedOnly });
+  const ordinary = await page.locator(`.side table.data:not([aria-rowcount]) tr[${attribute}]${selectedOnly ? '.selected' : ''}`).evaluateAll((rows, attribute) => rows.map(row => row.getAttribute(attribute)!), attribute);
+  return [...new Set([...selected, ...ordinary])].sort();
+}
+
+async function expectGrainRows(page: Page, ids: string[], present: boolean) {
+  await expect.poll(async () => {
+    const rows = await selectedRows(page, 'data-grain-id', false);
+    return ids.filter(id => rows.includes(id)).sort();
+  }).toEqual(present ? [...ids].sort() : []);
+}
+
 async function expectGrains(page: Page, ids: string[]) {
-  await expect.poll(() => page.locator('tr[data-grain-id].selected').evaluateAll(rows =>
-    rows.map(row => row.getAttribute('data-grain-id')!).sort())).toEqual([...ids].sort());
+  await expect.poll(() => selectedRows(page, 'data-grain-id')).toEqual([...ids].sort());
   await expect(page.locator('polygon.grain.sel')).toHaveCount(ids.length);
   await expect(page.locator('[data-testid=spot].sel')).toHaveCount(0);
 }
@@ -138,9 +182,9 @@ test('Select plain boxes replace and clear, Shift adds exact hits, Cmd/Ctrl togg
   await dragBox(page, first);
   await page.keyboard.press('Delete');
   await expectGrains(page, []);
-  for (const id of a) await expect(page.locator(`tr[data-grain-id="${id}"]`)).toHaveCount(0);
+  await expectGrainRows(page, a, false);
   await page.keyboard.press('Meta+z');
-  for (const id of a) await expect(page.locator(`tr[data-grain-id="${id}"]`)).toHaveCount(1);
+  await expectGrainRows(page, a, true);
   expect(mock.unexpected).toEqual([]);
 });
 
@@ -154,8 +198,7 @@ test('Spots tab plain boxes replace, Shift adds and Cmd toggles spot selection',
   const a = hits(first), b = hits(second);
   expect(a.length).toBeGreaterThan(1);
   const expectSpots = async (ids: string[]) => {
-    await expect.poll(() => page.locator('tr[data-spot-id].selected').evaluateAll(rows =>
-      rows.map(row => row.getAttribute('data-spot-id')!).sort())).toEqual([...ids].sort());
+    await expect.poll(() => selectedRows(page, 'data-spot-id')).toEqual([...ids].sort());
     await expect(page.locator('[data-testid=spot].sel')).toHaveCount(ids.length);
     await expect(page.locator('polygon.grain.sel')).toHaveCount(0);
   };
@@ -217,7 +260,7 @@ test('selection gestures leave the saved spots byte-identical, including a drag 
   await page.keyboard.down('Shift');
   await page.mouse.click(start.x, start.y);
   await page.keyboard.up('Shift');
-  await expect(page.locator('tr[data-spot-id].selected')).toHaveAttribute('data-spot-id', spot.id);
+  await expect.poll(() => selectedRows(page, 'data-spot-id')).toEqual([spot.id]);
   await dragBox(page, fromSpot);
   await dragBox(page, fromSpot, ['Meta', 'Shift']);
   await dragBox(page, fromSpot, ['Meta']);
@@ -301,7 +344,7 @@ test('Select plain drag on a selected spot still moves the selected spots togeth
   await page.keyboard.down('Shift');
   await page.mouse.click(other.x, other.y);
   await page.keyboard.up('Shift');
-  await expect(page.locator('tr[data-spot-id].selected')).toHaveCount(2);
+  await expect.poll(() => selectedRows(page, 'data-spot-id')).toEqual(selected.map(s => s.id).sort());
   // Alt disables snapping; the plain drag still starts on a selected spot.
   await dragBox(page, { start, end: { x: start.x + 20, y: start.y + 20 } }, ['Alt']);
   const after = (await savedProject(page)).grainatlas_ui.spots;
@@ -317,7 +360,7 @@ test('Select plain drag on a selected spot still moves the selected spots togeth
   expect(after.filter((s: { id: string }) => !selected.some(q => q.id === s.id)))
     .toEqual(before.filter((s: { id: string }) => !selected.some(q => q.id === s.id)));
   await tab(page, 'Spots');
-  await expect(page.locator('tr[data-spot-id].selected')).toHaveCount(2);
+  await expect.poll(() => selectedRows(page, 'data-spot-id')).toEqual(selected.map(s => s.id).sort());
   expect(mock.unexpected).toEqual([]);
 });
 
@@ -390,10 +433,10 @@ test.describe('Windows Edge / WebView2 input', () => {
       for (const key of ['Delete', 'Backspace']) {
         if (key === 'Backspace') await dragBox(page, second, []);
         await page.keyboard.press(key);
-        for (const id of b) await expect(page.locator(`tr[data-grain-id="${id}"]`)).toHaveCount(0);
+        await expectGrainRows(page, b, false);
         expect((await savedProject(page)).grainatlas_ui.spots).toEqual(before);
         await page.keyboard.press('Control+z');
-        for (const id of b) await expect(page.locator(`tr[data-grain-id="${id}"]`)).toHaveCount(1);
+        await expectGrainRows(page, b, true);
       }
       expect(mock.unexpected).toEqual([]);
     });
@@ -431,10 +474,10 @@ test.describe('Windows Edge / WebView2 input', () => {
     const g = mock.ui.grains[areaId].find(g => g.id === ids[0])!;
     const [point] = await screenPoints(page, [g.centroid_um]);
     await page.mouse.click(point.x, point.y);
-    for (const id of ids) await expect(page.locator(`tr[data-grain-id="${id}"]`)).toHaveCount(0);
+    await expectGrainRows(page, ids, false);
     expect((await savedProject(page)).grainatlas_ui.spots).toEqual(before);
     await page.keyboard.press('Control+z');
-    for (const id of ids) await expect(page.locator(`tr[data-grain-id="${id}"]`)).toHaveCount(1);
+    await expectGrainRows(page, ids, true);
     expect(mock.unexpected).toEqual([]);
   });
 

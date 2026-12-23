@@ -183,9 +183,9 @@ export class AppStorage {
       if (value === null) this.removeItem(key); else this.setItem(key, value);
     }
   }
-  private journal(key: string, value: string | null): string | null {
+  private journal(key: string, value: string | null, valueJSON?: string): string | null {
     if (!canWrite()) return null;
-    const entry = timed('storage.journal-stringify', () => JSON.stringify({ value }));
+    const entry = timed('storage.journal-stringify', () => valueJSON === undefined ? JSON.stringify({ value }) : `{"value":${valueJSON}}`);
     try { timed('storage.localStorage-journal', () => this.legacy().setItem(JOURNAL_PREFIX + key, entry)); return entry; } catch { return null; }
   }
   private clearJournal(key: string, entry: string | null): void {
@@ -237,12 +237,12 @@ export class AppStorage {
   }
   get length(): number { return this.keys().length; }
   key(index: number): string | null { return this.keys()[index] ?? null; }
-  setItem(key: string, value: string): void {
+  setItem(key: string, value: string, valueJSON?: string): void {
     flushWrites();
     if (!canWrite()) return;
     if (!isAppStorageKey(key)) { this.legacy().setItem(key, value); return; }
     this.values.set(key, value);
-    this.enqueue(key, value, this.loading ? this.journal(key, value) : null);
+    this.enqueue(key, value, this.loading ? this.journal(key, value, valueJSON) : null);
   }
   removeItem(key: string): void {
     flushWrites();

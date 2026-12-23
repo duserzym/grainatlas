@@ -1,3 +1,4 @@
+import { imageTasks } from './task-slices.ts';
 import { downloadFile } from './file-transfer.ts';
 import type { Remote } from './remote';
 import { atlasUrl } from './upbdb.ts';
@@ -33,11 +34,11 @@ export async function publishedFile(remote: Remote, path: string, signal?: Abort
   let job = pending.get(key);
   if (!job) {
     const controller = new AbortController();
-    const promise = imageCache.load(hash, async () => {
+    const promise = imageTasks.run(() => imageCache.load(hash, async () => {
       controller.signal.throwIfAborted();
       if (remote.cacheOnly?.()) throw new Error('This image is not cached on this computer');
       return downloadFile(url, init, controller.signal);
-    });
+    }), controller.signal);
     job = { promise, controller, users: 0 };
     pending.set(key, job);
     const active = job;

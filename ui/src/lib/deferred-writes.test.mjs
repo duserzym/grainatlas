@@ -89,3 +89,16 @@ test('background work yields between project and draft; a forced flush still dra
   h.writes.enqueue({},()=>{saved.push('project2');h.writes.enqueue({},()=>saved.push('draft2'));});
   h.paint();h.writes.flush();h.paint();assert.deepEqual(saved,['project','draft','project2','draft2']);
 });
+
+test('project, diff and draft run in separate tasks and every intervening flush drains them in order', () => {
+  for (const boundary of [0, 1, 2, 3]) {
+    const h = harness(), saved = [];
+    h.writes.enqueue({}, () => {
+      saved.push('project');
+      h.writes.enqueue({}, () => { saved.push('diff'); h.writes.enqueue({}, () => saved.push('draft')); });
+    });
+    for (let i = 0; i < boundary; i++) { h.paint(); assert.equal(saved.length, i + 1); }
+    h.writes.flush(); h.paint();
+    assert.deepEqual(saved, ['project', 'diff', 'draft']);
+  }
+});

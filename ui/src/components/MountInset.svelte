@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { TextWidths } from '../lib/text-widths';
+  import { imageTasks } from '../lib/task-slices';
   // Locate the current image on the mount, with Review's regions when provided.
   // The editor keeps the inset settings for this tab; Review sends them to UPb Lab.
   import { toneHeld } from '../lib/tone-held.svelte';
@@ -91,18 +93,30 @@
     const node = nameNode;
     if (!node) { headerMetrics = null; return; }
     const ctx = document.createElement('canvas').getContext('2d');
+    const widths = new TextWidths(text => ctx?.measureText(text).width ?? Array.from(text).length * 6);
+    let font = '';
     const measureText = () => {
-      if (ctx) ctx.font = getComputedStyle(node).font;
-      headerMetrics = { width: node.clientWidth, measure: text => ctx?.measureText(text).width ?? Array.from(text).length * 6 };
+      if (ctx && !font) { ctx.font = font = getComputedStyle(node).font; widths.setFont(font); }
+      headerMetrics = { width: node.clientWidth, measure: text => widths.width(text) };
     };
+    const fontsChanged = () => { widths.clear(); font = ''; scheduleMeasure(); };
+    document.fonts?.addEventListener('loadingdone', fontsChanged);
     let raf = 0;
-    const observer = new ResizeObserver(() => {
+    function scheduleMeasure() {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(measureText);
-    });
+    }
+    const observer = new ResizeObserver(scheduleMeasure);
+    const styleChanged = () => { font = ''; scheduleMeasure(); };
+    const styles = new MutationObserver(styleChanged);
+    for (let el: HTMLElement | null = node; el; el = el.parentElement) styles.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    window.addEventListener('resize', styleChanged);
     observer.observe(node);
     measureText();
-    return () => { observer.disconnect(); cancelAnimationFrame(raf); };
+    return () => {
+      observer.disconnect(); styles.disconnect(); cancelAnimationFrame(raf);
+      document.fonts?.removeEventListener('loadingdone', fontsChanged); window.removeEventListener('resize', styleChanged);
+    };
   });
 
   const topControls = '.viewer-controls, [data-mount-inset-top]';
@@ -293,7 +307,10 @@
       const key = `${id}/${m.sha256}/${L}`;
       if (!info || info.cols !== 1 || info.rows !== 1 || raws.has(key)) continue;
       raws.set(key, 'failed');
-      tiles.pyramidTile(id, L, 0, 0).then(r => {
+      imageTasks.run(() => {
+        if (!alive) throw new Error('Inset closed');
+        return tiles.pyramidTile(id, L, 0, 0);
+      }).then(r => {
         if (!alive) return;
         raws.set(key, r);
         rawVersion++;

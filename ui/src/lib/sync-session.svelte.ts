@@ -1,6 +1,6 @@
 import { toneWork } from './tone-work';
 import { immutableElements } from './immutable-elements';
-import { normalizedGrains } from './sync-grains';
+import { normalizedGrains, immutableLineage } from './sync-grains';
 import { FrameUpdate } from './frame-update';
 import { syncCompute, yieldToInput } from './sync-compute';
 import { timed, timedAsync } from './sync-perf';
@@ -501,7 +501,8 @@ export class SyncSession {
   // Lineage depends only on grains and database identities, never on spot edits.
   private knownGrainKey = $derived.by(() => [...this.knownGrains()].sort().join('|'));
   private storedGrains = $derived(this.serverElements?.grains ?? this.draft?.base?.grains ?? this.emptyBase.grains);
-  private localGrains = $derived.by(() => withStoredLineage(withKnownLineage({ ...this.emptyBase, grains: this.cachedGrains }, new Set(this.knownGrainKey.split('|'))), { ...this.emptyBase, grains: this.storedGrains }).grains);
+  private lineage = immutableLineage();
+  private localGrains = $derived.by(() => this.lineage(this.cachedGrains, this.knownGrainKey, this.storedGrains));
   private spotChanges = $derived.by(() => this.diffKind('spots', this.localBase.spots, this.app.spots));
   private grainChanges = $derived.by(() => this.diffKind('grains', this.localBase.grains, this.localGrains));
   private labelChanges = $derived.by(() => this.diffKind('labels', this.localBase.labels, this.app.labels));
@@ -998,12 +999,15 @@ export class SyncSession {
     const originals = new Map(local.grains.map(g => [g.id, g]));
     const restore = (grain: Elements['grains'][number]) => {
       const original = originals.get(grain.id);
-      if (original?.split_from && !known.has(original.split_from)) grain.split_from = original.split_from;
+      const parent = original?.split_from && !known.has(original.split_from) ? original.split_from : undefined;
       const unknown = original?.merged_from?.filter(id => !known.has(id)) ?? [];
-      if (unknown.length) grain.merged_from = [...new Set([...(grain.merged_from ?? []), ...unknown])];
+      return parent || unknown.length ? { ...grain,
+        ...(parent ? { split_from: parent } : {}),
+        ...(unknown.length ? { merged_from: [...new Set([...(grain.merged_from ?? []), ...unknown])] } : {}),
+      } : grain;
     };
-    merge.combined.grains.forEach(restore);
-    for (const difference of merge.differences) if (difference.kind === 'grains' && difference.mine) restore(difference.mine as Elements['grains'][number]);
+    merge.combined.grains = merge.combined.grains.map(restore);
+    for (const difference of merge.differences) if (difference.kind === 'grains' && difference.mine) difference.mine = restore(difference.mine as Elements['grains'][number]);
     return merge;
   }
   private failed(e: unknown) {
@@ -1293,10 +1297,10 @@ export class SyncSession {
               const live = this.elements;
               const local = clone(live);
               const acknowledged = this.mergeLocal(appliedMine, local, accepted).combined;
-              for (const grain of acknowledged.grains) {
+              acknowledged.grains = acknowledged.grains.map(grain => {
                 const previous = local.grains.find(g => g.id === grain.id);
-                if (previous) grain.sample = previous.sample;
-              }
+                return previous ? { ...grain, sample: previous.sample } : grain;
+              });
               const ui = await syncCompute({ op: 'display', elements: acknowledged, grains: this.app.grains, spots: this.app.spots, samples: Object.fromEntries(this.app.project!.areas.map(a => [a.id, a.sample])) });
               if (!this.isCurrent(identity)) return;
               // Edits during the worker job must be merged again, never replaced

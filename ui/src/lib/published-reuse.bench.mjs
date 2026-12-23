@@ -30,6 +30,19 @@ const digest = async pixels => Buffer.from(await crypto.subtle.digest('SHA-256',
 const areas = [];
 for (const i of [3, 0, 1, 2, 4, 5]) areas.push({ id: `a${i}`, path: `a${i}`, w: 13500, h: 2000,
   sha256: await digest(new Uint8Array(27_000_000).fill(42 + i)) });
+// Fingerprints describe the actual compressed synthetic tile bytes, independently
+// of the raw recipe's mosaic hash.
+const hashes = new Map();
+for (const area of areas) {
+  const seed = 42 + Number(area.id.slice(1));
+  area.tileHashes = [];
+  for (let y = 0; y < Math.ceil(area.h / 256); y++) for (let x = 0; x < Math.ceil(area.w / 256); x++) {
+    const values = [Math.min(256, area.w - x * 256), Math.min(256, area.h - y * 256), seed];
+    const key = values.join(',');
+    if (!hashes.has(key)) hashes.set(key, await digest(new Uint16Array(values).buffer));
+    area.tileHashes.push(hashes.get(key));
+  }
+}
 for (const phase of ['cold', 'reopen']) {
   reads = decodes = readbacks = 0;
   const start = performance.now(); let ready = 0;

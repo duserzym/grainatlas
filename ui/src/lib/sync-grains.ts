@@ -1,5 +1,5 @@
 import type { Grain } from './core/types';
-import type { SyncGrain } from './sync';
+import { withKnownLineage, withStoredLineage, type SyncGrain } from './sync';
 /** Per-session normalization. An area edit preserves every untouched row and
  * the other five area arrays; sample changes invalidate only that area's rows. */
 export function normalizedGrains() {
@@ -18,6 +18,27 @@ export function normalizedGrains() {
       });
       cached = { sample, source, rows, cache }; areas.set(area_id, cached);
       return rows;
+    });
+  };
+}
+
+/** The draft diff must not rebuild lineage projections for unchanged rows. */
+export function immutableLineage() {
+  let key: string | undefined, database: import('./sync').ReadElements['grains'] | undefined;
+  let cache = new WeakMap<SyncGrain, SyncGrain>();
+  return (rows: SyncGrain[], knownKey: string, stored: import('./sync').ReadElements['grains']) => {
+    if (key !== knownKey || database !== stored) { key = knownKey; database = stored; cache = new WeakMap(); }
+    const known = new Set(knownKey.split('|'));
+    const previous = new Map(stored.filter(g => g.id !== null).map(g => [g.id, g]));
+    return rows.map(g => {
+      let out = cache.get(g);
+      if (!out) {
+        const empty = { grains: [g], spots: [], labels: [] };
+        const before = previous.get(g.id);
+        out = withStoredLineage(withKnownLineage(empty, known), { grains: before ? [before] : [], spots: [], labels: [] }).grains[0];
+        cache.set(g, out);
+      }
+      return out;
     });
   };
 }

@@ -1,4 +1,4 @@
-import { stringifySavedDraft } from './saved-json.ts';
+import { savedDraftJSON } from './saved-json.ts';
 import { timed } from './sync-perf.ts';
 import { canWrite } from './presentation.ts';
 import { appStorage } from './app-storage.ts';
@@ -87,9 +87,11 @@ export function writeDraft(draft: Draft, storage?: DraftStorage, immutableRows =
   if (!canWrite()) return true;
   try {
     const s = target(storage);
-    const bytes = timed('draft.stringify', () => immutableRows ? stringifySavedDraft(draft) : JSON.stringify(draft));
+    const saved = immutableRows ? timed('draft.stringify', () => savedDraftJSON(draft)) : null;
+    const bytes = saved?.text ?? timed('draft.stringify', () => JSON.stringify(draft));
     const different = s.getItem(DRAFT_PREFIX + draft.uuid) !== bytes;
-    s.setItem(DRAFT_PREFIX + draft.uuid, bytes);
+    if (saved && !storage) appStorage.setItem(DRAFT_PREFIX + draft.uuid, bytes, saved.quoted);
+    else s.setItem(DRAFT_PREFIX + draft.uuid, bytes);
     s.setItem(DISCARDED, JSON.stringify(arrayAt<string>(s, DISCARDED).filter(id => id !== draft.uuid)));
     const index = arrayAt<string>(s, DRAFT_INDEX);
     if (!index.includes(draft.uuid)) s.setItem(DRAFT_INDEX, JSON.stringify([...index, draft.uuid]));

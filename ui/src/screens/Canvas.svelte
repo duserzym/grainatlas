@@ -326,6 +326,11 @@
   function publishNoticeBounds(canvas: HTMLDivElement) {
     const main = canvas.closest('main')!;
     const properties = ['--canvas-toolbar-bottom', '--canvas-notice-left', '--canvas-notice-right', '--canvas-notice-bottom'];
+    const published = new Map<string, string>();
+    let measureFrame = 0;
+    function scheduleUpdate() {
+      if (!measureFrame) measureFrame = requestAnimationFrame(() => { measureFrame = 0; update(); });
+    }
     function bounds(selector: string) { return canvas.querySelector<HTMLElement>(selector)?.getBoundingClientRect(); }
     function update() {
       const area = main.getBoundingClientRect();
@@ -344,13 +349,13 @@
       const values = [Math.max(toolbar?.bottom ?? area.top, entry?.bottom ?? area.top) - area.top, left - area.left, area.right - right, area.bottom - bottom];
       properties.forEach((property, i) => {
         const value = `${Math.max(0, values[i])}px`;
-        if (main.style.getPropertyValue(property) !== value) main.style.setProperty(property, value);
+        if (published.get(property) !== value) { main.style.setProperty(property, value); published.set(property, value); }
       });
     }
-    const resize = new ResizeObserver(update);
+    const resize = new ResizeObserver(scheduleUpdate);
     const changes = new MutationObserver(records => {
       if (records.some(record => record.type === 'childList')) observe();
-      else update();
+      else scheduleUpdate();
     });
     function observe() {
       resize.disconnect();
@@ -363,12 +368,13 @@
         resize.observe(element);
         changes.observe(element, { attributes: true, attributeFilter: ['style', 'class'] });
       }
-      update();
+      scheduleUpdate();
     }
     observe();
     return { destroy() {
       resize.disconnect();
       changes.disconnect();
+      cancelAnimationFrame(measureFrame);
       properties.forEach(property => main.style.removeProperty(property));
     } };
   }
