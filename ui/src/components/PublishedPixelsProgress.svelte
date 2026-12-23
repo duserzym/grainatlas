@@ -21,7 +21,8 @@
 {/if}
 
 <style>
-  .panel {display:flex;align-items:center;gap:var(--space-2);margin:0 var(--space-2) var(--space-2);padding:var(--space-2) var(--space-3);}
+  /* Floats: arriving images must never move the page or a control. */
+  .panel { display:flex; align-items:center; gap:var(--space-2); position:absolute;z-index:12;right:var(--space-2);bottom:var(--space-2);max-width:min(28rem,calc(100% - 2 * var(--space-2)));margin:0; padding:var(--space-2) var(--space-3); }
   .small {flex:1;min-width:0;overflow-wrap:anywhere;}
   button {flex:none;}
 </style>

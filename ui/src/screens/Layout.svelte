@@ -358,7 +358,7 @@
   const itemEnginePending = $derived(app.project?.print_items !== undefined && !!sheets && !('items' in sheets));
   const exportBlocked = $derived(!viewportReady || itemEnginePending || openingState.busy || !!app.busy || stale || (!!madeWith && fingerprint() !== madeWith) || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
   const unplacedCount = $derived(sheets?.plan.unplaced?.length ?? 0);
-  const exportReason = $derived(!viewportReady ? 'Fitting print preview' : openingState.busy ? 'Preparing print sheets' : itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
+  const exportReason = $derived(!viewportReady ? (wantsStripEditing ? 'Wait for the strip preview' : 'Wait for the print preview') : openingState.busy ? 'Preparing print sheets' : itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
   function controls(): PrintControls {
     return $state.snapshot({ params, sheet, style, sheetMode, orientation, wholeScale, grid, wholeArea, spotText, pick, spotLabels: app.printLabels });
   }
@@ -1209,7 +1209,7 @@
   <section class="preview" data-testid="layout-view" data-print-mode={printMode} data-print-ready={viewportReady && !pending && !openingState.busy} aria-busy={!viewportReady || pending || openingState.busy} bind:this={previewHost} tabindex="-1" aria-label="Print preview">
     {#if thumbnailError}<p class="glass panel preview-notice" role="alert" data-testid="print-thumbnail-error">{thumbnailError} <button onclick={()=>{thumbnailError='';thumbnailRetry++;}}>Retry thumbnails</button></p>{/if}
     {#if previewNotice}
-      <div class="glass panel preview-notice" class:quiet={previewNotice.quiet} data-ui role={previewNotice.alert ? 'alert' : previewNotice.quiet ? undefined : 'status'} data-testid={previewNotice.id}>
+      <div class="glass panel preview-notice" class:quiet={previewNotice.quiet} class:floating={!!result && !!visibleUrl && !previewNotice.alert && (previewNotice.id==='print-loading' || previewNotice.id==='print-opening')} data-ui role={previewNotice.alert ? 'alert' : previewNotice.quiet ? undefined : 'status'} data-testid={previewNotice.id}>
         <p>{previewNotice.message}</p>
         {#if previewNotice.action}<button onclick={previewAction}>{previewNotice.label}</button>{/if}
       </div>
@@ -1304,6 +1304,8 @@
   .preview-notice {flex:none;align-self:stretch;margin:var(--space-2);padding:var(--space-2) var(--space-3);background:var(--panel-opaque);display:flex;align-items:center;gap:var(--space-2);}
   .preview-notice p {margin:0;flex:1;}
   .preview-notice.quiet {font-size:var(--font-small);color:var(--muted);}
+  /* Short progress lines float over a shown page, so it does not move. */
+  .preview-notice.floating {position:absolute;top:0;right:0;z-index:7;max-width:min(28rem,calc(100% - 2 * var(--space-2)));}
   .preview-paper {position:relative;flex:1;min-height:0;overflow:hidden;}
   :global(.page) {
     display: block;
