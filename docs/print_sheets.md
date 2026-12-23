@@ -1,9 +1,20 @@
 # Print sheets, grain ownership and CL-dark grains
 
 GrainAtlas prepares printed sheets of grain mounts for hand spotting at the
-laser alongside digital spots. Open **Print Layout → Print sheets** and click
-**Make print sheets**. Registered spots appear by default. **Grains with spots**
+laser alongside digital spots. Open **Print Layout → Print sheets**. Sheets
+prepare automatically when the images are ready. The preview shows loading and
+preparation progress with Cancel. After cancelling, choose **Resume preview**;
+a failure offers **Try again**. Registered spots appear by default.
+**Grains with spots**
 also remains available with its separate spot-label controls.
+
+The preview loads small band pictures first and sharpens the visible page.
+Returning to an unchanged layout reuses it. Full resolution and export-only
+enhancement are prepared on demand before print, PDF or registration, with
+progress and cancellation. Registration, spot label totals and PDF sidecars use
+the complete full-quality job, regardless of which pages were visited. Automatic
+preparation does not save or edit records.
+See [print performance](print-performance.md) for measurements and limits.
 
 ## Automatic print sheets
 
@@ -551,8 +562,9 @@ accurately after every edit.
 ### Print tone and two-sided printing
 
 Print preview, exported PDF and paper output use the same display tone curve as
-the Area and Canvas editors. Preview renders at reduced resolution with
-selected processing included; PDF and print use full resolution. Print PNGs are
+the Area and Canvas editors. Preview renders at reduced resolution. Denoise,
+sharpening and background stripping are applied only to full-resolution PDF and
+print output. Print PNGs are
 tagged as sRGB greyscale and PDF embeds an sRGB greyscale ICC profile so
 viewers and printers interpret grey levels consistently.
 

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {LatestPrintValue} from '../lib/print-latest';
+  import type { Core } from '../lib/core/core';
   import { readItems } from '../lib/page-items/model';
   import { withItems } from '../lib/page-items/adapter';
   import type { PrintItems } from '../lib/page-items/types';
@@ -104,15 +106,19 @@
     return queue;
   }
   function selectMany(keys:StripKey[]) { editorState.selections=keys;editorState.selection=keys[0]??null; }
-  $effect(() => {
-    if (enabled && editorState.arrange && !result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) { edit({op:'arrange'}); }
-  });
+  export function enterArrange() {
+    if (!result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) edit({op:'arrange'});
+  }
   function select(key: StripKey | null) {
     editorState.selection = key; editorState.selections = key ? [key] : [];
     const s = result.plan.strips.find(s => key && sameKey(s.key, key));
     if (s) page = s.sheet;
   }
   let queue: Promise<void> = Promise.resolve();
+  function renderJob(core: Core, task: Promise<SheetResult>) {
+    void task.then(r=>{if(disposed && r?.job_id) void core.printTask(r.job_id,'cancel').catch(()=>{});},()=>{});
+    return task;
+  }
   let historySeen = app.historyRevision;
   let lastGroup = '';
   let lastEditTime = 0;
@@ -181,7 +187,11 @@
       onresult(r); if (editorState.arrange) onautomatic(); announce('Automatic layout restored; this can be undone');
     });
   }
-  function commitItems(next:PrintItems, actions:StripEdit[]=[]):Promise<void> {
+  const latestItems=new LatestPrintValue<PrintItems>(next=>commitItemsNow(next));
+  function commitItems(next:PrintItems,actions:StripEdit[]=[]):Promise<void> {
+    return actions.length ? commitItemsNow(next,actions) : latestItems.set($state.snapshot(next));
+  }
+  function commitItemsNow(next:PrintItems, actions:StripEdit[]=[]):Promise<void> {
     if (app.readOnly || unsupportedDesign) return Promise.resolve();
     // Reactive proxies cannot be posted to the print worker.
     const data=$state.snapshot(next) as PrintItems;
@@ -195,10 +205,20 @@
       const render=(edits:StripEdit[],raw:unknown)=>{
         const input=edits.length?makePrintEdits($state.snapshot(base),edits,$state.snapshot(result.plan),stored?.anchors,placement&&!editorState.arrange):[];
         const plan={...$state.snapshot(base), ...(base.params.template && base.params.spots !== 'none' ? {print_spots:$state.snapshot(app.spots)} : {}),params:{...$state.snapshot(base.params),print_items:raw}};
-        return core.printPlanRender(withItems(plan,raw),input,$state.snapshot(app.grains),$state.snapshot(app.tone));
+        return renderJob(core, core.printPlanRender(withItems(plan,raw),input,$state.snapshot(app.grains),$state.snapshot(app.tone)));
       };
       let edits=history.edits,r:SheetResult;
-      if(immediate){
+      if(immediate && result.job_id && core.printPageItems && readItems(previous)?.template===data.template && readItems(previous)?.fit_grains_around_items===data.fit_grains_around_items && JSON.stringify(readItems(previous)?.zone)===JSON.stringify(data.zone)) {
+        // No polygons, replay, planning, crops or PNGs cross this path.
+        const measured=await core.printPageItems(null,data,page+1);
+        if(!measured) throw new Error('The print engine returned no measured page');
+        const old=result.items?.find(p=>p.sheet===page+1);
+        if(!old) throw new Error('The print page has no item layer');
+        const inner=(svg:string)=>svg.replace(/^\s*<svg\b[^>]*>/,'').replace(/<\/svg>\s*$/,'');
+        const pages=result.pages.slice();
+        pages[page]=pages[page].replace(inner(old.svg),inner(measured.svg));
+        r={...result,pages,items:result.items!.map(p=>p.sheet===page+1?measured:p),plan:{...result.plan,params:{...result.plan.params,print_items:data}}};
+      }else if(immediate){
         r=await render(edits,data);
         if(r.dropped?.length){onrefused(r.dropped.map(d=>d.reason).join('; '));return;}
       }else{
@@ -224,11 +244,11 @@
     const display = {spot_names:stored?.params.spot_names ?? 'full',spots:stored?.params.spots ?? (targetTemplate ? 'placed' : 'none'), grain_labels:stored?.params.grain_labels ?? !targetTemplate} as const;
     // Automatic pages must regain their former body as well as their text on undo.
     if (!edits.length && targetTemplate !== base.params.template) {
-      return (await app.run('Updating page layout', () => core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, $state.snapshot(app.grains), $state.snapshot(app.tone)))) ?? null;
+      return (await app.run('Updating page layout', () => renderJob(core, core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, $state.snapshot(app.grains), $state.snapshot(app.tone))))) ?? null;
     }
     // Send anchors as well as edits so the engine can rematch saved band identities.
     const input = edits.length ? makePrintEdits($state.snapshot(base), edits, $state.snapshot(result.plan), stored?.anchors, placement && !editorState.arrange) : [];
-    return (await app.run('Rendering strips', () => core.printPlanRender({ ...$state.snapshot(base), print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items: $state.snapshot(app.project?.print_items), template: targetTemplate } } as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>))) ?? null;
+    return (await renderJob(core, core.printPlanRender({ ...$state.snapshot(base), print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items: $state.snapshot(app.project?.print_items), template: targetTemplate } } as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>))) ?? null;
   }
   async function restore(text: string) {
     historySeen = app.historyRevision; lastGroup = '';

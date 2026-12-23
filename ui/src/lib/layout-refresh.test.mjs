@@ -26,14 +26,18 @@ const from = layout.indexOf('  async function generateSheets()');
 const to = layout.indexOf('  async function registration()', from);
 const source = `
 import { readPrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
+import { printProject } from '${new URL('./print-project.ts', import.meta.url).href}';
+import { PrintOpening } from '${new URL('./print-opening.ts', import.meta.url).href}';
+import { printAhead,preparationKey } from '${new URL('./print-ahead.ts', import.meta.url).href}';
 import { spotDisplay } from '${new URL('./print-labels.ts', import.meta.url).href}';
 export function createLayout(app, initial) {
-  let sheet=$state(initial), sheets, whole, result, automaticPlan, pending=false, savedDrops=[], refusedDrops=[], pageIdx=0, madeWith='', madeControls, renderedDisplay='', renderedGeometry='';
+  let screen=null,screenRetry=0;let sheet=$state(initial), sheets, whole, result, automaticPlan, pending=false, stale=false, savedDrops=[], refusedDrops=[], pageIdx=0, madeWith='', madeControls, renderedDisplay='', renderedGeometry='';
   const sheetMode='grains', style='sheets', stitchedIds=['a'], spotText='15,20,25,30,35,50', history=new StripHistory();
+  const opening=new PrintOpening(), destroyed=false, stopOpening=()=>opening.cancel();
   const controls=()=>({sheet}), fingerprint=()=>'', geometryKey=()=>'', displayKey=()=>'';
   const showSheets=r=>{sheets=r;result=r;}, beginQuality=()=>{}, replacePages=()=>{};
   ${layout.slice(from,to).replace("import('../lib/actions')", `import('${new URL('./actions.ts', import.meta.url).href}')`)}
-  return {generateSheets,get result(){return result;},get base(){return automaticPlan;}};
+  return {generateSheets,cancel:stopOpening,opening,setPreview(value){screen=value;result={pages:['frame']};},get retries(){return screenRetry;},get result(){return result;},get base(){return automaticPlan;}};
 }`;
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
 const compiled = compileModule(js, { filename: 'layout-refresh.svelte.ts', generate: 'client' }).js.code
@@ -63,7 +67,7 @@ test('server reopen and Edit keep new grains above a locked saved base and show 
   t.mock.method(appStorage,'getItem',key=>storage.get(key)??null);
   t.mock.method(appStorage,'setItem',(key,value)=>storage.set(key,value));
   t.mock.method(appStorage,'track',(_owner,_kind,write)=>write());
-  t.mock.method(app,'run',async(_label,work)=>work());
+  t.mock.method(app,'run',async(_label,work)=>work(()=>{}));
   const worker=readFileSync(new URL('./core/worker.ts',import.meta.url),'utf8');
   // The shipped worker operations, evaluated against a real wasm Session.
   const ops={};
@@ -71,7 +75,7 @@ test('server reopen and Edit keep new grains above a locked saved base and show 
     const line=worker.split('\n').find(line=>line.startsWith(`  ${op}:`));
     ops[op]=new Function('s',`return (${line.trim().slice(op.length+2).replace(/,$/,'')});`)(()=>session);
   }
-  app.core=Promise.resolve({blank:async name=>{session.free();session=new Session(name);},loadProject:async json=>session.load_project(json),saveProjectFile:async p=>{savedRecord=JSON.parse(JSON.stringify(p));},checkProject:async(p,labels)=>JSON.parse(session.check_project(JSON.stringify(p),JSON.stringify(labels))),printSheets:async(params,grains,tone)=>ops.printSheets({params,grains,tone}),printPlanRender:async(plan,edits,grains,tone)=>ops.printPlanRender({plan,edits,grains,tone})});
+  app.core=Promise.resolve({printTask:async(job,action,page=0)=>session.print_task(job,action,page),blank:async name=>{session.free();session=new Session(name);},loadProject:async json=>session.load_project(json),saveProjectFile:async p=>{savedRecord=JSON.parse(JSON.stringify(p));},checkProject:async(p,labels)=>JSON.parse(session.check_project(JSON.stringify(p),JSON.stringify(labels))),printSheets:async(params,grains,tone)=>ops.printSheets({params,grains,tone}),printPlanRender:async(plan,edits,grains,tone)=>ops.printPlanRender({plan,edits,grains,tone})});
   app.stopNumbering();app.loadingProject=false;app.link.token='';app.link.syncAutomatically=false;app.link.syncOnSave=false;
   t.after(()=>{app.sync.dispose();session.free();});
   async function enterPrint() {
@@ -98,7 +102,12 @@ test('server reopen and Edit keep new grains above a locked saved base and show 
   }
   await enterPrint();
   const params={planner_version:3,header:'compact',paper:'tabloid',landscape:true,packing:'lines',um_per_mm:3,enhance:{denoise:false,sharpen:false}};
+  const unchanged={project:JSON.stringify(app.project),grains:JSON.stringify(app.grains),spots:JSON.stringify(app.spots),dirty:app.dirty};
+  const noCheckpoint=t.mock.method(app,'checkpoint',()=>{throw Error('opening must not checkpoint');});
+  const noPersist=t.mock.method(app,'persist',()=>{throw Error('opening must not persist');});
   const first=createLayout(app,params);await first.generateSheets();assert.equal(first.result.pages.length,2);
+  assert.deepEqual({project:JSON.stringify(app.project),grains:JSON.stringify(app.grains),spots:JSON.stringify(app.spots),dirty:app.dirty},unchanged);
+  noCheckpoint.mock.restore();noPersist.mock.restore();
   const edits=[{op:'scale_section',strips:[first.base.strips[0].key],um_per_mm:5},...first.base.sheet_bodies.map((_,sheet)=>({op:'lock',target:{sheet},locked:true}))];
   const frozen=await (await app.core).printPlanRender(first.base,makePrintEdits(first.base,edits,first.base,[],true),app.grains,{});
   storePrintEdits(app,first.base,edits,frozen.plan,true);app.persist();flushWrites();
@@ -155,4 +164,79 @@ test('server reopen and Edit keep new grains above a locked saved base and show 
   const geometry=bands=>bands.filter(b=>b.sheet===1).map(({sheet,row,area,sample,mosaic_rect_um,sheet_rect_mm,frame_rect_mm,image_rect_mm,transform,paper_to_mount})=>({sheet,row,area,sample,mosaic_rect_um,sheet_rect_mm,frame_rect_mm,image_rect_mm,transform,paper_to_mount}));
   assert.deepEqual(geometry(changed.result.registration.bands),geometry(frozen.registration.bands));
   assert.equal(requests.filter(p=>p.endsWith('/elements')).length,6);
+});
+
+test('opening action owns preflight failures, cancellation, repeated clicks and read-only records', async t => {
+  const {project} = printBrowserFixture();
+  const params={planner_version:3,template:'strip',spots:'placed',um_per_mm:3};
+  const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+  for(const fail of ['core','loadProject','printSheets','printPlanRender',null]) {
+    const record=structuredClone(project); if(fail==='printPlanRender') record.print_sheets={version:1,params,um_per_mm:3,edits:[{op:'add_sheet',at:1}]};
+    let calls=0,writes=0;
+    const core={loadProject:async()=>{if(fail==='loadProject')throw Error('failed loadProject');},printSheets:async()=>{calls++;if(fail==='printSheets')throw Error('failed printSheets');return {ownership:{},plan:{params,meta:{},strips:[],sheet_bodies:[]},pages:['<svg/>'],registration:{},stats:{}};},printPlanRender:async()=>{throw Error('failed printPlanRender');}};
+    const app={core:fail==='core'?Promise.reject(Error('failed core')):Promise.resolve(core),project:record,grains:record.grainatlas_ui.grains,spots:record.grainatlas_ui.spots,printLabels:{size_mm:'auto',pins:{}},tone:{},live:{},busy:null,error:null,readOnly:false,checkpoint:()=>writes++,persist:()=>writes++,run:async(_label,work)=>{try{return await work(()=>{});}catch(e){app.error=e.message;}}};
+    // Observe the synthetic rejected core before action's first asynchronous import.
+    void app.core.catch(()=>{});
+    app.run=()=>{throw Error('opening must not show global Busy or toast');};
+    const before=JSON.stringify(record),screen=createLayout(app,params);
+    await Promise.all([screen.generateSheets(),screen.generateSheets()]);
+    assert.equal(writes,0);assert.equal(JSON.stringify(record),before);
+    assert.equal(app.busy,null);assert.equal(app.error,null,'opening owns its errors without a global toast');
+    if(fail)assert.match(screen.opening.error,new RegExp(fail));else {assert.ok(screen.result);assert.equal(calls,1);await screen.generateSheets();assert.equal(calls,1,'ready result is reused');}
+  }
+  const wait=deferred();let made=0;
+  const app={core:wait.promise,project:structuredClone(project),grains:project.grainatlas_ui.grains,spots:[],printLabels:{size_mm:'auto',pins:{}},tone:{},live:{},error:null,busy:null,run:async(_label,work)=>{try{return await work(()=>{});}catch(e){app.error=e.message;}}};
+  const screen=createLayout(app,params),run=screen.generateSheets();
+  assert.equal(screen.opening.busy,true,'busy before dynamic import or core wait');
+  await new Promise(r=>setTimeout(r,10));screen.cancel();await run;
+  assert.equal(screen.opening.stopped,true);assert.equal(screen.result,undefined);
+  wait.resolve({loadProject:async()=>{},printSheets:async()=>{made++;}});
+  await new Promise(r=>setTimeout(r,0));assert.equal(made,0,'cancelled preflight never starts rendering');
+  // A retry clears the displayed stopped flag, but must not revive the old
+  // liveIdle waiter. Count actual live-state reads after the retry reaches load.
+  let reads=0,loading=false,entry={seq:2,settled:1,settling:new Promise(()=>{})};
+  const load=deferred(),live={get a(){reads++;return entry;}};
+  const retryApp={...app,live,core:Promise.resolve({loadProject:async()=>{loading=true;await load.promise;},printSheets:async()=>{made++;}})};
+  const retryScreen=createLayout(retryApp,params),old=retryScreen.generateSheets();
+  for(let n=0;n<1000&&!reads;n++)await new Promise(r=>setTimeout(r,1));assert.ok(reads,'first attempt waits for tone');
+  retryScreen.cancel();await old;entry={seq:2,settled:2,settling:null};
+  const retry=retryScreen.generateSheets();for(let n=0;n<1000&&!loading;n++)await new Promise(r=>setTimeout(r,1));assert.ok(loading,'retry reaches project loading');
+  const settledReads=reads;await new Promise(r=>setTimeout(r,60));
+  assert.equal(reads,settledReads,'cancelled tone wait stays cancelled after retry');
+  retryScreen.cancel();await retry;load.resolve();
+});
+
+test('Make print sheets resumes a stopped or failed matching screen instead of returning silently',async()=>{
+ for(const state of [{stopped:true,error:''},{stopped:false,error:'Failed image'}]) {
+  const layout=createLayout({busy:null},{});layout.setPreview(state);
+  await layout.generateSheets();assert.equal(layout.retries,1);
+ }
+});
+test('a replaced session cancels both the superseded and late replay jobs without writing records',async()=>{
+ const {project}=printBrowserFixture(),params={planner_version:3,template:'strip',spots:'placed',um_per_mm:3};
+ project.print_sheets={version:1,params,um_per_mm:3,edits:[{op:'add_sheet',at:1}]};
+ let finish,entered=false;const cancelled=[];
+ const core={loadProject:async()=>{},printTask:async(id,action)=>{if(action==='cancel')cancelled.push(id);},
+  printSheets:async()=>({job_id:11,ownership:{},plan:{params,meta:{},strips:[],sheet_bodies:[]},pages:['frame'],registration:{},stats:{}}),
+  printPlanRender:async()=>{entered=true;return new Promise(resolve=>finish=resolve);}};
+ const app={busy:null,core:Promise.resolve(core),project,readOnly:false,grains:project.grainatlas_ui.grains,spots:[],printLabels:{size_mm:'auto',pins:{}},tone:{},live:{}};
+ const before=JSON.stringify(project),layout=createLayout(app,params),pending=layout.generateSheets();
+ for(let i=0;i<100&&!entered;i++)await new Promise(resolve=>setTimeout(resolve,1));assert.ok(entered);
+ app.core=Promise.resolve({});finish({job_id:12});await pending;await new Promise(resolve=>setTimeout(resolve,0));
+ assert.deepEqual([...new Set(cancelled)].sort(),[11,12]);assert.equal(JSON.stringify(project),before);assert.equal(layout.result,undefined);
+});
+
+
+test('a superseded display refresh releases its reply without a stale global error',async()=>{
+  const from=layout.indexOf('  async function refreshLabels()'),to=layout.indexOf('  $effect',from);
+  const action=ts.transpileModule(layout.slice(from,to),{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
+  const cancelled=[];let resolve,signal,entered=false;
+  const started=new Promise(r=>signal=r);
+  const core={printPlanRender:()=>{entered=true;signal();return new Promise(r=>resolve=r);},printTask:async(id,action)=>{cancelled.push([id,action]);throw Error('print job replaced');}};
+  const app={busy:null,core:Promise.resolve(core),project:{sample_metadata:{}},spots:[],printLabels:{},grains:{},tone:{},error:null};
+  const harness=new Function('app',`let destroyed=false,pending=false,result={},style='sheets',sheetMode='grains',automaticPlan={meta:{sample_metadata:{}},params:{}},renderedGeometry='',displayRequest=0,sheet={spots:'placed',spot_names:'full',grain_labels:false},history={count:0};
+    const isSheetsStyle=()=>true,geometryKey=()=>'',displayKey=()=>'',controls=()=>({}),fingerprint=()=>'',spotDisplay=p=>p,readItems=()=>null,readPrintEdits=()=>null,showSheets=()=>{throw Error('installed stale reply');};
+    const $state={snapshot:v=>v};${action}return {run:refreshLabels,leave:()=>destroyed=true};`)(app);
+  const running=harness.run();await Promise.race([running,started]);assert.equal(entered,true,app.error);harness.leave();resolve({job_id:7});await running;
+  assert.deepEqual(cancelled,[[7,'cancel']]);assert.equal(app.error,null);
 });

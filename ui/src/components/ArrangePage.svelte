@@ -1,4 +1,7 @@
 <script lang="ts">
+  import PrintPage from './PrintPage.svelte';
+  import { screenPage } from '../lib/print-page-urls';
+  import { bindScreenImages } from '../lib/print-screen-images';
   import PanZoom from '../lib/canvas/PanZoom.svelte';
   import type { ViewPoint } from '../lib/canvas/gestures';
   import type { PiecePlacement, SheetPlan, SheetStrip, StripEdit, StripKey } from '../lib/core/types';
@@ -9,6 +12,13 @@
     edit:(e:StripEdit,destination?:number)=>void; snap:boolean; setSnap:(v:boolean)=>void;
     undo:()=>void;redo:()=>void;canUndo:boolean;canRedo:boolean;automatic:()=>void;
   }=$props();
+  let paper = $state<SVGSVGElement>();
+  $effect(() => {
+    // Rebind after page/transform markup changes; pixel arrivals never rebuild it.
+    svg;
+    const owner = screenPage(urls[page])?.screen;
+    if (paper && owner) return bindScreenImages(paper,owner);
+  });
   const PX=6;
   let view:ReturnType<typeof PanZoom>;
   let scope=$state('all');
@@ -100,10 +110,10 @@
     </div>
   </div>
   <div class="workspace">
-    <nav class="thumbs" aria-label="Print pages" data-ui>{#each urls as url,i}<button data-testid="page-thumb" data-sheet={i} aria-label="Page {i+1}" aria-current={page===i?'page':undefined} onclick={()=>{page=i;select([]);}}><img src={url} alt=""/><span>{i+1}</span></button>{/each}</nav>
+    <nav class="thumbs" aria-label="Print pages" data-ui>{#each urls as url,i}<button data-testid="page-thumb" data-sheet={i} aria-label="Page {i+1}" aria-current={page===i?'page':undefined} onclick={()=>{page=i;select([]);}}><PrintPage src={url} alt="" class="thumbnail"/><span>{i+1}</span></button>{/each}</nav>
     <div class="paper-view">
-      <PanZoom bind:this={view} w={plan.paper_mm[0]*PX} h={plan.paper_mm[1]*PX} fitKey={String(page)} label="Arrange pieces" gestures={{onpress:press,ondrag:update,onrelease:release,oncancel:cancel,canNudge:()=>false}}>
-        <svg data-testid="page" width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} viewBox={`0 0 ${plan.paper_mm.join(' ')}`} xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, sans-serif" aria-label="Print sheet">
+      <PanZoom bind:this={view} w={plan.paper_mm[0]*PX} h={plan.paper_mm[1]*PX} fitKey={plan.paper_mm.join(',')} label="Arrange pieces" gestures={{onpress:press,ondrag:update,onrelease:release,oncancel:cancel,canNudge:()=>false}}>
+        <svg bind:this={paper} data-testid="page" width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} viewBox={`0 0 ${plan.paper_mm.join(' ')}`} xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, sans-serif" aria-label="Print sheet">
           {@html svg.header}
           {#each shown as s,i (keyId(s.key))}
             {@const original=strips[i]}
@@ -137,7 +147,7 @@
   .row button,.row select { padding:var(--space-1) var(--space-2);font-size:0.85rem; }
   .workspace { display:grid;grid-template-columns:4rem minmax(0,1fr);min-height:0; }
   .thumbs { overflow:auto;display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-1); }
-  .thumbs button { flex:none;padding:var(--space-1); }.thumbs img { width:100%;display:block; }.thumbs [aria-current] {outline:2px solid var(--accent);}
+  .thumbs button { flex:none;padding:var(--space-1); }.thumbs :global(.thumbnail) { width:100%;display:block; }.thumbs [aria-current] {outline:2px solid var(--accent);}
   .paper-view {position:relative;min-height:0;overflow:hidden;}.tools {position:absolute;bottom:var(--space-2);left:50%;transform:translateX(-50%);display:flex;gap:var(--space-1);align-items:center;padding:var(--space-1);}
   .block {fill:transparent;stroke:transparent;cursor:move;}.block.selected {stroke:var(--accent);stroke-width:0.35;}.selection {fill:none;stroke:var(--accent);stroke-width:0.3;stroke-dasharray:1 1;pointer-events:none;}.handle {fill:white;stroke:var(--accent);stroke-width:0.35;cursor:nwse-resize;}.box {fill:var(--accent-soft);stroke:var(--accent);stroke-width:0.3;pointer-events:none;}.guide {stroke:var(--accent);stroke-width:0.2;pointer-events:none;}.hint {position:absolute;top:var(--space-2);left:var(--space-2);padding:var(--space-2);pointer-events:none;}
   .selection-readout {pointer-events:none;}.selection-readout rect {fill:var(--bg);stroke:var(--accent);stroke-width:0.2;}.selection-readout text {fill:var(--accent);}

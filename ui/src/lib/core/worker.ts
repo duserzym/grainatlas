@@ -101,11 +101,15 @@ const ops: Record<string, Handler> = {
   setLaser: ({ areaId, reg }) => s().set_laser(areaId, reg ? JSON.stringify(reg) : ''),
   laserExport: ({ spots, areaId, adapter }) => s().laser_export(JSON.stringify(spots), areaId, adapter ?? ''),
   ownership: ({ grains }) => JSON.parse(s().ownership(JSON.stringify(grains), '')),
+  sheetMeta: () => JSON.parse(s().sheet_meta()),
+  printCropPlan: ({ request }) => JSON.parse(wasm.print_crop_plan(JSON.stringify(request))),
+  printCropPixels: ({ plan, pixels }) => img(wasm.print_crop_pixels(JSON.stringify(plan),pixels)),
+  printCropPictures: ({ image, rect, grains }) => wasm.print_crop_pictures(image.w,image.h,image.data,JSON.stringify(rect),JSON.stringify(grains)),
   printWhole: ({ params, tone }) => JSON.parse(s().print_whole(JSON.stringify(params), JSON.stringify(tone))),
-  printSheets: ({ params, grains, tone, edits }) => JSON.parse(s().print_sheets_with_edits(JSON.stringify(params), JSON.stringify(grains), JSON.stringify(tone), edits ? JSON.stringify(edits) : '')),
+  printSheets: ({ params, grains, tone, edits }) => JSON.parse(s().print_sheets_open(JSON.stringify(params), JSON.stringify(grains), JSON.stringify(tone), edits ? JSON.stringify(edits) : '')),
   printPageItems: ({ plan, data, sheet }) => workerItems(s(), plan, data, sheet),
   printFonts: () => workerFonts(s()),
-  printPlanRender: ({ plan, edits, grains, tone }) => JSON.parse(s().print_plan_render(JSON.stringify(plan), JSON.stringify(edits), JSON.stringify(grains), JSON.stringify(tone))),
+  printPlanRender: ({ plan, edits, grains, tone }) => JSON.parse(s().print_plan_open(JSON.stringify(plan), JSON.stringify(edits), JSON.stringify(grains), JSON.stringify(tone))),
   printBandImage: ({ areaId, mosaicRectUm, tone }) => s().print_band_image(areaId, JSON.stringify(mosaicRectUm), JSON.stringify(tone)),
 };
 

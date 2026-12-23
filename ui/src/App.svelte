@@ -22,6 +22,7 @@
   import Area from './screens/Area.svelte';
   import Canvas from './screens/Canvas.svelte';
   import Layout from './screens/Layout.svelte';
+  import PrintAhead from './components/PrintAhead.svelte';
   import Settings from './screens/Settings.svelte';
   import Busy from './components/Busy.svelte';
   import PixelsLoading from './components/PixelsLoading.svelte';
@@ -571,6 +572,8 @@
     };
   });
 </script>
+<PrintAhead />
+
 
 <svelte:window onpointerdown={closeHeaderOutside} onclick={closeDetailsOutside} onkeydowncapture={headerKey} />
 
@@ -665,7 +668,7 @@
       <Area />
     {:else if app.screen === 'canvas'}
       <Canvas />
-    {:else if app.screen === 'layout' && (!app.remote || app.bundle)}
+    {:else if app.screen === 'layout'}
       <Layout />
     {:else if app.screen === 'settings'}
       <Settings />

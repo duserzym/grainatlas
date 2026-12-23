@@ -1,3 +1,5 @@
+import type { PrintScreen } from './print-screen';
+import { revokeScreenPage } from './print-page-urls.ts';
 import type { PrintQuality } from './print-quality';
 import type { StripKey, DroppedEdit, LayoutParams, LayoutResult, SheetParams, SheetPlan, SheetResult, WholeParams, WholeResult } from './core/types.ts';
 import type { StripHistory } from './strip-edit.ts';
@@ -29,7 +31,7 @@ export class PrintLRU<T> {
   readonly limit: number;
   readonly budget: number;
   private dispose: (value: T) => void;
-  constructor(limit = 2, budget = 300 * 1024 * 1024, dispose: (value: T) => void = () => {}) {
+  constructor(limit = 2, budget = 96 * 1024 * 1024, dispose: (value: T) => void = () => {}) {
     this.limit = limit; this.budget = budget; this.dispose = dispose;
   }
   take(key: string): T | undefined {
@@ -70,12 +72,13 @@ export interface PrintControls {
 export interface PrintEditorState { arrange?: boolean; selections?: StripKey[]; snap?: boolean; selection: StripKey | null; splitting: boolean; axis: 'x' | 'y' }
 export interface CachedPrint {
   quality: PrintQuality | null;
+  screen: PrintScreen | null;
   fingerprint: string; controls: PrintControls;
   sheets: SheetResult | null; whole: WholeResult | null; result: LayoutResult | null;
   automaticPlan: SheetPlan | null; history: StripHistory; savedDrops: DroppedEdit[];
   pageIdx: number; editMode: boolean; editor: PrintEditorState; urls: string[];
 }
-export const printCache = new PrintLRU<CachedPrint>(2, 300 * 1024 * 1024, entry => {
-  entry.quality?.release();
-  for (const url of entry.urls) if (url) URL.revokeObjectURL(url);
+export const printCache = new PrintLRU<CachedPrint>(2, 96 * 1024 * 1024, entry => {
+  entry.quality?.release(); entry.screen?.release();
+  for (const url of entry.urls) if (url) revokeScreenPage(url);
 });

@@ -13,20 +13,21 @@ const section = (start, end) => {
   assert.ok(a>=0&&b>a,start);return source.slice(a,b);
 };
 const harness = `
+import {LatestPrintValue} from '${new URL('./print-latest.ts',import.meta.url).href}';
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { withItems } from '${new URL('./page-items/adapter.ts',import.meta.url).href}';
 import { StripHistory, proposeLayoutEdits, readPrintEdits, makePrintEdits, storePrintEdits } from '${new URL('./strip-edit.ts',import.meta.url).href}';
 export function createTransactions(app,base,renderer){
  let result={plan:base,pages:['page']},disposed=false,busy=false,revision=0;
  const unsupportedDesign=false;
- const history=new StripHistory(),placement=true,editorState={arrange:false};
+ const history=new StripHistory(),placement=true,editorState={arrange:false};let page=0;
  const onpending=()=>{},announce=()=>{},onrefused=reason=>refusals.push(reason),refusals=[];
  const onresult=r=>result=r,onchange=()=>{storePrintEdits(app,base,history.edits,result.plan,true);app.persist();};
  app.core=Promise.resolve({printPlanRender:renderer,printSheets:(params)=>renderer({...base,params},[])});
  app.run=async(_label,fn)=>fn();
  ${section('  let queue:', '  function edit(')}
  ${section('  export function setPageDesign(', '  function selectMany(').replaceAll('export function','function')}
- ${section('  function commitItems(', '  async function replay(')}
+ ${section('  const latestItems=', '  async function replay(')}
  ${section('  async function replay(', '  async function restore(')}
  return {commitItems,setPageDesign,setPrintDisplay,replay,settled:()=>queue,get refusals(){return refusals;}};
 }`;

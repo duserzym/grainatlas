@@ -8,11 +8,12 @@ export class PrintQuality {
   ready = false;
   error: Error | null = null;
   residentBytes: number;
-  summary: { registration: PrintRegistration; stats: SheetStats | WholeResult['stats'] } | null = null;
+  summary: { registration: PrintRegistration; stats: SheetStats | WholeResult['stats']; spots_left_off?: string[] } | null = null;
   private active = false;
   private task: Promise<void> | null = null;
   private listeners = new Set<() => void>();
   constructor(readonly core: Core, readonly job: number, readonly total: number, previewBytes = 0) { this.residentBytes = previewBytes; }
+  get running() { return this.active && this.task !== null; }
   subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   private changed() { for (const listener of this.listeners) listener(); }
   stop(): Promise<void> { this.active = false; return this.task?.catch(() => {}) ?? Promise.resolve(); }
@@ -20,6 +21,7 @@ export class PrintQuality {
     this.stop();
     void (this.task ?? Promise.resolve()).catch(() => {}).then(() => this.core.printTask(this.job, 'cancel')).catch(() => {});
   }
+  invalidateItems() {this.ready=false;this.summary=null;this.changed();}
   start(): Promise<void> {
     this.active = true;
     if (this.ready) return Promise.resolve();

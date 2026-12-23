@@ -6,15 +6,17 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const generated = path.join(root, 'target/print-edit-bundle');
+const defaultGenerated = path.join(root, 'target/print-edit-bundle');
 export const server = 'https://upbdb.test';
 export const projectId = '10000000-0000-4000-8000-000000000001';
 export const mountId = '20000000-0000-4000-8000-000000000001';
 // Serve only the invented bundle and database reads needed to enter Edit and print.
-interface SavedFixture { saved?: string; syncOnSave?: boolean; spots?: unknown[]; standalone?: boolean; areaSources?: Record<string, string> }
+interface SavedFixture { directory?: string; saved?: string; syncOnSave?: boolean; spots?: unknown[]; standalone?: boolean; areaSources?: Record<string, string> }
 export async function mockServer(page: Page, fixture: SavedFixture = {}) {
+  const generated=fixture.directory ?? defaultGenerated;
   const project = JSON.parse(fixture.saved ?? await readFile(path.join(generated, 'project.json'), 'utf8'));
   const atlas = JSON.parse(await readFile(path.join(generated, 'atlas.json'), 'utf8'));
+  const projectId=project.uuid, mountId=project.upbdb.mount_id ?? '20000000-0000-4000-8000-000000000001';
   // The seven-area fixture has distinct ownership but shares procedural pixels.
   const areas = fixture.areaSources ? project.areas.map((area: any) => {
     const source = atlas.areas.find((item: any) => item.id === fixture.areaSources![area.id]);

@@ -635,7 +635,7 @@ export function liveChanged(areaId: string, settleMs = 300, app: AppState = curr
   const l: LiveState = (app.live[areaId] ??= { seq: 0, settled: 0, timer: 0, previewing: false, again: false, settling: null });
   l.savedPlacement = replay;
   if (app.liveKeys) app.liveKeys[areaId] = liveKey(app.params[areaId], app.tone[areaId], app.grains[areaId]);
-  l.seq++;
+  l.seq++; l.error = undefined;
   if (!app.liveBusy[areaId]) app.liveBusy = { ...app.liveBusy, [areaId]: true };
   clearTimeout(l.timer);
   const seq = l.seq;
@@ -708,6 +708,7 @@ async function settle(app: AppState, areaId: string) {
     } catch (e) {
       if (latest()) {
         app.error = e instanceof Error ? e.message : String(e);
+        l.error = app.error;
         l.settled = seq;
         app.preview = { ...app.preview, [areaId]: null };
       }
@@ -722,11 +723,20 @@ async function settle(app: AppState, areaId: string) {
 }
 
 /** Waits until no live re-render of `areaId` is pending (tests, exports). */
-export async function liveIdle(areaId: string, app: AppState = current()) {
-  const l = app.live[areaId];
-  while (l && app.live[areaId] === l && (l.settling || l.seq > l.settled)) {
-    if (l.settling) await l.settling;
-    else await new Promise((r) => setTimeout(r, 50));
+export async function liveIdle(areaId: string, app: AppState = current(), cancelled: () => boolean = () => false) {
+  const session = app.core;
+  for (;;) {
+    if (cancelled()) throw new Error('cancelled');
+    if (app.core !== session) throw new Error('Image session changed; try again');
+    const l = app.live[areaId];
+    if (!l || !l.settling && l.seq <= l.settled) {
+      if (l?.error) throw new Error(l.error);
+      return;
+    }
+    if (app.readOnly) throw new Error('Image adjustments stopped in read-only mode');
+    // Recheck ownership even when an obsolete render never resolves. A new
+    // entry must settle too; returning at replacement could print stale tone.
+    await Promise.race([l.settling ?? new Promise<void>(() => {}), new Promise<void>(resolve => setTimeout(resolve, 25))]);
   }
 }
 

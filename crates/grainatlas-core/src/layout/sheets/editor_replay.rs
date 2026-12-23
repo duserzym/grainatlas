@@ -8,7 +8,9 @@ pub(in super::super) fn replay(
     stored: &PrintEdits,
     areas: &[SheetArea],
     grains: &BTreeMap<String, Vec<Grain>>,
+    cache: Option<&mut ReplayCache>,
 ) -> EditedPlan {
+    let skip_audit=cache.as_ref().is_some_and(|c|c.skip_audit);
     let mut edits = stored.edits.clone();
     for edit in &mut edits {
         if let StripEdit::MoveGrains {
@@ -27,7 +29,7 @@ pub(in super::super) fn replay(
         return apply_edits(plan, &[], areas, grains);
     }
     let base = unplaced::replay_base(plan, stored, areas, grains);
-    let mut result = apply_with_anchors(
+    let mut result = apply_with_anchors_cached(
         &base,
         &edits,
         &stored.anchors,
@@ -35,20 +37,14 @@ pub(in super::super) fn replay(
         grains,
         true,
         stored.base_plan.is_some(),
+        cache,
     );
     if result.applied == 0 {
         result.plan = plan.clone();
     } else {
         unplaced::admit_new(&mut result.plan, areas, grains);
     }
-    let r = render_plan_with_images(
-        &result.plan,
-        areas,
-        grains,
-        &Ownership::default(),
-        &|_, _| (Vec::new(), "kept".into()),
-    );
-    result.problems = r.problems;
+    if !skip_audit {result.problems = render_plan_frames(&result.plan, areas, grains, &Ownership::default()).problems;}
     result.left_off = result.plan.left_off.clone();
     result
 }

@@ -193,6 +193,7 @@ pub fn encode_png_display_gray(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
         let mut wr = e.write_header().expect("png header");
         wr.write_image_data(px).expect("png data");
     }
+    crate::layout::print_work::image(out.len());
     out
 }
 

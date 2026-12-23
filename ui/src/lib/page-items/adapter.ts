@@ -7,7 +7,7 @@ export type * from './types';
 export const defaultStyle: TextStyle = { font: 'plex-sans', size_mm: 3, bold: false, italic: false, underline: false, color: '#181818', align: 'left', line_height: 1.2 };
 export const fontFamilies: Record<TextStyle['font'], string> = { 'plex-sans': '"GrainAtlas Sans", "DejaVu Sans", sans-serif', 'plex-condensed': '"GrainAtlas Condensed", "DejaVu Sans", sans-serif', 'plex-serif': '"GrainAtlas Serif", "DejaVu Sans", serif', 'plex-mono': '"GrainAtlas Mono", "DejaVu Sans", monospace', dejavu: '"DejaVu Sans", sans-serif' };
 export type ItemsCore = {
-    printPageItems?: (plan: SheetPlan, data: unknown, sheet: number) => Promise<ItemPage | null>;
+    printPageItems?: (plan: SheetPlan | null, data: unknown, sheet: number) => Promise<ItemPage | null>;
     printFonts?: () => Promise<FontData[]>;
 };
 export function itemPages(result: SheetResult): ItemPage[] { return (result as SheetResult & {
@@ -70,10 +70,10 @@ async function installFonts(core: ItemsCore): Promise<void> {
     }
 }
 /** Wire transport calls without spreading raw core names outside this adapter. */
-export function workerItems(session: unknown, plan: SheetPlan, data: unknown, sheet: number): ItemPage | null {
+export function workerItems(session: unknown, plan: SheetPlan | null, data: unknown, sheet: number): ItemPage | null {
     const fn = (session as {print_page_items?: (plan: string, data: string, sheet: number) => string}).print_page_items;
     if (!fn) throw new Error('The print engine does not support page items.');
-    return JSON.parse(fn.call(session, JSON.stringify(plan), JSON.stringify(data ?? null), sheet));
+    return JSON.parse(fn.call(session, plan ? JSON.stringify(plan) : '', JSON.stringify(data ?? null), sheet));
 }
 export function workerFonts(session: unknown): FontData[] {
     const fn = (session as {print_fonts?: () => string}).print_fonts;
@@ -84,8 +84,8 @@ function parseNative<T>(raw: string | ArrayBuffer | Uint8Array | number[]): T {
     const json = typeof raw === 'string' ? raw : new TextDecoder().decode(raw instanceof Uint8Array ? raw : raw instanceof ArrayBuffer ? new Uint8Array(raw) : Uint8Array.from(raw));
     return JSON.parse(json);
 }
-export async function nativeItems(call: (op: string, args: Record<string, unknown>) => Promise<string | ArrayBuffer | Uint8Array | number[]>, plan: SheetPlan, data: unknown, sheet: number): Promise<ItemPage> {
-    return parseNative(await call('print_page_items', {plan: JSON.stringify(plan), printItems: JSON.stringify(data ?? null), sheet}));
+export async function nativeItems(call: (op: string, args: Record<string, unknown>) => Promise<string | ArrayBuffer | Uint8Array | number[]>, plan: SheetPlan | null, data: unknown, sheet: number): Promise<ItemPage> {
+    return parseNative(await call('print_page_items', {plan: plan ? JSON.stringify(plan) : '', printItems: JSON.stringify(data ?? null), sheet}));
 }
 export async function nativeFonts(call: (op: string, args: Record<string, unknown>) => Promise<string | ArrayBuffer | Uint8Array | number[]>): Promise<FontData[]> {
     return parseNative(await call('print_fonts', {}));

@@ -30,7 +30,29 @@ fn sheet_request(params:&str,edits:&str)->Result<(SheetParams,bool)> {
     Ok((p,new_request))
 }
 
+enum SheetRender<'a> {
+    Full,
+    Preview,
+    Frames(&'a crate::Ctl<'a>),
+}
+
 impl Session {
+    /// Immutable print view: share resident pixels, never copy f32 work buffers.
+    /// Native hosts create this under the session lock and do CPU work outside it.
+    pub fn print_snapshot(&self) -> Result<Self> {
+        let mut view = Self::new("print");
+        view.project = self.project.clone();
+        view.project_path = self.project_path.clone();
+        view.print_meta = Some(self.acquisition_meta()?);
+        view.sheet_images = self.sheet_images.clone();
+        view.outputs = self.outputs.iter().map(|(id,o)| (id.clone(),super::pipeline::AreaOutput {
+            placement:o.placement.clone(), linear:crate::image::Gray {w:o.linear.w,h:o.linear.h,px:Vec::new()}, coverage:Vec::new(),
+            base:o.base.clone(), histogram:Vec::new(), auto_tone:o.auto_tone.clone(),auto_photometric:o.auto_photometric.clone(),auto_blend:o.auto_blend.clone(),
+            pyramid:o.pyramid.clone(),mosaic_json:o.mosaic_json.clone()
+        })).collect();
+        Ok(view)
+    }
+
     /// Whole area on one sheet. WholeParams JSON and `{area_id: ToneParams}` JSON;
     /// returns `{pages, registration, stats}`. Only borrows the base mosaic, even
     /// after heavy-buffer eviction. Hosts turn pages into PDF with pdf_from_svgs.
@@ -104,6 +126,7 @@ impl Session {
         Ok(meta)
     }
     fn acquisition_meta(&self) -> Result<SheetMeta> {
+        if let Some(meta) = &self.print_meta { return Ok(meta.clone()); }
         if let Ok(pkg) = self.pkg() {
             return Ok(sheets::sheet_meta(pkg.info()));
         }
@@ -123,13 +146,22 @@ impl Session {
         let page=if plan.trim().is_empty() {
             let mut guard=self.sheet_images.job.lock().unwrap();
             let job=guard.as_mut().ok_or_else(||invalid("no cached print plan"))?;
-            let plan=job.plan.as_ref().ok_or_else(||invalid("cached print has no page items"))?;
+            let plan=job.plan.as_mut().ok_or_else(||invalid("cached print has no page items"))?;
+            if let Some(context)=&mut plan.item_context {
+                for screen in job.screen.values() {
+                    if let Some(value)=screen.get("spot_page").filter(|v|!v.is_null()) {
+                        let page:sheets::items::SpotPage=serde_json::from_value(value.clone()).map_err(invalid)?;
+                        context.spot_pages.retain(|p|p.sheet!=page.sheet);context.spot_pages.push(page);
+                    }
+                }
+                context.spot_pages.sort_by_key(|p|p.sheet);
+            }
             let page=sheets::items::page(plan,raw.as_ref(),sheet).map_err(invalid)?;
             // Validate before updating any cached state. The PDF is invalidated;
             // band PNGs and the planner result are retained without modification.
             update_item_page(&mut job.result,&page)?;
             if let Some(raw)=raw {job.plan.as_mut().unwrap().params.print_items=Some(raw.clone());job.result["plan"]["params"]["print_items"]=raw;}
-            job.items_dirty=true;job.pdf=None;
+            job.items_dirty=true;job.pdf=None;job.screen.clear();
             page
         } else {
             let plan:sheets::SheetPlan=serde_json::from_str(plan).map_err(invalid)?;
@@ -171,7 +203,7 @@ impl Session {
     /// Optional stored edit replay, preserving the existing print_sheets signature.
     pub fn print_sheets_with_edits(&self, params: &str, grains: &str, tone: &str, edits: &str) -> Result<String> {
         let request=sheet_request(params,edits)?;
-        self.render_sheets(Some(request), None, edits, grains, tone, false)
+        self.render_sheets(Some(request), None, edits, grains, tone, SheetRender::Full)
     }
 
     /// Apply a fresh ordered edit list to the automatic plan, then render it.
@@ -179,57 +211,69 @@ impl Session {
     pub fn print_plan_render(&self, plan_json: &str, edits_json: &str, grains_json: &str, tone_json: &str) -> Result<String> {
         let plan: sheets::SheetPlan = serde_json::from_str(plan_json).map_err(invalid)?;
         if plan.edit_summary.is_some() { return Err(Error::Invalid("expected an automatic plan".into())); }
-        self.render_sheets(None, Some(plan), edits_json, grains_json, tone_json, false)
+        self.render_sheets(None, Some(plan), edits_json, grains_json, tone_json, SheetRender::Full)
     }
 
-    fn render_sheets(&self, params: Option<(SheetParams,bool)>, plan: Option<sheets::SheetPlan>, edits: &str, grains_json: &str, tone_json: &str, preview: bool) -> Result<String> {
+    fn render_sheets(&self, params: Option<(SheetParams,bool)>, plan: Option<sheets::SheetPlan>, edits: &str, grains_json: &str, tone_json: &str, mode: SheetRender<'_>) -> Result<String> {
+        let (preview,frames,ctl)=match mode {SheetRender::Full=>(false,false,&crate::Ctl::NONE),SheetRender::Preview=>(true,false,&crate::Ctl::NONE),SheetRender::Frames(ctl)=>(true,true,ctl)};
+        let ticket = preview.then(|| self.sheet_images.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
         let grains: BTreeMap<String, Vec<Grain>> = parse(grains_json)?;
         let tone: BTreeMap<String, ToneParams> = parse(tone_json)?;
         let project = self.project.as_ref().ok_or_else(|| Error::Invalid("no project".into()))?;
         let own = ownership::assign(&project.areas, &grains, &OwnershipParams::default());
         let grains: BTreeMap<String, Vec<Grain>> = project.areas.iter().map(|rec| {
             let gs=printable_grains(rec,grains.get(&rec.id).map_or(&[],Vec::as_slice),project.image_edits.as_ref().filter(|e| e.version==1).and_then(|e| e.areas.get(&rec.id)));
-            let gs=if let Some(o)=self.outputs.get(&rec.id) { oriented_grains(&gs,print_image(project,rec,o,tone.get(&rec.id).unwrap_or(&rec.params.tone)).image_transform()) } else { gs };
+            let gs=if let Some(img)=print_geometry(project,rec,self.outputs.get(&rec.id),tone.get(&rec.id).unwrap_or(&rec.params.tone)) { oriented_grains(&gs,img.image_transform()) } else { gs };
             (rec.id.clone(),gs)
         }).collect();
+        let missing = project.areas.iter().filter(|rec| !self.outputs.contains_key(&rec.id)
+            && grains.get(&rec.id).is_some_and(|gs| gs.iter().any(Grain::is_grain))).count();
+        if missing > 0 && !frames { return Err(invalid(format!("{missing} areas with printable grains are not loaded; wait for images to finish loading"))); }
         let areas: Vec<SheetArea> = project.areas.iter().filter_map(|rec| {
-            let o = self.outputs.get(&rec.id)?;
-            Some(SheetArea { rec, img: print_image(project, rec, o, tone.get(&rec.id).unwrap_or(&rec.params.tone)) })
+            let img = if frames { print_geometry(project, rec, self.outputs.get(&rec.id), tone.get(&rec.id).unwrap_or(&rec.params.tone)) }
+                else { self.outputs.get(&rec.id).map(|o| print_image(project,rec,o,tone.get(&rec.id).unwrap_or(&rec.params.tone))) }?;
+            Some(SheetArea { rec, img })
         }).collect();
+        if project.areas.iter().any(|rec| grains.get(&rec.id).is_some_and(|gs| gs.iter().any(Grain::is_grain)) && !areas.iter().any(|a| a.rec.id==rec.id)) {
+            return Err(invalid("mosaic dimensions are missing; stitch the grain areas before planning print sheets"));
+        }
         if areas.is_empty() { return Err(Error::Invalid("no stitched area to print".into())); }
         let params=params.map(|(mut p,page_item_request)| {
             if p.print_items.is_none(){p.print_items=project.print_items.clone();}
             if (page_item_request || p.print_items.is_some()) && p.planner_version>=3 && p.template.is_none() && edits.trim().is_empty(){p.template=Some(p.print_items.as_ref().and_then(|_|sheets::items::parse(p.print_items.as_ref()).ok()).map_or_else(||sheets::items::TemplateId::from_header(&p.header),|i|i.template));}
             p
         });
-        let mut plan = match plan { Some(plan) => plan, None => sheets::plan_sheets(&params.expect("parameters or plan"), &areas, &grains, &own, &self.meta()?) };
+        let mut plan = match plan { Some(plan) => plan, None => sheets::plan_sheets_controlled(&params.expect("parameters or plan"), &areas, &grains, &own, &self.meta()?, ctl)? };
         plan.meta.sample_metadata = self.meta()?.sample_metadata;
         if plan.params.print_items.is_none() {plan.params.print_items=project.print_items.clone();}
         if plan.params.print_items.is_some() && plan.params.planner_version>=3 && plan.params.template.is_none() {
             plan.params.template=Some(sheets::items::parse(plan.params.print_items.as_ref()).map(|i|i.template).unwrap_or_default());
         }
         if plan.params.template.is_some() {plan.item_context=Some(sheets::items::context(&areas,&grains));if plan.sheet_keys.is_empty(){sheets::items::assign_keys(&mut plan);}}
-        if sheets::items::enabled(&plan) {
-            for sheet in 1..=plan.sheet_bodies.len(){sheets::items::page(&plan,None,sheet).map_err(invalid)?;}
-            if sheets::items::parse(plan.params.print_items.as_ref()).is_ok_and(|i|i.fit_grains_around_items) {plan=sheets::items::reflow(&plan,&areas,&grains,&own).map_err(invalid)?;}
-        }
+        if sheets::items::enabled(&plan) && sheets::items::parse(plan.params.print_items.as_ref()).is_ok_and(|i|i.fit_grains_around_items) {plan=sheets::items::reflow(&plan,&areas,&grains,&own).map_err(invalid)?;}
         // Reject stale or malformed host plans before the renderer dereferences their ids.
         validate_plan(&plan, &areas, &grains)?;
-        let mut edited = if edits.trim().is_empty() { sheets::apply_edits(&plan, &[], &areas, &grains) }
-            else if edits.trim_start().starts_with('[') { sheets::apply_edits(&plan, &serde_json::from_str::<Vec<sheets::StripEdit>>(edits).map_err(invalid)?, &areas, &grains) }
-            else { sheets::replay(&plan, &serde_json::from_str::<sheets::PrintEdits>(edits).map_err(invalid)?, &areas, &grains) };
+        let mut replay_cache=self.sheet_images.replay.lock().unwrap();
+        replay_cache.skip_audit=true;
+        let key=format!("{}:{:?}",crate::util::sha256_hex(grains_json.as_bytes()),project.image_edits);
+        if replay_cache.source!=key {replay_cache.reset();replay_cache.source=key;}
+        let mut edited = if edits.trim().is_empty() { sheets::apply_edits_cached(&plan, &[], &areas, &grains,&mut replay_cache) }
+            else if edits.trim_start().starts_with('[') { sheets::apply_edits_cached(&plan, &serde_json::from_str::<Vec<sheets::StripEdit>>(edits).map_err(invalid)?, &areas, &grains,&mut replay_cache) }
+            else { sheets::replay_cached(&plan, &serde_json::from_str::<sheets::PrintEdits>(edits).map_err(invalid)?, &areas, &grains,Some(&mut replay_cache)) };
+        drop(replay_cache);
         if sheets::items::enabled(&edited.plan) && edited.plan.params.spots==sheets::SpotsMode::Placed && edited.plan.print_spots.is_none() {
             let ui=project.extra.get("grainatlas_ui");
             edited.plan.print_spots=ui.and_then(|v|v.get("spots")).map(|v|serde_json::from_value(v.clone()).map_err(invalid)).transpose()?;
             if edited.plan.print_labels.is_none() {edited.plan.print_labels=Some(crate::layout::labels::Options {size_mm:ui.and_then(|v|v.get("print_label_size_mm")).and_then(|v|v.as_f64()).unwrap_or_default(),pins:ui.and_then(|v|v.get("print_label_pins")).map(|v|serde_json::from_value(v.clone()).map_err(invalid)).transpose()?.unwrap_or_default()});}
         }
-        *self.sheet_images.last.lock().unwrap() = Some(LastSheet { params: edited.plan.params.clone(), grains: grains.clone() });
+        let last_sheet = LastSheet { params: edited.plan.params.clone(), grains: grains.clone() };
         let styles: Vec<_> = areas.iter().map(|a| image_style(&edited.plan.params.enhance, &a.img, grains.get(&a.rec.id).map_or(&[], Vec::as_slice))).collect();
-        let mut r = sheets::render_plan_with_images(&edited.plan, &areas, &grains, &own, &|ai, rect| {
+        ctl.check()?;
+        let mut r = if frames { sheets::render_plan_frames(&edited.plan, &areas, &grains, &own) } else { sheets::render_plan_with_images(&edited.plan, &areas, &grains, &own, &|ai, rect| {
             let a = &areas[ai];
             if preview && !edited.plan.params.enhance.denoise && !edited.plan.params.enhance.sharpen && !edited.plan.params.enhance.strip { return preview_band(a, rect, &self.outputs[&a.rec.id], edited.plan.sample_scales.values().map(|a|a.um_per_mm).fold(edited.plan.um_per_mm,f64::min), edited.plan.paper_mm); }
             self.sheet_images.image(&a.img, rect, &styles[ai], &self.outputs[&a.rec.id].base, grains.get(&a.rec.id).map_or(&[], Vec::as_slice), &edited.plan.params.enhance)
-        });
+        }) };
         sheets::items::validate_pages(&r.plan).map_err(invalid)?;
         add_image_left_off(&mut r, project, grains_json)?;
         if project.image_edits.is_some() { r.registration.mapping="mount_um = band.paper_to_mount × [sheet_x_mm, sheet_y_mm, 1]; SVG affine order [a,b,c,d,e,f]. mosaic_rect_um is in the oriented display frame; image_crop is in mount µm".into(); }
@@ -239,18 +283,21 @@ impl Session {
         let cached_plan=r.plan.clone();
         let mut value = serde_json::to_value(&r).map_err(invalid)?;
         value["ownership"] = serde_json::to_value(&own).map_err(invalid)?;
-        if preview {
-            let id = self.sheet_images.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        ctl.check()?;
+        if let Some(id) = ticket {
+            let mut job = self.sheet_images.job.lock().unwrap();
+            if self.sheet_images.sequence.load(std::sync::atomic::Ordering::SeqCst) != id {return Err(invalid("print attempt replaced; make sheets again"));}
             value["job_id"] = id.into();
-            *self.sheet_images.job.lock().unwrap() = Some(PrintJob { items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value.clone(), fallback: None, pdf: None });
-        }
+            *self.sheet_images.last.lock().unwrap() = Some(last_sheet);
+            *job = Some(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value.clone(), fallback: None, pdf: None });
+        } else { *self.sheet_images.last.lock().unwrap() = Some(last_sheet); }
         serde_json::to_string(&value).map_err(invalid)
     }
 
     fn fallback_job(&self, request: FullRequest, mut result: serde_json::Value) -> Result<String> {
         let id = self.sheet_images.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         result["job_id"] = id.into();
-        *self.sheet_images.job.lock().unwrap() = Some(PrintJob { items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: BTreeMap::new(), plan: None, grains: BTreeMap::new(), tone: BTreeMap::new(), full: BTreeMap::new(), result: result.clone(), fallback: Some(request), pdf: None });
+        *self.sheet_images.job.lock().unwrap() = Some(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: BTreeMap::new(), plan: None, grains: BTreeMap::new(), tone: BTreeMap::new(), full: BTreeMap::new(), result: result.clone(), fallback: Some(request), pdf: None });
         serde_json::to_string(&result).map_err(invalid)
     }
     pub fn layout_preview(&self, params: &str, grains: &str, spots: &str, labels: &str, tone: &str) -> Result<String> {
@@ -271,14 +318,27 @@ impl Session {
     /// Interactive preview: identical planning, pyramid pixels, no export enhancement.
     pub fn print_sheets_preview(&self, params: &str, grains: &str, tone: &str, edits: &str) -> Result<String> {
         let request=sheet_request(params,edits)?;
-        self.render_sheets(Some(request), None, edits, grains, tone, true)
+        self.render_sheets(Some(request), None, edits, grains, tone, SheetRender::Preview)
     }
     pub fn print_plan_preview(&self, plan: &str, edits: &str, grains: &str, tone: &str) -> Result<String> {
         let plan: sheets::SheetPlan = serde_json::from_str(plan).map_err(invalid)?;
         if plan.edit_summary.is_some() { return Err(invalid("expected an automatic plan")); }
-        self.render_sheets(None, Some(plan), edits, grains, tone, true)
+        self.render_sheets(None, Some(plan), edits, grains, tone, SheetRender::Preview)
     }
     /// A bounded unit of background work. Hosts yield/check cancellation between pages.
+    /// Screen-only opening: no band crop, encoding or embedded font copies.
+    pub fn print_sheets_open(&self, params: &str, grains: &str, tone: &str, edits: &str) -> Result<String> {
+        self.render_sheets(Some(sheet_request(params, edits)?), None, edits, grains, tone, SheetRender::Frames(&crate::Ctl::NONE))
+    }
+    pub fn print_sheets_open_controlled(&self, params: &str, grains: &str, tone: &str, edits: &str, ctl: &crate::Ctl) -> Result<String> {
+        self.render_sheets(Some(sheet_request(params, edits)?), None, edits, grains, tone, SheetRender::Frames(ctl))
+    }
+    pub fn print_plan_open(&self, plan: &str, edits: &str, grains: &str, tone: &str) -> Result<String> {
+        let plan: sheets::SheetPlan = serde_json::from_str(plan).map_err(invalid)?;
+        if plan.edit_summary.is_some() { return Err(invalid("expected an automatic plan")); }
+        self.render_sheets(None, Some(plan), edits, grains, tone, SheetRender::Frames(&crate::Ctl::NONE))
+    }
+
     pub fn print_task(&self, id: usize, action: &str, page: usize) -> Result<Vec<u8>> {
         self.print_task_with_paper(id, action, page, None)
     }
@@ -288,7 +348,50 @@ impl Session {
         if action == "cancel" { *guard = None; return Ok(b"{}".to_vec()); }
         if action == "pdf_abort" { job.pdf = None; return Ok(b"{}".to_vec()); }
         if !job.sources.iter().all(|(id, source)| self.outputs.get(id).is_some_and(|o| source.ptr_eq(&std::sync::Arc::downgrade(&o.base)))) { return Err(invalid("print source changed; make sheets again")); }
+        if action == "screen" {
+            if !job.screen.contains_key(&page) {
+                if job.screen.len() >= 2 { job.screen.clear(); }
+                let project = self.project.as_ref().ok_or_else(|| invalid("no project"))?;
+                let areas: Vec<_> = project.areas.iter().filter_map(|rec| Some(SheetArea {rec, img:print_geometry(project,rec,self.outputs.get(&rec.id),job.tone.get(&rec.id).unwrap_or(&rec.params.tone))?})).collect();
+                let mut screen_plan = job.plan.as_ref().ok_or_else(|| invalid("this print job has no bands"))?.clone();
+                let plan = &mut screen_plan;
+                sheets::items::prepare_spots_page(plan, &areas, &job.grains, Some(page+1));
+                if let Some(context)=&mut plan.item_context {context.spot_pages.retain(|p|p.sheet==page+1 || job.screen.contains_key(&(p.sheet-1)));}
+                let own = serde_json::from_value(job.result["ownership"].clone()).map_err(invalid)?;
+                let r = sheets::render_plan_frames_page(plan, &areas, &job.grains, &own, page);
+                let svg = r.pages.get(page).ok_or_else(|| invalid("invalid screen page"))?;
+                job.screen.insert(page,serde_json::json!({"svg":svg,"items":r.items.first(),"spot_labels":r.stats.spot_labels,"spot_page":plan.item_context.as_ref().and_then(|c|c.spot_pages.iter().find(|p|p.sheet==page+1)),"spots_left_off":plan.item_context.as_ref().map(|c|&c.spots_left_off)}));
+            }
+            return serde_json::to_vec(&job.screen[&page]).map_err(invalid);
+        }
+        // The plan is immutable for this job. A band is requested only when
+        // its page is visible; its two PNGs are shared by all screen references.
+        if action == "preview" || action == "sharp" || action.starts_with("sharp:") {
+            let pixels=if action=="preview" {640.0} else if action=="sharp" {1600.0} else {action[6..].parse::<f64>().ok().filter(|n|n.is_finite() && *n>0.0).ok_or_else(||invalid("invalid print screen density"))?};
+            let plan = job.plan.as_ref().ok_or_else(|| invalid("this print job has no bands"))?;
+            let (strip, band) = plan.strips.iter().filter(|s| !s.hidden)
+                .flat_map(|s| s.bands.iter().map(move |b| (s,b))).nth(page)
+                .ok_or_else(|| invalid("invalid preview band"))?;
+            let project = self.project.as_ref().ok_or_else(|| invalid("no project"))?;
+            let rec = project.areas.iter().find(|a| a.id == strip.area).ok_or_else(|| invalid("preview area missing"))?;
+            let output = self.outputs.get(&strip.area).ok_or_else(|| invalid("preview images not loaded"))?;
+            let a = SheetArea {rec, img: print_image(project, rec, output, job.tone.get(&rec.id).unwrap_or(&rec.params.tone))};
+            let k = sheets::sample_k(plan, strip);
+            let image = if plan.params.enhance.denoise || plan.params.enhance.sharpen || plan.params.enhance.strip {
+                self.sheet_images.image(&a.img,band.mosaic_rect_um,&job.styles[&rec.id],&output.base,job.grains.get(&rec.id).map_or(&[],Vec::as_slice),&plan.params.enhance)
+            } else { preview_band_at(&a, band.mosaic_rect_um, output, k / strip.transform.unwrap_or_default().scale, plan.paper_mm, pixels, Some((&self.sheet_images, &job.styles[&rec.id]))) };
+            let frame = sheets::preview_background(&image.0, band.mosaic_rect_um, job.grains.get(&rec.id).map_or(&[],Vec::as_slice));
+            let n = image.0.len() as u32;
+            let mut bytes = n.to_le_bytes().to_vec(); bytes.extend(image.0); bytes.extend(frame);
+            return Ok(bytes);
+        }
         if action == "quality" {
+            // A metadata-only job can acquire pixels later, but full quality must
+            // never omit an area, index a missing source, or export screen tiles.
+            if let Some(plan)=&job.plan {
+                let missing:Vec<_>=plan.strips.iter().filter(|s|!s.hidden && !self.outputs.contains_key(&s.area)).map(|s|s.area.as_str()).collect();
+                if !missing.is_empty() { return Err(invalid(format!("areas not loaded: {}; wait for full-resolution images before export",missing.join(", ")))); }
+            }
             let total = job.result["pages"].as_array().map_or(0, Vec::len);
             if page != job.next || page >= total { return Err(invalid("invalid print page order")); }
             if let Some(plan) = &job.plan {
@@ -342,7 +445,7 @@ impl Session {
             job.items_dirty=false;
         }
         if action == "summary" {
-            return serde_json::to_vec(&serde_json::json!({"registration":job.result["registration"],"stats":job.result["stats"]})).map_err(invalid);
+            return serde_json::to_vec(&serde_json::json!({"registration":job.result["registration"],"stats":job.result["stats"],"spots_left_off":job.result["plan"]["item_context"]["spots_left_off"]})).map_err(invalid);
         }
         if action == "full" { return serde_json::to_vec(&job.result).map_err(invalid); }
         if action == "pdf_begin" {
@@ -430,6 +533,7 @@ struct CachedBand { used: usize, area: String, source: std::sync::Weak<Vec<u8>>,
 struct LastSheet { params: SheetParams, grains: BTreeMap<String, Vec<Grain>> }
 pub(super) struct BandImageCache {
     images: std::sync::Mutex<BTreeMap<String, CachedBand>>,
+    replay: std::sync::Mutex<sheets::ReplayCache>,
     budget: usize,
     last: std::sync::Mutex<Option<LastSheet>>,
     sequence: std::sync::atomic::AtomicUsize,
@@ -440,13 +544,13 @@ pub(super) struct BandImageCache {
 }
 impl Default for BandImageCache {
     fn default() -> Self {
-        Self { images: Default::default(), budget: if cfg!(target_arch="wasm32") {256} else {512} * 1024 * 1024,
+        Self { replay: Default::default(), images: Default::default(), budget: 64 * 1024 * 1024,
             last: Default::default(), sequence: Default::default(), clock: Default::default(), job: Default::default(),
             #[cfg(test)] misses: Default::default() }
     }
 }
 impl BandImageCache {
-    pub(super) fn clear(&self) { self.images.lock().unwrap().clear(); *self.last.lock().unwrap() = None; *self.job.lock().unwrap() = None; }
+    pub(super) fn clear(&self) { self.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst); self.images.lock().unwrap().clear(); *self.last.lock().unwrap() = None; *self.job.lock().unwrap() = None; }
     fn image(&self, img: &crate::layout::AreaImage, rect: [f64; 4], style: &str, source: &std::sync::Arc<Vec<u8>>, grains: &[Grain], enhance: &EnhanceParams) -> (Vec<u8>, String) {
         let key = format!("{}:{:p}:{}:{}:{}:{:?}:{}", img.id, std::sync::Arc::as_ptr(source), img.w, img.h, img.um_per_px.to_bits(), rect.map(f64::to_bits), style);
         let used = self.clock.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -482,6 +586,21 @@ fn validate_plan(plan: &sheets::SheetPlan, areas: &[SheetArea], grains: &BTreeMa
     if valid { Ok(()) } else { Err(Error::Invalid("invalid plan or source grains changed; make sheets again".into())) }
 }
 
+/// Geometry is identical with or without resident pixels. Never sample this
+/// empty pixel slice: only frame planning, labels and item pages use this view.
+fn print_geometry<'a>(project: &'a crate::project::Project, rec: &'a crate::project::AreaRecord, out: Option<&'a super::pipeline::AreaOutput>, tone: &ToneParams) -> Option<crate::layout::AreaImage<'a>> {
+    if let Some(out)=out {return Some(print_image(project,rec,out,tone));}
+    let mosaic=rec.mosaic.as_ref()?;
+    if mosaic.w==0 || mosaic.h==0 || !rec.um_per_px().is_finite() || rec.um_per_px()<=0.0 {return None;}
+    let u=rec.um_per_px();
+    Some(crate::layout::AreaImage {
+        source_size_um:Some([mosaic.w as f64*u,mosaic.h as f64*u]),
+        edits:project.image_edits.as_ref().filter(|e|e.version==1).and_then(|e|e.areas.get(&rec.id)),
+        id:&rec.id,name:&rec.name,sample:if rec.sample.is_empty(){&rec.name}else{&rec.sample},
+        w:mosaic.w,h:mosaic.h,px:&[],lut:crate::photometric::tone::lut(tone),um_per_px:u,
+    })
+}
+
 pub(super) fn print_image<'a>(project: &'a crate::project::Project, rec: &'a crate::project::AreaRecord, out: &'a super::pipeline::AreaOutput, tone: &ToneParams) -> crate::layout::AreaImage<'a> {
     let mut img=super::pipeline::area_image(rec,out,tone);
     img.source_size_um=Some([img.w as f64*img.um_per_px,img.h as f64*img.um_per_px]);
@@ -505,6 +624,7 @@ enum FullRequest {
     Layout { params: String, tone: String, grains: String, spots: String, labels: String },
 }
 struct PrintJob {
+    screen: BTreeMap<usize,serde_json::Value>,
     items_dirty: bool,
     id: usize,
     next: usize,
@@ -520,12 +640,19 @@ struct PrintJob {
     pdf: Option<crate::layout::pdf::PdfBuilder>,
 }
 fn preview_band(a: &SheetArea, rect: [f64; 4], output: &super::pipeline::AreaOutput, k: f64, paper: [f64; 2]) -> (Vec<u8>, String) {
-    // At most 1600 pixels on a page's long side; choose the nearest coarser
-    // resident level. No full-resolution crop or enhancement is performed.
-    let target_u = k * paper[0].max(paper[1]) / 1600.0;
-    let level = output.pyramid.levels.iter().find(|(i, _)| a.img.um_per_px * i.scale as f64 >= target_u).unwrap_or_else(|| output.pyramid.levels.last().unwrap());
+    // Compatibility API: persisted legacy-preview goldens retain their pixels.
+    // Interactive screens use preview_band_at with the actual device density.
+    let target_u=k*paper[0].max(paper[1])/1600.0;
+    let level=output.pyramid.levels.iter().find(|(i,_)|a.img.um_per_px*i.scale as f64>=target_u).unwrap_or_else(||output.pyramid.levels.last().unwrap());
+    let img=crate::layout::AreaImage {w:level.0.w,h:level.0.h,px:&level.1,um_per_px:a.img.um_per_px*level.0.scale as f64,..a.img};
+    sheets::band_png(&img,rect,&[],&EnhanceParams::default())
+}
+fn preview_band_at(a: &SheetArea, rect: [f64; 4], output: &super::pipeline::AreaOutput, k: f64, paper: [f64; 2], pixels: f64, cache: Option<(&BandImageCache, &str)>) -> (Vec<u8>, String) {
+    let target_u = k * paper[0].max(paper[1]) / pixels;
+    let level = output.pyramid.levels.iter().rev().find(|(i, _)| a.img.um_per_px * i.scale as f64 <= target_u).unwrap_or(&output.pyramid.levels[0]);
     let img = crate::layout::AreaImage { w: level.0.w, h: level.0.h, px: &level.1, um_per_px: a.img.um_per_px * level.0.scale as f64, ..a.img };
-    sheets::band_png(&img, rect, &[], &EnhanceParams::default())
+    if let Some((cache, style)) = cache { cache.image(&img, rect, &format!("screen:{style}"), &output.base, &[], &EnhanceParams::default()) }
+    else { sheets::band_png(&img, rect, &[], &EnhanceParams::default()) }
 }
 
 fn update_item_page(result:&mut serde_json::Value,page:&sheets::items::ItemPage)->Result<()> {

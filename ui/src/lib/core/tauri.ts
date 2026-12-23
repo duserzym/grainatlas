@@ -20,6 +20,14 @@ function bytes(buf: ArrayBuffer | Uint8Array | number[]): Uint8Array {
   return buf instanceof Uint8Array ? buf : buf instanceof ArrayBuffer ? new Uint8Array(buf) : Uint8Array.from(buf);
 }
 
+/** Binary crops never expand a multi-megabyte typed array into JSON numbers. */
+function cropPayload(meta:unknown,pixels:Uint8Array):Uint8Array {
+  const json=new TextEncoder().encode(JSON.stringify(meta));
+  const payload=new Uint8Array(4+json.length+pixels.length);
+  new DataView(payload.buffer).setUint32(0,json.length,true);
+  payload.set(json,4);payload.set(pixels,4+json.length);return payload;
+}
+
 /** Commands that do not touch a session take no tab. */
 const STATELESS = new Set(['default_params', 'tone_lut', 'renumber', 'register', 'pdf', 'laser_fit', 'laser_adapters', 'reset_window']);
 
@@ -296,11 +304,15 @@ export class TauriCore implements Core {
       this.printParser!.postMessage({ id, body }, [body]);
     });
   }
+  async sheetMeta():Promise<SheetPlan['meta']> {return this.call('sheet_meta',{});}
+  async printCropPlan(request: import('../print-crops').PrintCropRequest): Promise<import('../print-crops').PrintCropPlan> {return this.call('print_crop_plan',{request:JSON.stringify(request)});}
+  async printCropPixels(plan: import('../print-crops').PrintCropPlan,pixels:Uint8Array):Promise<RawImage> {return img(await tauriInvoke<ArrayBuffer>('print_crop_pixels',cropPayload(plan,pixels)))!;}
+  async printCropPictures(image:RawImage,rect:SheetRect,grains:Grain[]):Promise<Uint8Array> {return bytes(await tauriInvoke<ArrayBuffer>('print_crop_pictures',cropPayload({w:image.w,h:image.h,rect,grains},image.data)));}
   async printWhole(params: WholeParams, tone: Record<string, ToneParams>): Promise<WholeResult> {
     return this.printResult('print_whole', { params: JSON.stringify(params), tone: JSON.stringify(tone) });
   }
 
-  async printPageItems(plan: SheetPlan, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { return nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args), plan, data, sheet); }
+  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { return nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args), plan, data, sheet); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { return nativeFonts((op,args)=>this.call<string | ArrayBuffer>(op,args)); }
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult> {
     return this.printResult('print_plan_render', { plan: JSON.stringify(plan), edits: JSON.stringify(edits), grains: JSON.stringify(grains), tone: JSON.stringify(tone) });

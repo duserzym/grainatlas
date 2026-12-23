@@ -471,12 +471,16 @@ export class WasmCore implements Core {
     return this.call('ownership', { grains });
   }
 
+  async sheetMeta():Promise<SheetPlan['meta']> {await this.ready();return this.call('sheetMeta',{});}
+  async printCropPlan(request: import('../print-crops').PrintCropRequest): Promise<import('../print-crops').PrintCropPlan> {await this.ready();return this.call('printCropPlan',{request});}
+  async printCropPixels(plan: import('../print-crops').PrintCropPlan,pixels:Uint8Array):Promise<RawImage> {await this.ready();return this.call('printCropPixels',{plan,pixels});}
+  async printCropPictures(image:RawImage,rect:SheetRect,grains:Grain[]):Promise<Uint8Array> {await this.ready();return this.call('printCropPictures',{image,rect,grains});}
   async printWhole(params: WholeParams, tone: Record<string, ToneParams>): Promise<WholeResult> {
     await this.ready();
     return this.call('printWhole', { params, tone });
   }
 
-  async printPageItems(plan: SheetPlan, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); return this.call('printPageItems', { plan, data, sheet }); }
+  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); return this.call('printPageItems', { plan, data, sheet }); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { await this.ready(); return this.call('printFonts'); }
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult> {
     await this.ready();

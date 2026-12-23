@@ -615,8 +615,45 @@ impl Candidate {
         }
     }
 }
+/// Exact polygon predicates with a conservative edge index. No simplification:
+/// every original vertex and the original winding arithmetic are retained.
+struct PolygonIndex {bounds:Rect, rows:Vec<Vec<usize>>}
+impl PolygonIndex {
+    fn new(poly:&[Point])->Self {
+        let rect=bounds(poly);let mut value=Self{bounds:rect,rows:vec![Vec::new();32]};
+        for i in 0..poly.len() {
+            let a=poly[i];let b=poly[(i+1)%poly.len()];
+            let lo=value.row(a[1].min(b[1]));let hi=value.row(a[1].max(b[1]));
+            for row in lo..=hi {value.rows[row].push(i);}
+        }
+        value
+    }
+    fn row(&self,y:f64)->usize {(((y-self.bounds[1])/(self.bounds[3]-self.bounds[1]).max(1e-12)*32.0).floor() as usize).min(31)}
+    fn inside(&self,p:Point,poly:&[Point])->bool {
+        if !contains(self.bounds,p) || poly.is_empty() {return false;}
+        let mut yes=false;
+        for &i in &self.rows[self.row(p[1])] {
+            let a=poly[i];let b=poly[(i+1)%poly.len()];
+            if (a[1]>p[1])!=(b[1]>p[1]) && p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0] {yes = !yes;}
+        }
+        yes
+    }
+    fn rect(&self, r:Rect, poly:&[Point])->bool {
+        if !overlap(self.bounds,r) || poly.is_empty() {return false;}
+        corners(r).iter().any(|&p|self.inside(p,poly)) ||
+            (self.row(r[1])..=self.row(r[3])).any(|row|self.rows[row].iter().any(|&i|segment_rect(poly[i],poly[(i+1)%poly.len()],r)))
+    }
+    fn crosses(&self,a:Point,b:Point,poly:&[Point])->bool {
+        let region=expand(bounds(&[a,b]),1e-8);
+        if !overlap(region,expand(self.bounds,1e-8)) || poly.is_empty(){return false;}
+        // Edge ids may occur in adjacent rows. The predicate is boolean and
+        // short-circuits, so duplicates cannot alter the answer or its order.
+        (self.row(region[1])..=self.row(region[3])).any(|row|self.rows[row].iter().any(|&i|segments(a,b,poly[i],poly[(i+1)%poly.len()])))
+    }
+}
 struct Search<'a> {
     page: &'a Page,
+    grain_shapes: Vec<PolygonIndex>,
     markers: Grid,
     fixed: Grid,
     grains: Grid,
@@ -662,8 +699,8 @@ impl Search<'_> {
     fn covers_middle(&self, i: usize, c: &Candidate) -> bool {
         self.grains.query(c.rect).into_iter().any(|j| {
             let poly = &self.page.grains[j];
-            !in_polygon(self.page.anchors[i].centre(), poly)
-                && contains(c.rect, centre_of(bounds(poly)))
+            !self.grain_shapes[j].inside(self.page.anchors[i].centre(), poly)
+                && contains(c.rect, centre_of(self.grain_shapes[j].bounds))
         })
     }
 
@@ -742,16 +779,9 @@ impl Search<'_> {
                 .iter()
                 .filter(|&&j| {
                     let poly = &self.page.grains[j];
-                    !in_polygon(a.centre(), poly)
-                        && c.path.windows(2).any(|s| {
-                            in_polygon(s[0], poly)
-                                || in_polygon(s[1], poly)
-                                || poly
-                                    .iter()
-                                    .zip(poly.iter().cycle().skip(1))
-                                    .take(poly.len())
-                                    .any(|(a, b)| segments(s[0], s[1], *a, *b))
-                        })
+                    let shape=&self.grain_shapes[j];
+                    !shape.inside(a.centre(),poly) && c.path.windows(2).any(|s|
+                        shape.inside(s[0],poly) || shape.inside(s[1],poly) || shape.crosses(s[0],s[1],poly))
                 })
                 .count();
         }
@@ -2867,14 +2897,8 @@ impl Search<'_> {
             }
             if self.grains.query(region).iter().any(|&j| {
                 let poly = &self.page.grains[j];
-                !in_polygon(centre, poly)
-                    && (in_polygon(a, poly)
-                        || in_polygon(b, poly)
-                        || poly
-                            .iter()
-                            .zip(poly.iter().cycle().skip(1))
-                            .take(poly.len())
-                            .any(|(c, d)| segments(a, b, *c, *d)))
+                let shape=&self.grain_shapes[j];
+                !shape.inside(centre,poly) && (shape.inside(a,poly) || shape.inside(b,poly) || shape.crosses(a,b,poly))
             }) {
                 return false;
             }
@@ -3456,7 +3480,7 @@ pub fn place_background(page: Page, options: &Options) -> (Page, Report) {
     (page, report)
 }
 
-fn background_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Candidate> {
+fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -> BackgroundCandidates<'a,'p> {
     let a = &search.page.anchors[i];
     let p = a.centre();
     // A sensible reach includes an exit from a large owning grain, plus 6 mm
@@ -3465,7 +3489,7 @@ fn background_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Cand
         .grains
         .query(bounds(&[p]))
         .into_iter()
-        .filter(|&j| in_polygon(p, &search.page.grains[j]))
+        .filter(|&j| search.grain_shapes[j].inside(p, &search.page.grains[j]))
         .map(|j| {
             search.page.grains[j]
                 .iter()
@@ -3505,7 +3529,7 @@ fn background_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Cand
         .grains
         .query(region)
         .into_iter()
-        .map(|j| bounds(&search.page.grains[j]))
+        .map(|j| search.grain_shapes[j].bounds)
         .collect();
     for j in search.grains.query(region) {
         let poly = &search.page.grains[j];
@@ -3517,7 +3541,7 @@ fn background_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Cand
             for q in [u, nearest_on_segment(p, u, v)] {
                 for x in [q[0] - 0.4 - size[0], q[0] + 0.4, p[0] - size[0] / 2.0] {
                     for y in [q[1] - 0.4 - size[1], q[1] + 0.4, p[1] - size[1] / 2.0] {
-                        rects.push([x, y, x + size[0], y + size[1]]);
+                        rects.push([x,y,x+size[0],y+size[1]]);
                     }
                 }
             }
@@ -3549,21 +3573,20 @@ fn background_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Cand
             }
         }
     }
+    // Repeated vertices/projections and the shared centre yield many identical
+    // plates. Remove only exact duplicates before the expensive predicates;
+    // final cost ordering and the chosen plate remain identical.
+    let mut unique=std::collections::HashSet::new();
     let mut out: Vec<_> = rects
         .into_iter()
+        .filter(|r|unique.insert(r.map(|v|if v==0.0 {0}else{v.to_bits()})))
         .filter(|&r| a.marker.box_distance(r) <= reach && search.plate_possible(r))
         .map(|rect| {
             let path = a.marker.box_connection(rect).to_vec();
-            let on_grain = search
-                .grains
-                .query(expand(rect, 0.25))
-                .into_iter()
-                .any(|j| polygon_rect(&search.page.grains[j], expand(rect, 0.25)));
-            // Lexicographic preference: any nearby free epoxy beats an on-grain
-            // fallback. Within each tier choose the shortest circle-to-name gap.
-            let cost = if on_grain { 10000.0 } else { 0.0 }
-                + distance(path[0], path[1])
-                + distance(p, centre_of(rect)) * 0.001;
+            // Classify grain overlap lazily in sorted distance order. Most
+            // labels find free background near their circle, so distant outline
+            // candidates need no polygon queries at all.
+            let cost=distance(path[0],path[1])+distance(p,centre_of(rect))*0.001;
             Candidate {
                 rect,
                 path,
@@ -3579,13 +3602,52 @@ fn background_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Cand
             .then(a.rect[1].total_cmp(&b.rect[1]))
     });
     out.dedup_by(|a, b| a.rect == b.rect);
-    out
+    let eager=out.iter().any(|c|c.cost>=10000.0);
+    let mut values=BackgroundCandidates {search,origin:p,values:out.into_iter(),on_grain:Vec::new(),fallback:None};
+    if eager {
+        // Unbounded imported names can make the two cost tiers overlap. Keep
+        // the original total sort in that exceptional case.
+        let mut all=Vec::new();
+        while let Some(mut c)=values.values.next(){if values.on_grain(&c){values.set_on_cost(&mut c);}all.push(c);}
+        all.sort_by(background_order);values.fallback=Some(all.into_iter());
+    }
+    values
+}
+fn background_order(a:&Candidate,b:&Candidate)->std::cmp::Ordering {
+    a.cost.total_cmp(&b.cost).then(a.rect[0].total_cmp(&b.rect[0])).then(a.rect[1].total_cmp(&b.rect[1]))
+}
+struct BackgroundCandidates<'a,'p> {
+    search:&'a Search<'p>,origin:Point,values:std::vec::IntoIter<Candidate>,on_grain:Vec<Candidate>,fallback:Option<std::vec::IntoIter<Candidate>>,
+}
+impl BackgroundCandidates<'_,'_> {
+    fn on_grain(&self,c:&Candidate)->bool {
+        let r=expand(c.rect,0.25);
+        self.search.grains.query(r).into_iter().any(|j|self.search.grain_shapes[j].rect(r,&self.search.page.grains[j]))
+    }
+    fn set_on_cost(&self,c:&mut Candidate) {
+        // Preserve the original floating-point evaluation order exactly.
+        c.cost=10000.0+distance(c.path[0],c.path[1])+distance(self.origin,centre_of(c.rect))*0.001;
+    }
+}
+impl Iterator for BackgroundCandidates<'_,'_> {
+    type Item=Candidate;
+    fn next(&mut self)->Option<Candidate> {
+        if let Some(values)=&mut self.fallback{return values.next();}
+        while let Some(mut c)=self.values.next() {
+            if !self.on_grain(&c){return Some(c);}
+            self.set_on_cost(&mut c);self.on_grain.push(c);
+        }
+        self.on_grain.sort_by(background_order);
+        let mut fallback=std::mem::take(&mut self.on_grain).into_iter();
+        let next=fallback.next();self.fallback=Some(fallback);next
+    }
 }
 
 fn new_search(page: &Page) -> Search<'_> {
     let n = page.anchors.len();
     let mut search = Search {
         page,
+        grain_shapes:page.grains.iter().map(|p|PolygonIndex::new(p)).collect(),
         markers: Grid::default(),
         fixed: Grid::default(),
         grains: Grid::default(),
@@ -4550,6 +4612,34 @@ pub fn decorations(svg: &str, page: &mut Page) {
 mod tests {
     use super::*;
     use std::time::Instant;
+    #[test]
+    fn indexed_rectangles_and_lazy_background_order_match_the_full_predicates() {
+        let mut seed=0x1843_7654u64;
+        for vertices in [4,32,128,384] {
+            let poly:Vec<_>=(0..vertices).map(|i|{let a=i as f64*std::f64::consts::TAU/vertices as f64;let r=10.0+3.0*(a*7.0).sin();[30.0+r*a.cos(),30.0+r*a.sin()]}).collect();
+            let shape=PolygonIndex::new(&poly);
+            for _ in 0..1000 {
+                seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let x=(seed%6000) as f64/100.0;let y=((seed>>16)%6000) as f64/100.0;
+                let r=[x,y,x+((seed>>32)%1000) as f64/100.0,y+((seed>>48)%1000) as f64/100.0];
+                assert_eq!(shape.rect(r,&poly),polygon_rect(&poly,r),"{vertices}, {r:?}");
+            }
+            let mut page=grid(3,3,[20.0,0.0]);page.grains.push(poly);
+            let search=new_search(&page);
+            for i in 0..page.anchors.len() {
+                let lazy=background_candidates(&search,i,[8.0,3.0]);
+                let mut original:Vec<_>=lazy.values.clone().collect();
+                for c in &mut original {
+                    let on=search.grains.query(expand(c.rect,0.25)).into_iter().any(|j|polygon_rect(&page.grains[j],expand(c.rect,0.25)));
+                    c.cost=(if on {10000.0}else{0.0})+distance(c.path[0],c.path[1])+distance(page.anchors[i].centre(),centre_of(c.rect))*0.001;
+                }
+                original.sort_by(background_order);original.dedup_by(|a,b|a.rect==b.rect);
+                let actual:Vec<_>=lazy.collect();assert_eq!(original.len(),actual.len());
+                for (a,b) in original.iter().zip(&actual) {assert_eq!((a.rect,a.cost,a.dir,&a.path),(b.rect,b.cost,b.dir,&b.path));}
+
+            }
+        }
+    }
     fn assert_body(body: Rect, report: &Report) {
         for l in &report.labels {
             assert!(
@@ -4597,6 +4687,7 @@ mod tests {
     fn verify_count(page: &Page, r: &Report) {
         let mut search = Search {
             page,
+            grain_shapes:page.grains.iter().map(|p|PolygonIndex::new(p)).collect(),
             markers: Grid::default(),
             fixed: Grid::default(),
             grains: Grid::default(),
@@ -5430,3 +5521,27 @@ mod tests {
 #[cfg(test)]
 #[path = "labels_background_tests.rs"]
 mod background_tests;
+
+#[cfg(test)]
+mod polygon_index_tests {
+    use super::*;
+    #[test]
+    fn indexed_predicates_match_original_vertices_and_random_segments() {
+        for n in [4,32,160,512] {
+            let poly:Vec<_>=(0..n).map(|i|{let t=i as f64*std::f64::consts::TAU/n as f64;let r=20.0+4.0*(t*7.0).cos();[30.0+r*t.cos(),30.0+r*t.sin()]}).collect();
+            let shape=PolygonIndex::new(&poly);
+            for i in 0..2000 {
+                let p=[((i*37)%800) as f64/10.0-10.0,((i*71)%800) as f64/10.0-10.0];
+                let q=poly[i%n];
+                assert_eq!(shape.inside(p,&poly),in_polygon(p,&poly));
+                assert_eq!(shape.inside(q,&poly),in_polygon(q,&poly));
+                let old=poly.iter().zip(poly.iter().cycle().skip(1)).take(n).any(|(a,b)|segments(p,q,*a,*b));
+                assert_eq!(shape.crosses(p,q,&poly),old);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "labels_candidate_parity_tests.rs"]
+mod candidate_parity_tests;

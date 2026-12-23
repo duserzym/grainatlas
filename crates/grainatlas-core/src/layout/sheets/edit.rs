@@ -193,7 +193,38 @@ pub fn apply_edits(plan: &SheetPlan, edits: &[StripEdit], areas: &[SheetArea], g
     apply_with_anchors(plan, edits, &[], areas, grains, false, false)
 }
 fn apply_with_anchors(plan: &SheetPlan, edits: &[StripEdit], anchors: &[StripAnchor], areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, modern: bool, replaying: bool) -> EditedPlan {
-    let mut plan = plan.clone();
+    apply_with_anchors_cached(plan,edits,anchors,areas,grains,modern,replaying,None)
+}
+/// One resumable checkpoint, bounded to 4 MiB by a conservative size estimate.
+#[derive(Default)]
+pub struct ReplayCache {pub(crate) source: String, pub(crate) skip_audit:bool, checkpoint: Option<Checkpoint>}
+#[derive(Clone)]
+struct Checkpoint {edits:Vec<StripEdit>,anchors:Vec<StripAnchor>,plan:SheetPlan,state:State,summary:EditSummary,applied:usize,dropped:Vec<DroppedEdit>}
+impl ReplayCache {
+    pub fn reset(&mut self) {self.checkpoint=None;}
+    pub fn retained_bytes(&self)->usize {self.checkpoint.as_ref().map_or(0, |v| checkpoint_bytes(&v.plan,&v.state,&v.edits))}
+}
+fn checkpoint_bytes(plan:&SheetPlan,state:&State,edits:&[StripEdit])->usize {
+    // Includes string capacities, trees, state maps and both plan snapshots.
+    (serde_json::to_vec(plan).map_or(usize::MAX/8,|v|v.len())+serde_json::to_vec(&state.baseline).map_or(usize::MAX/8,|v|v.len()))*3
+        +state.samples.len()*256+state.original.len()*512+edits.len()*1024
+}
+pub fn apply_edits_cached(plan:&SheetPlan,edits:&[StripEdit],areas:&[SheetArea],grains:&BTreeMap<String,Vec<Grain>>,cache:&mut ReplayCache)->EditedPlan {
+    apply_with_anchors_cached(plan,edits,&[],areas,grains,false,false,Some(cache))
+}
+#[allow(clippy::too_many_arguments)]
+fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripAnchor],areas:&[SheetArea],grains:&BTreeMap<String,Vec<Grain>>,modern:bool,replaying:bool,mut cache:Option<&mut ReplayCache>)->EditedPlan {
+    if edits.is_empty() && cache.as_ref().is_some_and(|c|c.skip_audit) {
+        return EditedPlan{plan:plan.clone(),applied:0,dropped:Vec::new(),problems:Vec::new(),left_off:plan.left_off.clone(),summary:EditSummary::default()};
+    }
+    let modern=modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new);
+    let resumed=cache.as_mut().and_then(|c|c.checkpoint.take()).filter(|c|
+        c.state.baseline==*plan && c.anchors==anchors && c.state.replaying==replaying && c.state.modern==modern && edits.starts_with(&c.edits));
+    let (mut plan,mut state,mut summary,mut applied,mut dropped,start)=if let Some(c)=resumed {
+        crate::layout::print_work::replay(c.edits.len(),0);
+        (c.plan,c.state,c.summary,c.applied,c.dropped,c.edits.len())
+    } else {
+    let plan = plan.clone();
     let mut state = State { baseline: plan.clone(), replaying, scales: BTreeMap::new(), order: Vec::new(), modern: modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new), touched: BTreeSet::new(), edited: BTreeSet::new(), original: BTreeMap::new(), splits: Vec::new(), samples: BTreeMap::new(), counters: BTreeMap::new(), reasons: BTreeMap::new() };
     for s in &plan.strips {
         let gs: Vec<_> = grains[&s.area].iter().filter(|g| plan.targets[&s.area].contains(&g.id) && !plan.unplaced.iter().any(|u|u.area==s.area && u.grain==g.id)).collect();
@@ -205,10 +236,13 @@ fn apply_with_anchors(plan: &SheetPlan, edits: &[StripEdit], anchors: &[StripAnc
         }
     }
     editor::seed_samples(&plan, areas, grains, &mut state);
-    let mut summary = EditSummary::default();
-    let mut applied = 0;
-    let mut dropped = Vec::new();
-    for (index, saved) in edits.iter().enumerate() {
+    let summary = EditSummary::default();
+    let applied = 0;
+    let dropped = Vec::new();
+        (plan,state,summary,applied,dropped,0)
+    };
+    for (index, saved) in edits.iter().enumerate().skip(start) {
+        crate::layout::print_work::replay(0,1);
         let matched;
         let edit = if anchors.is_empty() { saved } else {
             let mut value = serde_json::to_value(saved).expect("edit serializes");
@@ -260,9 +294,12 @@ fn apply_with_anchors(plan: &SheetPlan, edits: &[StripEdit], anchors: &[StripAnc
             }
         }
     }
+    if let Some(cache)=&mut cache && checkpoint_bytes(&plan,&state,edits)<=4*1024*1024 {
+            cache.checkpoint=Some(Checkpoint{edits:edits.to_vec(),anchors:anchors.to_vec(),plan:plan.clone(),state:state.clone(),summary:summary.clone(),applied,dropped:dropped.clone()});
+    }
     // Validation uses the renderer's exact mapping and shared audit, without pixels.
-    let r = render_plan_with_images(&plan, areas, grains, &Ownership::default(), &|_, _| (Vec::new(), "kept".into()));
-    EditedPlan { left_off: plan.left_off.clone(), plan, applied, dropped, problems: r.problems, summary }
+    let problems=if cache.as_ref().is_some_and(|c|c.skip_audit){Vec::new()}else{render_plan_frames(&plan, areas, grains, &Ownership::default()).problems};
+    EditedPlan { left_off: plan.left_off.clone(), plan, applied, dropped, problems, summary }
 }
 
 fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, state: &mut State, summary: &mut EditSummary) -> Result<(), String> {
@@ -548,13 +585,16 @@ fn reconcile(plan: &mut SheetPlan, grains: &BTreeMap<String, Vec<Grain>>, state:
 
 /// Ignore display/header parameters. Report every cutting or placement difference by name.
 pub fn replay(plan: &SheetPlan, stored: &PrintEdits, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>) -> EditedPlan {
+    replay_cached(plan,stored,areas,grains,None)
+}
+pub(super) fn replay_cached(plan:&SheetPlan,stored:&PrintEdits,areas:&[SheetArea],grains:&BTreeMap<String,Vec<Grain>>,cache:Option<&mut ReplayCache>)->EditedPlan {
     if !(1..=3).contains(&stored.version) {
         let mut result = apply_edits(plan,&[],areas,grains);
         result.dropped = stored.edits.iter().enumerate().map(|(index,_)|DroppedEdit {index,reason:"unsupported print arrangement version".into()}).collect();
         return result;
     }
     if stored.version == 3 || stored.edits.iter().any(editor::is_new) {
-        return editor::replay(plan, stored, areas, grains);
+        return editor::replay(plan, stored, areas, grains,cache);
     }
     let old = serde_json::to_value(&stored.params).expect("parameters serialize");
     let new = serde_json::to_value(&plan.params).expect("parameters serialize");

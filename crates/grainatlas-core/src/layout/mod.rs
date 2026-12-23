@@ -123,13 +123,17 @@ impl AreaImage<'_> {
         self.sample_mount(p,background)
     }
     pub fn sample_mount(&self, p: [f64;2], background:u8) -> u8 {
+        self.sample_mount_with(p,background,|x,y|self.px[y*self.w+x])
+    }
+    /// Shared sampler for a resident mosaic and a bounded published tile patch.
+    pub fn sample_mount_with(&self, p: [f64;2], background:u8, pixel:impl FnOnce(usize,usize)->u8) -> u8 {
         let (x,y)=((p[0]/self.um_per_px).floor() as isize,(p[1]/self.um_per_px).floor() as isize);
         if x<0 || y<0 || x>=self.w as isize || y>=self.h as isize { return background; }
         if let Some(e)=self.edits {
             if !e.in_crop(p) { return background; }
             if let Some(value)=e.mask_pixel(p) { return value; }
         }
-        let v=self.lut[self.px[y as usize*self.w+x as usize] as usize]; self.edits.map_or(v, |e| e.level(v))
+        let v=self.lut[pixel(x as usize,y as usize) as usize]; self.edits.map_or(v, |e| e.level(v))
     }
     pub fn image_transform(&self) -> [f64;6] {
         self.edits.map_or([1.0,0.0,0.0,1.0,0.0,0.0], |e| e.transform(self.source_size_um.unwrap_or([self.w as f64*self.um_per_px,self.h as f64*self.um_per_px])))
@@ -429,3 +433,7 @@ pub fn base64(b: &[u8]) -> String {
     }
     s
 }
+
+pub mod print_work;
+
+pub mod screen_crop;

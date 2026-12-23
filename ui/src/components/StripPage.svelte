@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PrintPage from './PrintPage.svelte';
+  import {createScreenPage, revokeScreenPage, screenPage} from '../lib/print-page-urls';
   import { onDestroy, tick } from 'svelte';
   import PageItemsEditor from './page-items/PageItemsEditor.svelte';
   import type { Box } from '../lib/page-items/geometry';
@@ -26,9 +28,9 @@
   let itemEditor = $state<ReturnType<typeof PageItemsEditor>>();
   let itemBandPreview=$state<{keys:StripKey[];delta:[number,number];boxes?:Record<string,Box>}>({keys:[],delta:[0,0]});
   let itemBackground=$state<{source:string;url:string}|null>(null);
-  function background(svg:string|null,source:string){if(itemBackground?.source===source&&svg===lastBackground)return;lastBackground=svg;const old=itemBackground?.url;itemBackground=svg?{source,url:URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}))}:null;if(old)void tick().then(()=>URL.revokeObjectURL(old));}
+  function background(svg:string|null,source:string){if(itemBackground?.source===source&&svg===lastBackground)return;lastBackground=svg;const old=itemBackground?.url;itemBackground=svg?{source,url:createScreenPage(svg,screenPage(urls[page])?.screen)}:null;if(old)void tick().then(()=>revokeScreenPage(old));}
   let lastBackground:string|null=null;
-  onDestroy(()=>{if(itemBackground)URL.revokeObjectURL(itemBackground.url);});
+  onDestroy(()=>{if(itemBackground)revokeScreenPage(itemBackground.url);});
   const PX = 6;
   let panzoom = $state<ReturnType<typeof PanZoom>>();
   type Drag = { strip: SheetStrip; keys: StripKey[]; band?: SheetBand; edge?: number; corner?: number; previewScale?: number; start: [number, number]; screen: [number, number]; origin: [number, number]; delta: [number, number]; rect?: SheetRect; splitAt?: number | null; moved: boolean; selectedGrains?: GrainSelection[]; slot?: BandSlot; target?: StripKey; onBand?: boolean; onSheet?: boolean; refused?: string; pointer?: [number, number]; guides?: LayoutGuide[] };
@@ -42,6 +44,7 @@
   const grainLookup = $derived(Object.fromEntries(Object.entries(grains).map(([area, items]) => [area, new Map(items.map(g => [g.id, g]))])));
   const scale = (s: SheetStrip) => sectionScale(plan, s, edits);
   const activeKeys = () => selections.length ? selections : selected ? [selected] : [];
+  const grainPictures=$derived(paperGrains(plan,grains,edits));
   const grainChosen = (area: string, id: string) => grainSelection.some(g => g.area === area && g.grain === id);
   let arrangeView = $state<ReturnType<typeof ArrangePage>>();
   export function itemsSelected() { return itemEditor?.hasSelection() ?? false; }
@@ -92,7 +95,7 @@
     else if (d.band && d.edge !== undefined) d.rect = cropRect(d.band.mosaic_rect_um, d.edge, d.band.mosaic_rect_um[d.edge] + (d.edge % 2 === 0 ? dx : dy) * k, bounds[d.strip.area] ?? d.band.mosaic_rect_um, targetGrains(plan, d.strip.area, grains));
     else {
       d.pointer = [p.ev.clientX, p.ev.clientY];
-      const selectionRects = d.selectedGrains ? paperGrains(plan, grains, edits).filter(g => d.selectedGrains!.some(s => s.area === g.area && s.grain === g.grain)).map(g => g.rect) : undefined;
+      const selectionRects = d.selectedGrains ? grainPictures.filter(g => d.selectedGrains!.some(s => s.area === g.area && s.grain === g.grain)).map(g => g.rect) : undefined;
       const snapped = snapBands(plan, d.keys, [dx, dy], snap && !p.ev.altKey ? 2 : 0, selectionRects);
       d.delta = snapped.delta; d.guides = snapped.guides;
       d.origin = [d.strip.origin_mm[0] + d.delta[0], d.strip.origin_mm[1] + d.delta[1]];
@@ -231,7 +234,7 @@
 <div class="editor-view">
   <div class="page-rail">
     <PageStrip pages={pageItems(plan)} current={page} onselect={i => page = i} onadd={at => edit({ op: 'add_sheet', at }, at)} {onremove} onmove={(from, to) => edit({ op: 'move_sheet', from, to }, to)} onlock={(sheet, locked) => edit({ op: 'lock', target: { sheet }, locked })}>
-      {#snippet thumbnail(item)}<img src={urls[item.index]} alt="" class:drop={dropSlot?.sheet === item.index} class:refused={!!refusedDrop && dropSlot?.sheet === item.index} />{/snippet}
+      {#snippet thumbnail(item)}<PrintPage src={urls[item.index]} alt="" class={`${dropSlot?.sheet === item.index ? 'drop' : ''} ${refusedDrop && dropSlot?.sheet === item.index ? 'refused' : ''}`} />{/snippet}
     </PageStrip>
   </div>
   <div class="paper-view">
@@ -240,8 +243,8 @@
       <DragGhost label={drag.refused ?? `${drag.selectedGrains ? `${drag.selectedGrains.length} grains` : 'Band'} · sheet ${(drag.slot?.sheet ?? page) + 1}`} x={drag.pointer[0]} y={drag.pointer[1]} />
       <div class="drop-feedback"><DropMarker kind={drag.slot?.sheet !== page ? 'sheet' : drag.target ? 'band' : 'row'} refused={drag.refused} /></div>
     {/if}
-    <PanZoom bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={String(page)} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: p => itemEditor?.active() ? itemEditor.release(p) : release(p), oncancel: () => { itemEditor?.cancel(); cancel(); }, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]') }}>
-      <img class="page" src={itemBackground?.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
+    <PanZoom bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={plan.paper_mm.join(',')} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: p => itemEditor?.active() ? itemEditor.release(p) : release(p), oncancel: () => { itemEditor?.cancel(); cancel(); }, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]') }}>
+      <PrintPage class="page" src={itemBackground?.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
       {#if drag?.moved && !drag.selectedGrains && !split}
         {@const old = stripBlock(drag.strip)}
         <div class="erase" style={rectStyle(old)}></div>
@@ -360,15 +363,15 @@
 <style>
   .editor-view { position: absolute; inset: 2.8rem 0 0; display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: var(--space-2); }
   .page-rail {min-width:0;min-height:0;overflow:hidden;padding:var(--space-1);}
-  .page-rail img.drop {outline:2px solid var(--accent);outline-offset:-2px;}
-  .page-rail img.refused {outline:2px dashed var(--danger);}
+  .page-rail :global(.drop) {outline:2px solid var(--accent);outline-offset:-2px;}
+  .page-rail :global(.refused) {outline:2px dashed var(--danger);}
   .selection-box {fill:color-mix(in srgb,var(--accent) 12%,transparent);stroke:var(--accent);stroke-width:0.4;}
   .guide {fill:var(--accent);pointer-events:none;}
   .corner {cursor:nwse-resize;}
   .insertion {stroke:var(--accent);stroke-width:0.8;}
   .insertion.refused {stroke:var(--danger);stroke-dasharray:2 1;}
   .paper-view { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
-  .page { display: block; background: white; }
+  :global(.page) { display: block; background: white; }
   .overlay { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
   .body { fill: none; stroke: var(--text-faint); stroke-width: 0.2; stroke-dasharray: 2 2; }
   .block { fill: transparent; stroke: var(--accent); stroke-width: 0.25; pointer-events: all; cursor: move; }
