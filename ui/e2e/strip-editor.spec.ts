@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 import type { Page } from '@playwright/test';
 import { test, expect } from './mock-session';
 import { firstFreePlace } from '../src/lib/strip-edit';
@@ -51,12 +52,12 @@ async function paper(page: Page) {
 async function renderFinished(page: Page) {
   await expect(page.getByTestId('export-pdf')).not.toHaveAttribute('title', 'Wait for the strip preview');
   await expect(page.getByTestId('busy')).toHaveCount(0);
+  await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
 }
 async function remakeSheets(page: Page) {
-  const previous = await page.getByTestId('page').getAttribute('src');
   await page.getByTestId('sheets').click();
-  await expect(page.getByTestId('page')).not.toHaveAttribute('src', previous!);
   await renderFinished(page);
+  await expect.poll(() => readDisplayedPageSvg(page)).toContain('<svg');
 }
 async function firstStrip(page: Page) {
   await renderFinished(page);

@@ -4,21 +4,42 @@
   import { screenPage } from '../lib/print-page-urls';
   let { src, width, height, alt = '', class: className = '', ...attributes }: {src: string; width?: number; height?: number; alt?: string; class?: string; [key: string]: unknown} = $props();
   let host = $state<HTMLDivElement>();
+  let ready = $state(false);
+  $effect(()=>{void src;ready=false;});
   const entry = $derived(screenPage(src));
   const aspect = $derived(entry?.svg.match(/viewBox=["']\s*0\s+0\s+([\d.]+)\s+([\d.]+)/)?.slice(1).join(' / '));
   let releaseMounted=()=>{};
   onDestroy(()=>releaseMounted());
   $effect(() => {
-    if (!entry || !host) return;
+    if (!host || (!entry && !alt) || !src) return;
     // Core-generated, escaped markup. A shadow root isolates SVG ids and styles
     // between page thumbnails and allows shared blob image references.
     const root = host.shadowRoot ?? host.attachShadow({mode:'open'});
     let cancelled=false;
     const sharp=!!alt;
+    if(!entry) {
+      // A page switch can briefly hand us the rail's tiny PNG before Layout
+      // installs its page handle. Keep the old sharp DOM through that turn.
+      // Legacy complete SVGs still decode atomically inside this same host.
+      const controller=new AbortController();
+      void (async()=>{
+        const response=await fetch(src,{signal:controller.signal});
+        if(!response.ok)throw new Error(`Print page: ${response.status}`);
+        if(response.headers.get('content-type')?.startsWith('image/png'))return;
+        const image=new Image();image.alt=alt;image.src=src;await image.decode();
+        if(cancelled)return;
+        const style=document.createElement('style');style.textContent=':host{display:block}img{width:100%;height:100%;display:block}';
+        root.replaceChildren(style,image);releaseMounted();releaseMounted=()=>{};ready=true;
+      })().catch(error=>{
+        if(cancelled)return;
+        const notice=document.createElement('p');notice.setAttribute('role','alert');notice.textContent=`Print page could not load: ${error instanceof Error ? error.message : String(error)}`;root.append(notice);
+      });
+      return ()=>{cancelled=true;controller.abort();};
+    }
     // Build offscreen. The last decoded page stays mounted until this entire
     // replacement is ready, including images, labels and fonts.
     const staged=document.createElement('div');
-    staged.innerHTML=`<style>:host{display:block}svg{width:100%;height:100%;display:block}image{image-rendering:auto}</style>${entry.svg}`;
+    if(!sharp)staged.innerHTML=`<style>:host{display:block}svg{width:100%;height:100%;display:block}image{image-rendering:auto}</style>${entry.svg}`;
     const show=async()=>{
       if(sharp) {
         const rect=host!.getBoundingClientRect();
@@ -30,6 +51,7 @@
       const release=bindScreenImages(staged,entry.screen);
       if(cancelled){release();return;}
       root.replaceChildren(...staged.childNodes);
+      ready=true;
       releaseMounted();releaseMounted=release;
     };
     if(!root.childNodes.length) {
@@ -55,8 +77,8 @@
     return ()=>{cancelled=true;observer.disconnect();clearTimeout(viewportTimer);window.removeEventListener('print-viewport',sharpen);};
   });
 </script>
-{#if entry}
-  <div bind:this={host} class={className} role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>
+{#if entry || alt}
+  <div bind:this={host} data-print-ready={ready} class={className} role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>
 {:else}
-  <img {src} {width} {height} {alt} class={className} {...attributes} />
+  <img {src} {width} {height} {alt} data-print-ready={ready} onload={()=>ready=true} aria-hidden={alt ? undefined : true} class={className} {...attributes} />
 {/if}

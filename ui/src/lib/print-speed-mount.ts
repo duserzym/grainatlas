@@ -17,7 +17,7 @@ export function printSpeedMount(defaults:AreaParams):Project {
   const shape=PRINT_SPEED_SHAPE,grains:Record<string,Grain[]>={},spots:Spot[]=[];
   let global=0,artifacts=0;
   const areas=shape.sizes.map(([w,h],a)=>{
-    const count=shape.counts[a],u=shape.scales[a],sample=`Invented ${a+1}`,area=`a${a}`;
+    const count=shape.counts[a],u=shape.scales[a],sample=`S${a+1}`,area=`a${a}`;
     const cols=Math.ceil(count/6);
     grains[area]=Array.from({length:count},(_,n)=>{
       const rank=global++,p=((rank*997)%2183)/2182;
@@ -39,7 +39,7 @@ export function printSpeedMount(defaults:AreaParams):Project {
   // Spread the 266 linked grains across all six areas. Add a second spot to 75.
   for(let n=0;n<266;n++) {
     const {g,a}=kept[Math.floor(n*kept.length/266)];
-    for(let k=0;k<(n<75?2:1);k++)spots.push({id:id(5,spots.length),area_id:a.id,sample:a.sample,name:`SP${String(n+1).padStart(6,'0')}${k+1}`,
+    for(let k=0;k<(n<75?2:1);k++)spots.push({id:id(5,spots.length),area_id:a.id,sample:a.sample,name:`${a.sample}-${String(spots.length+1).padStart(6,'0')}`,
       grain_id:g.id,grain_number:g.number,n:k+1,x_um:g.centroid_um[0]+k*2,y_um:g.centroid_um[1],diameter_um:15,
       x2_um:null,y2_um:null,kind:'spot',comment:'',created:'2026-01-01T00:00:00Z',created_by:''});
   }

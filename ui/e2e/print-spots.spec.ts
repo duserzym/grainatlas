@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 import type { Page } from '@playwright/test';
 import { test, expect } from './mock-session';
 import { mockServer, problems, server, projectId, mountId } from './print-fixture';
@@ -57,19 +58,17 @@ async function expectLabelCounts(page: Page) {
   await expect(page.getByTestId('spot-label-overlaps')).toHaveText(text);
 }
 async function svg(page: Page) {
-  return page.getByTestId('page').evaluate(async image => {
-    const text = await (await fetch((image as HTMLImageElement).src)).text();
+  return page.evaluate(text => {
     const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
     return { markers: [...doc.querySelectorAll('[data-spot-marker]')].map(n => n.getAttribute('data-spot-marker')),
       labels: [...doc.querySelectorAll('[data-spot-label]')].map(n => n.textContent) };
-  });
+  }, await readDisplayedPageSvg(page));
 }
 
 /** The image preview has its own font environment. Measure an inline copy only
  * after loading its embedded font, rather than relying on the app's fonts. */
 async function labelFontMetrics(page: Page, boxes: any[] = []) {
-  return page.getByTestId('page').evaluate(async (image, boxes) => {
-    const source = await (await fetch((image as HTMLImageElement).src)).text();
+  return page.evaluate(async ({source, boxes}) => {
     const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
     const copy = document.importNode(doc.documentElement, true) as unknown as SVGSVGElement;
     copy.style.position = 'absolute'; copy.style.visibility = 'hidden';
@@ -93,7 +92,7 @@ async function labelFontMetrics(page: Page, boxes: any[] = []) {
           return Math.abs(text.getComputedTextLength() - expected) / expected;
         }) };
     } finally { copy.remove(); }
-  }, boxes);
+  }, {source: await readDisplayedPageSvg(page), boxes});
 }
 
 async function localLabelPreferences(page: Page) {

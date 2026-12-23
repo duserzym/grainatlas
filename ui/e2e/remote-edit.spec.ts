@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 import type { Page } from '@playwright/test';
 import { test, expect, mockSessionRead, mockRevisionRead } from './mock-session';
 import { execFileSync } from 'node:child_process';
@@ -387,15 +388,16 @@ test('published images support tone, sheets, save, sync and returning to view', 
   await expect(page.locator('.page')).toBeVisible();
   // Placed is the new default; None removes every registered marker and name.
   await expect(page.getByTestId('export-pdf')).toBeEnabled();
-  const placedSVG = await page.getByTestId('page').evaluate(async (img: HTMLImageElement) => (await fetch(img.src)).text());
+  await expect.poll(() => readDisplayedPageSvg(page)).toContain(ui.spots[0].id);
+  const placedSVG = await readDisplayedPageSvg(page);
   for (const spot of ui.spots) expect(placedSVG).toContain(spot.id);
-  const placedURL = await page.getByTestId('page').getAttribute('src');
+  const placedPage = await readDisplayedPageSvg(page);
   await page.getByLabel('Spots',{exact:true}).selectOption('none');
-  await expect(page.getByTestId('page')).not.toHaveAttribute('src',placedURL!);
+  await expect.poll(() => readDisplayedPageSvg(page)).not.toBe(placedPage);
   await expect(page.getByTestId('busy')).toHaveCount(0);
   await expect(page.getByTestId('export-pdf')).toBeEnabled();
-  await expect.poll(async()=>page.getByTestId('page').evaluate(async(img:HTMLImageElement)=>(await fetch(img.src)).text())).not.toContain('data-spot-marker');
-  const svg = await page.getByTestId('page').evaluate(async (img: HTMLImageElement) => (await fetch(img.src)).text());
+  await expect.poll(async()=>readDisplayedPageSvg(page)).not.toContain('data-spot-marker');
+  const svg = await readDisplayedPageSvg(page);
   const pdf = page.waitForEvent('download');
   await page.getByTestId('export-pdf').click();
   expect((await pdf).suggestedFilename()).toMatch(/_print_\d{4}-\d{2}-\d{2}\.pdf$/);

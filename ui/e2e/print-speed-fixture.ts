@@ -1,4 +1,4 @@
-import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,rm} from 'node:fs/promises';
 import {inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -8,7 +8,21 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
  * browser canvas, real image, or checked-in fixture is needed to generate it. */
 export async function printSpeedFixture():Promise<string> {
   if(process.env.PRINT_SPEED_PROJECT)return path.resolve(process.env.PRINT_SPEED_PROJECT);
-  const directory=path.join(root,'target/print-speed-bundle-v1');
+  const directory=path.join(root,'target/print-speed-bundle-v2');
+  try {await readFile(path.join(directory,'complete'));return directory;}catch{}
+  // Four independent tests can start together. Only the lock owner writes the
+  // invented bundle; other workers wait for its completed publication.
+  await mkdir(path.dirname(directory),{recursive:true});
+  const lock=directory+'.lock',deadline=Date.now()+120_000;
+  for(;;) {
+    try {await mkdir(lock);break;}catch(error) {
+      if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;
+      try {await readFile(path.join(directory,'complete'));return directory;}catch{}
+      if(Date.now()>deadline)throw new Error('Timed out waiting for the invented speed fixture builder');
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+  }
+  try {
   try {await readFile(path.join(directory,'complete'));return directory;}catch{}
   const wasm=await import('../src/lib/core/pkg/grainatlas.js');
   wasm.initSync({module:await readFile(path.join(root,'ui/src/lib/core/pkg/grainatlas_bg.wasm'))});
@@ -40,4 +54,5 @@ export async function printSpeedFixture():Promise<string> {
     }
     await writeFile(path.join(directory,'complete'),'Invented only\n');return directory;
   } finally {session.free();}
+  } finally {await rm(lock,{recursive:true});}
 }

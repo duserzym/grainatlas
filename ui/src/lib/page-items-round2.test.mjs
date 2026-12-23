@@ -41,22 +41,29 @@ test('entering Edit layout reuses measured pages and measures defaults only on t
  assert.equal(result.measured,rendered[3]);assert.equal(result.livePage,rendered[3]);assert.equal(result.note,'');assert.deepEqual(calls,[4]);
 });
 
-test('only current and two neighbouring thumbnails fill cooperatively, current first; cancellation stops old work without any core call',async()=>{
- const effect=section(layout,'  $effect(() => {\n    if (!editMode || !result) return;','  $effect(() => {\n    screenRetry;');
- const run=new Function('result','URL','setTimeout','openingPages','EMPTY_PRINT_THUMBNAIL',`let editMode=true,pageIdx=3,urls=result.pages.map(()=>''),destroyed=false,cleanup,screen=null;const createScreenPage=svg=>URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));const $effect=fn=>cleanup=fn();${effect}return {urls,cancel:()=>cleanup()};`);
- const scheduled=[],created=[];const url={createObjectURL:blob=>{created.push(blob);return 'blob:invented-'+created.length;}};
- const pages=Array.from({length:7},(_,i)=>`<svg>${i}</svg>`);
- const result=run({pages},url,fn=>scheduled.push(fn),openingPages,EMPTY_PRINT_THUMBNAIL);assert.equal(created.length,0);
- scheduled.shift()();await flush();assert.equal(await created[0].text(),pages[3]);assert.equal(result.urls[3],'blob:invented-1');assert.equal(created.length,1);
- for(let i=0;i<2;i++){assert.equal(scheduled.length,1);scheduled.shift()();await flush();}
- assert.equal(result.urls.filter(Boolean).length,3);assert.equal(created.length,3);
- const cancelled=run({pages},url,fn=>scheduled.push(fn),openingPages,EMPTY_PRINT_THUMBNAIL);cancelled.cancel();scheduled.shift()();await flush();assert.equal(created.length,3);
+test('all thumbnail slots fill at idle with visible pages first; cancellation prevents stale publication and never plans',async()=>{
+ const {PrintThumbnails}=await import('./print-thumbnails.ts');
+ const effect=js(section(layout,'  $effect(() => {\n    if (!editMode || !result) return;','  $effect(() => {\n    screenRetry;'));
+ const idle=[],created=[],revoked=[];let observed;
+ const thumbs=Array.from({length:7},(_,i)=>({dataset:{sheet:String(i)}}));
+ class Observer {constructor(callback){observed=callback;}observe(){}disconnect(){}}
+ const run=new Function('PrintThumbnails','printThumbnail','IntersectionObserver','window','tick','revokeScreenPage','EMPTY_PRINT_THUMBNAIL','thumbs',`
+ let editMode=true,result={pages:thumbs.map((_,i)=>'<svg>'+i+'</svg>')},screen=null,pageIdx=3,urls=thumbs.map(()=>EMPTY_PRINT_THUMBNAIL),thumbnailUrls=new Map(),thumbnailError='',thumbnailRetry=0,destroyed=false,cleanup;
+ const previewHost={querySelector:()=>null,querySelectorAll:()=>thumbs},$effect=fn=>cleanup=fn();
+ ${effect}return {urls,thumbnailUrls,cancel:()=>cleanup()};`);
+ const make=()=>run(PrintThumbnails,async svg=>{created.push(svg);return 'blob:tiny-'+created.length;},Observer,{requestIdleCallback:fn=>idle.push(fn)},async()=>{},url=>revoked.push(url),EMPTY_PRINT_THUMBNAIL,thumbs);
+ const state=make();await flush();assert.equal(created.length,0);
+ observed([3,2,4].map(i=>({target:thumbs[i],isIntersecting:true})));idle.shift()();await flush();
+ assert.deepEqual(created,['<svg>3</svg>','<svg>2</svg>','<svg>4</svg>']);
+ while(idle.length){idle.shift()();await flush();}
+ assert.equal(state.thumbnailUrls.size,7);assert.equal(created.length,7);state.cancel();
+ const cancelled=make();await flush();cancelled.cancel();idle.shift()();await flush();assert.equal(created.length,7);
 });
 
 test('replaced page URLs remain live until the UI has detached them',async()=>{
  const fn=js(section(layout,'  function replacePages(', '  // Only materialise'));
  let rendered;const revoked=[];const tick=()=>new Promise(resolve=>rendered=resolve);
- const run=new Function('tick','URL','openingPages','EMPTY_PRINT_THUMBNAIL',`let urls=['blob:old'],pageIdx=0;const screen=null,createScreenPage=()=> 'page:new';const revokeScreenPage=url=>URL.revokeObjectURL(url);${fn}replacePages(['<svg/>']);return ()=>urls;`);
+ const run=new Function('tick','URL','openingPages','EMPTY_PRINT_THUMBNAIL',`let urls=['blob:old'],pageIdx=0,thumbnailUrls=new Map(),thumbnailError='';const screen=null,createScreenPage=()=> 'page:new';const revokeScreenPage=url=>URL.revokeObjectURL(url);${fn}replacePages(['<svg/>']);return ()=>urls;`);
  const urls=run(tick,{revokeObjectURL:url=>revoked.push(url)},openingPages,EMPTY_PRINT_THUMBNAIL);assert.deepEqual(urls(),['page:new']);assert.deepEqual(revoked,[]);
  rendered();await flush();assert.deepEqual(revoked,['blob:old']);
 });

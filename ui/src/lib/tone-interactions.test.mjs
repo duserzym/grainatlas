@@ -43,6 +43,7 @@ const histScript = hist.script.replace('bins, black', 'bins: initialBins, black'
   .replace('const W =', 'let bins=$state.raw(initialBins), lut=$state.raw(initialLut);\nconst W =');
 const source = `
 import { untrack } from '${import.meta.resolve('svelte')}';
+import { current } from '${new URL('./store.svelte.ts', import.meta.url).href}';
 import { toneWork } from '${new URL('./tone-work.ts', import.meta.url).href}';
 import { DISPLAY_DEFAULTS, sliderRange, midpoint, midpointGamma, remapBins, clipping, identityLut } from '${new URL('./tone-controls.ts', import.meta.url).href}';
 export function createTone(props) {

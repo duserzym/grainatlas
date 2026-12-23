@@ -22,11 +22,12 @@ initSync({ module: readFileSync(new URL('./core/pkg/grainatlas_bg.wasm', import.
 // Run Layout's real Make sheets action, with its real store and worker operations.
 // Only DOM/URL preview installation is replaced. Pixel input is the e2e fixture.
 const layout = readFileSync(new URL('../screens/Layout.svelte', import.meta.url), 'utf8');
-const from = layout.indexOf('  async function generateSheets()');
+const from = layout.indexOf('  let regenerateRequested = false;');
 const to = layout.indexOf('  async function registration()', from);
 const source = `
 import { readPrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
-import { printProject } from '${new URL('./print-project.ts', import.meta.url).href}';
+import { printProject,printProjectJson } from '${new URL('./print-project.ts', import.meta.url).href}';
+import { PrintTiming,printUiWork } from '${new URL('./print-timings.ts', import.meta.url).href}';
 import { PrintOpening } from '${new URL('./print-opening.ts', import.meta.url).href}';
 import { printAhead,preparationKey,takeWarmOpening } from '${new URL('./print-ahead.ts', import.meta.url).href}';
 import {publishedPrintTones,preparePublishedPrintTones} from '${new URL('./published-print.ts', import.meta.url).href}';
@@ -36,7 +37,7 @@ export function createLayout(app, initial) {
   let screen=null,screenRetry=0,warmedScreen=null;let sheet=$state(initial), sheets, whole, result, automaticPlan, pending=false, stale=false, savedDrops=[], refusedDrops=[], pageIdx=0, madeWith='', madeControls, renderedDisplay='', renderedGeometry='';
   const sheetMode='grains', style='sheets', stitchedIds=['a'], spotText='15,20,25,30,35,50', history=new StripHistory();
   const opening=new PrintOpening(), destroyed=false, stopOpening=()=>opening.cancel();
-  const controls=()=>({sheet}), fingerprint=()=>'', geometryKey=()=>'', displayKey=()=>'';
+  const controls=()=>({sheet}), fingerprint=()=>app.testPrintFingerprint ?? '', geometryKey=()=>'', displayKey=()=>'';
   const showSheets=r=>{sheets=r;result=r;}, beginQuality=()=>{}, replacePages=()=>{};
   ${layout.slice(from,to).replace("import('../lib/actions')", `import('${new URL('./actions.ts', import.meta.url).href}')`)}
   return {generateSheets,cancel:stopOpening,opening,setPreview(value){screen=value;result={pages:['frame']};},get retries(){return screenRetry;},get result(){return result;},get base(){return automaticPlan;}};
@@ -241,4 +242,23 @@ test('a superseded display refresh releases its reply without a stale global err
     const publishedPrintTones=state=>state.tone;const $state={snapshot:v=>v};${action}return {run:refreshLabels,leave:()=>destroyed=true};`)(app);
   const running=harness.run();await Promise.race([running,started]);assert.equal(entered,true,app.error);harness.leave();resolve({job_id:7});await running;
   assert.deepEqual(cancelled,[[7,'cancel']]);assert.equal(app.error,null);
+});
+
+
+test('a Make click during opening retains the last sharp result and restarts with the newest inputs',async()=>{
+ const {project}=printBrowserFixture();let finish,started;const entered=new Promise(resolve=>started=resolve);
+ let plans=0,loads=0,writes=0;const cancelled=[];
+ const params={planner_version:3,template:'strip',spots:'placed',um_per_mm:3};
+ const reply=(job,pages)=>({job_id:job,ownership:{},plan:{params,meta:{},strips:[],sheet_bodies:[]},pages:Array(pages).fill('<svg/>'),registration:{},stats:{}});
+ const core={loadProject:async()=>loads++,printTask:async(id,action)=>{cancelled.push([id,action]);return new Uint8Array();},printSheets:async()=>{
+   plans++;if(plans===1){started();return new Promise(resolve=>finish=resolve);}return reply(22,2);
+ }};
+ const app={testPrintFingerprint:'original',core:Promise.resolve(core),project,grains:project.grainatlas_ui.grains,spots:[],printLabels:{pins:{},size_mm:'auto'},tone:{},live:{},busy:null,error:null,readOnly:false,checkpoint:()=>writes++,persist:()=>writes++};
+ const screen=createLayout(app,params);screen.setPreview({stopped:false,error:''});const previous=screen.result;
+ const run=screen.generateSheets();await entered;
+ app.testPrintFingerprint='new paper and scale';await screen.generateSheets();
+ assert.equal(screen.result,previous,'the old page remains available during replanning');
+ finish(reply(21,1));await run;
+ assert.equal(plans,2);assert.equal(loads,2);assert.equal(screen.result.pages.length,2);assert.equal(screen.opening.error,'');assert.equal(writes,0);assert.equal(app.error,null);
+ assert.ok(cancelled.some(([id,action])=>id===21&&action==='cancel'),'obsolete job released');
 });

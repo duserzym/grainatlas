@@ -25,3 +25,8 @@ it('refuses placeholders even when a matching job reports full quality',async()=
   const q=new PrintQuality({printPages:async()=>result.pages} as unknown as Core,7,1);q.ready=true;
   await expect(printExport(result,q,()=>{},()=>false)).rejects.toThrow('pictures are not ready');
 });
+
+it('refuses a truncated full-page reply instead of silently printing one of several pages',async()=>{
+  const quality={job:7,summary:{registration:{}},wait:async()=>{},core:{printPages:async()=>['<svg/>']}} as any;
+  await expect(printExport({job_id:7,pages:['frame 1','frame 2']} as any,quality,()=>{},()=>false)).rejects.toThrow('expected 2, received 1');
+});
