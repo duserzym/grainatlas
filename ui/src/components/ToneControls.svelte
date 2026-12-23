@@ -1,7 +1,8 @@
 <script lang="ts">
   import Histogram from './Histogram.svelte';
   import Icon from '../lib/ui/Icon.svelte';
-  import { app } from '../lib/store.svelte';
+  import { current } from '../lib/store.svelte';
+  const app = current();
   import type { ToneParams } from '../lib/core/types';
   import { DISPLAY_DEFAULTS, sliderRange, type ToneSlider } from '../lib/tone-controls';
   let { tone, bins, lut, more = $bindable(false), before = $bindable(false), showClipping = $bindable(false), gpu = false, autoDisabled = false, auto, reset, onstart, onend }: {

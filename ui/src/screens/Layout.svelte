@@ -5,10 +5,13 @@
   import { printAhead, preparationKey, takeWarmOpening, cancelWarmOpening, type PreparedOpening } from '../lib/print-ahead';
   import {publishedPrintTones,preparePublishedPrintTones,printScreenIdentities} from '../lib/published-print';
   import { printScreenSource } from '../lib/print-crops';
-  import { printProject } from '../lib/print-project';
+  import { printProject, printProjectJson } from '../lib/print-project';
+  import {PrintTiming,printUiWork} from '../lib/print-timings';
   import type { Core } from '../lib/core/core';
   import PrintPage from '../components/PrintPage.svelte';
   import {openingPages,EMPTY_PRINT_THUMBNAIL} from '../lib/print-opening-pages';
+  import { PrintThumbnails } from '../lib/print-thumbnails';
+  import { printThumbnail } from '../lib/print-thumbnail';
   import { PrintOpening } from '../lib/print-opening';
   import { PrintScreen } from '../lib/print-screen';
   import { createScreenPage, revokeScreenPage, screenPage } from '../lib/print-page-urls';
@@ -137,7 +140,7 @@
       const core = await app.core;
       const details = $state.snapshot(app.project?.sample_metadata ?? {});
       if (app.project && JSON.stringify(base.meta.sample_metadata ?? {}) !== JSON.stringify(details)) {
-        await core.loadProject(JSON.stringify($state.snapshot(printProject(app.project, app.spots, app.printLabels))));
+        await core.loadProject(printProjectJson(app.project,app.spots,app.printLabels,value=>$state.snapshot(value)));
         base.meta = { ...base.meta, sample_metadata: details };
       }
       const rawDesign=$state.snapshot(app.project?.print_items);
@@ -190,7 +193,7 @@
     show_labels: true,
     show_outlines: false,
     cut_marks: true,
-    title: '',
+    title: app.pkg?.name ?? app.project?.package.name ?? '',
     dpi: 300,
     by_number: false,
   });
@@ -199,7 +202,7 @@
   let orientation = $state<WholeParams['orientation']>('auto');
   let wholeScale = $state<number | 'auto'>('auto');
   let grid = $state(true);
-  let wholeArea = $state(app.areaId ?? '');
+  let wholeArea = $state(app.areaId ?? app.project?.areas[0]?.id ?? '');
   let whole = $state.raw<WholeResult | null>(null);
   const savedPrint = readPrintEdits(structuredClone($state.snapshot(app.project?.print_sheets)));
   const unreadablePrint = $derived(app.project?.print_sheets !== undefined && !readPrintEdits(app.project.print_sheets));
@@ -254,6 +257,9 @@
   let pageIdx = $state(0);
   let urls = $state<string[]>([]);
   let visibleUrl = $state('');
+  let thumbnailUrls = new Map<number,string>();
+  let thumbnailError = $state('');
+  let thumbnailRetry = $state(0);
   let history = $state.raw(new StripHistory());
   let automaticPlan = $state.raw<SheetPlan | null>(null);
   let editMode = $state(savedPrint?.version === 2 || savedPrint?.version === 3);
@@ -296,9 +302,9 @@
   let qualityCancelled = $state(false);
   const qualityState = $derived.by(() => { qualityRevision; return quality ? { running: quality.running, ready: quality.ready, next: quality.next, total: quality.total, error: quality.error } : null; });
   const fullSummary = $derived.by(()=>{qualityRevision;return quality?.summary;});
-  const offBandNames = $derived((fullSummary?.spots_left_off ?? (!quality ? sheets?.plan.item_context?.spots_left_off ?? [] : [])).map(id=>app.spots.find(s=>s.id===id)?.name ?? id));
-  const labelReports = $derived(fullSummary?.registration.spot_labels ?? (!quality ? (whole ?? sheets)?.registration.spot_labels ?? [] : []));
-  const visibleLabelReports = $derived.by(()=>{screenRevision;return screen ? [...Array(result?.pages.length ?? 0).keys()].flatMap(i=>screen?.page(i)?.spot_page?.report ? [screen?.page(i)!.spot_page!.report] : []) : labelReports;});
+  const offBandNames = $derived((fullSummary?.spots_left_off ?? sheets?.plan.item_context?.spots_left_off ?? []).map(id=>app.spots.find(s=>s.id===id)?.name ?? id));
+  const labelReports = $derived(fullSummary?.registration.spot_labels ?? (whole ?? sheets)?.registration.spot_labels ?? []);
+  const visibleLabelReports = $derived.by(()=>{screenRevision;return [...Array(result?.pages.length ?? 0).keys()].flatMap(i=>{const page=screen?.page(i);const report=page?.spot_page?.report ?? page?.report ?? labelReports.find(p=>p.sheet===i+1);return report?[report]:[];});});
   const labelOverlap = $derived(labelReports.reduce((sum, page) => sum + page.counts.still_overlapping, 0));
   const labelPinnedOverlap = $derived(labelReports.reduce((sum, page) => sum + (page.counts.pinned_overlapping ?? 0), 0));
   const labelTicks = $derived(labelReports.reduce((sum, page) => sum + (page.counts.with_ticks ?? 0), 0));
@@ -328,32 +334,35 @@
       quality = new PrintQuality(core,r.job_id,r.pages.length,r.pages.reduce((n,p)=>n+p.length*3,0));
     }
     previousScreen?.release();
+    const owner=screen, first=r.pages[opening.busy ? 0 : Math.min(pageIdx,r.pages.length-1)];
+    if(owner && first)void owner.ready(first).catch(error=>owner.fail(error));
     watchQuality();
   }
   function cancelQuality() { qualityCancelled = true; quality?.stop(); qualityRevision++; }
   const itemEnginePending = $derived(app.project?.print_items !== undefined && !!sheets && !('items' in sheets));
-  const exportBlocked = $derived(itemEnginePending || !!app.busy || stale || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
+  const exportBlocked = $derived(itemEnginePending || openingState.busy || !!app.busy || stale || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
   const unplacedCount = $derived(sheets?.plan.unplaced?.length ?? 0);
-  const exportReason = $derived(itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
+  const exportReason = $derived(openingState.busy ? 'Preparing print sheets' : itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
   function controls(): PrintControls {
     return $state.snapshot({ params, sheet, style, sheetMode, orientation, wholeScale, grid, wholeArea, spotText, pick, spotLabels: app.printLabels });
   }
   function fingerprint(c = controls(), includeSampleDetails = true) {
     const ids = isSheetsStyle(c.style) && c.sheetMode === 'whole' ? [c.wholeArea]
       : c.style === 'layout' && c.params.area_ids.length ? c.params.area_ids : (app.project?.areas ?? []).filter(a=>a.mosaic || app.stitched[a.id]).map(a=>a.id);
+    const tones = publishedPrintTones(app);
     return printFingerprint({
       identity: [app.id, app.project?.uuid, app.projectPath, revision(app.packageSource), revision(app.pkg),
         app.project?.package, includeSampleDetails ? app.project?.sample_metadata : undefined, app.project?.revision, app.remote ? 0 : app.pixelsVersion,
         app.remote?.server, app.remote?.projectId, app.remote?.version, app.sync.baseRevision],
       controls: c.style === 'picklist' ? { ...c, rows: pickRows } : c,
       areas: app.project?.areas.filter(a => ids.includes(a.id)).map(a => [a.id, a.uuid, a.name, a.sample, a.pixel_size_nm,
-        revision(a.tiles), revision(a.placement), revision(app.stitched[a.id]?.placement),
+        revision(a.tiles), revision(a.placement), app.remote ? undefined : revision(app.stitched[a.id]?.placement),
         a.stage_sign, a.mosaic, app.remote ? undefined : app.stitched[a.id]?.mosaic, a.params, app.remote ? undefined : app.params[a.id], a.area_meta]),
-      tone: Object.fromEntries(ids.map(id => [id, app.tone[id] ?? (app.remote && app.project ? overlayFor(app.project,id,app.remote.atlas.areas.find(a=>a.id===id)?.mosaic_sha256 ?? '').display : undefined)])),
+      tone: Object.fromEntries(ids.map(id => [id, tones[id]])),
       grains: Object.fromEntries(ids.map(id => [id, app.grains[id]])),
       spots: includeSampleDetails && (c.style === 'spots' || c.style === 'sheets' && c.sheet.spots !== 'none' || c.style === 'picklist' || c.style === 'layout' && c.params.show_spots) ? app.spots : undefined,
       labels: c.style === 'layout' && c.params.show_labels ? app.labels : undefined,
-      edits: [app.project?.print_sheets, app.project?.print_items],
+      edits: includeSampleDetails ? [app.project?.print_sheets, app.project?.print_items] : undefined,
       image_edits: app.project?.image_edits,
     });
   }
@@ -377,6 +386,7 @@
   watchQuality();
   onDestroy(() => {
     clearTimeout(displayTimer); displayRequest++;
+    for(const [index,url] of thumbnailUrls)if(urls[index]!==url)URL.revokeObjectURL(url);
     printDocument?.cleanup();
     destroyed = true; if (opening.busy) stopOpening(); else opening.cancel(); screen?.stop(); const stopped = quality?.stop(); qualityUnsubscribe?.();
     if (tabs.list.includes(app) && result && !pending && madeWith && madeWith === fingerprint()) {
@@ -408,7 +418,10 @@
     if (madeControls) { madeWith = fingerprint(madeControls); renderedGeometry = geometryKey(madeControls); }
   }
   function replacePages(pages: string[]) {
+    pageIdx = Math.max(0, Math.min(pageIdx, pages.length - 1));
     const old = urls;
+    for(const url of thumbnailUrls.values()) URL.revokeObjectURL(url);
+    thumbnailUrls=new Map();thumbnailError='';
     const near=new Set(openingPages(pages.length,pageIdx));
     urls = pages.map((svg,i) => near.has(i) ? createScreenPage(screen?.page(i)?.svg ?? svg,screen) : EMPTY_PRINT_THUMBNAIL);
     void tick().then(() => { for (const url of old) url && revokeScreenPage(url); });
@@ -420,23 +433,46 @@
     screenRevision;
     const svg = screen?.page(pageIdx)?.svg ?? result?.pages[pageIdx];
     if (!svg) return;
-    if (!urls[pageIdx] || urls[pageIdx]===EMPTY_PRINT_THUMBNAIL) urls[pageIdx] = createScreenPage(svg,screen);
+    if (!urls[pageIdx] || urls[pageIdx]===EMPTY_PRINT_THUMBNAIL || urls[pageIdx]===thumbnailUrls.get(pageIdx)) urls[pageIdx] = createScreenPage(svg,screen);
     // Keep the existing main-page component while another page is staged.
     // PrintPage then swaps its decoded replacement without a blank frame.
     visibleUrl=urls[pageIdx];
   });
   $effect(() => {
     if (!editMode || !result) return;
-    const pages = result.pages, current = pageIdx, owner=screen;
-    let cancelled = false;
-    void (async () => {
-      for (const index of openingPages(pages.length,current)) {
-        await new Promise(resolve=>setTimeout(resolve,0));
-        if(cancelled || destroyed) return;
-        if(pages[index] && (!urls[index] || urls[index]===EMPTY_PRINT_THUMBNAIL)) urls[index]=createScreenPage(owner?.page(index)?.svg ?? pages[index],owner);
+    thumbnailRetry;
+    const pages = result.pages, owner=screen;
+    const errors=new Set<number>();
+    const queue=new PrintThumbnails(pages.length,index=>printThumbnail(pages[index],owner), (index,url)=>{
+      if(destroyed || result?.pages!==pages || screen!==owner){URL.revokeObjectURL(url);return;}
+      const previous=thumbnailUrls.get(index);
+      thumbnailUrls.set(index,url);
+      if(previous && previous!==urls[index])URL.revokeObjectURL(previous);
+      if(index!==pageIdx) {
+        const old=urls[index];urls[index]=url;
+        void tick().then(()=>old && old!==EMPTY_PRINT_THUMBNAIL && revokeScreenPage(old));
       }
-    })();
-    return ()=>{cancelled=true;};
+      errors.delete(index);thumbnailError=errors.size ? `Could not load page thumbnails: ${[...errors].map(i=>i+1).join(', ')}.` : '';
+    },url=>URL.revokeObjectURL(url),(index,error)=>{
+      errors.add(index);thumbnailError=`Could not load page thumbnail ${index+1}: ${error instanceof Error ? error.message : String(error)}. Reopen Edit layout to retry.`;
+    },()=>new Promise(resolve=>{
+      if('requestIdleCallback' in window)window.requestIdleCallback(()=>resolve(),{timeout:250});
+      else setTimeout(resolve,32);
+    }));
+    let cancelled=false;
+    let observer:IntersectionObserver|undefined;
+    void tick().then(()=>{
+      if(cancelled)return;
+      const visible=new Set<number>();
+      observer=new IntersectionObserver(entries=>{
+        for(const entry of entries){const index=Number((entry.target as HTMLElement).dataset.sheet);if(entry.isIntersecting)visible.add(index);else visible.delete(index);}
+        queue.inView([...visible]);
+      },{root:previewHost?.querySelector('.page-strip .list, .thumbs') ?? null,rootMargin:'64px'});
+      for(const thumb of previewHost?.querySelectorAll('[data-testid="page-thumb"][data-sheet]') ?? [])observer.observe(thumb);
+      // IO runs before idle. In-view pages go first, then every other page.
+      queue.start();
+    });
+    return ()=>{cancelled=true;observer?.disconnect();queue.close();};
   });
   $effect(() => {
     screenRetry;
@@ -495,7 +531,7 @@
   });
 
   $effect(() => {
-    if (!stitchedIds.includes(wholeArea)) wholeArea = stitchedIds[0] ?? '';
+    if (!app.project?.areas.some(a => a.id === wholeArea)) wholeArea = app.project?.areas[0]?.id ?? '';
     if (!params.title) params.title = app.pkg?.name ?? app.project?.package.name ?? '';
     if (!hasGrains && params.items === 'grains') params.items = 'areas';
   });
@@ -572,13 +608,17 @@
     replacePages(rendered.pages); pageIdx = 0; madeWith = generationKey; madeControls = generationControls;
   }
 
+  let regenerateRequested = false;
   async function generateSheets() {
-    if (opening.busy || app.busy) return;
+    if (opening.busy) { regenerateRequested = true; return; }
+    if (app.busy) return;
     if (result && madeWith === fingerprint() && !stale) {
       if (screen?.stopped || screen?.error) screenRetry++;
       return;
     }
+    regenerateRequested = false;
     const inputKey = fingerprint();
+    const timing = new PrintTiming();
     await opening.run(inputKey, async job => {
       const session = app.core, projectId = app.project?.uuid, readOnly = app.readOnly, modeKey = `${style}/${sheetMode}`;
       const valid = () => !destroyed && session === app.core && projectId === app.project?.uuid && app.readOnly === readOnly && modeKey === `${style}/${sheetMode}`;
@@ -593,11 +633,11 @@
         const { liveIdle } = await import('../lib/actions');
         for (const id of stitchedIds) { await job.wait(liveIdle(id, app, () => { try { check(); return false; } catch { return true; } })); check(); }
         if (sheetMode==='whole') {stage('Loading area images');await job.wait(requirePublishedAreas(app,[wholeArea]));}
+        timing.step('image-adjustments');
         stage('Checking saved image adjustments');
-        await job.wait(preparePublishedPrintTones(app));check();
+        await job.wait(preparePublishedPrintTones(app));check();timing.step('source-bindings');
         stage('Loading print settings');
-        const core = await job.wait(session); engine=core; check();
-        if (app.project) await job.wait(core.loadProject(JSON.stringify($state.snapshot(printProject(app.project, app.spots, app.printLabels)))));
+        const core = await job.wait(session); engine=core; check();timing.step('session');
         check();
         const p = $state.snapshot(sheet) as SheetParams;
         if (app.project?.print_items !== undefined) {
@@ -626,13 +666,20 @@
         const warmKey=app.project ? preparationKey(printProject(app.project,app.spots,app.printLabels),p,app.grains,publishedPrintTones(app)) : '';
         const warmTask=style==='sheets' && sheetMode==='grains' ? takeWarmOpening(app,warmKey) : Promise.resolve(null);
         void warmTask.then(value=>{let active=valid();try{job.check();}catch{active=false;}if(value && !active){value.screen.release();void value.core.printTask(value.result.job_id!,'cancel').catch(()=>{});}},()=>{});
+        timing.step('controls-and-warm-key');
         let warmed:PreparedOpening|null=await job.wait(warmTask);
+        timing.step('warm-join');
         const warmPlan=warmed?.base;
         if(warmed && warmed.result.plan.params.printed!==p.printed){warmed.screen.release();void core.printTask(warmed.result.job_id!,'cancel').catch(()=>{});warmed=null;}
+        if(!warmed && app.project) await job.wait(core.loadProject(printProjectJson(app.project,app.spots,app.printLabels,value=>$state.snapshot(value))));
+        check();
+        timing.step('project-text-and-load');
         const prepared=!warmed && sheetMode==='grains' && app.project && style==='sheets'
           ? warmPlan ?? await job.wait(printAhead(app).join(preparationKey(printProject(app.project,app.spots,app.printLabels),p,app.grains,publishedPrintTones(app)))) : null;
         const preparedMeta=prepared ? await job.wait(core.sheetMeta()) : null;
         stage(sheetMode==='whole'?'Preparing whole-area sheet':'Planning print sheets');
+        timing.step('prepared-plan-join');
+        if(!warmed)printUiWork.plans++;
         const request: Promise<WholeResult | SheetResult> = warmed ? Promise.resolve(warmed.result) : sheetMode === 'whole'
           ? core.printWhole({ ...wholePrintOptions(p, { areaId: wholeArea, orientation, scale: wholeScale, grid }), ...(style === 'spots' ? { print_spots: $state.snapshot(app.spots), print_labels: $state.snapshot(app.printLabels), print_grains: $state.snapshot(app.grains[wholeArea] ?? []) } : {}) }, tones)
           : stored?.edits.length && previousPlan && p.template
@@ -643,7 +690,7 @@
           void request.then(r=>{let active=valid();try{job.check();}catch{active=false;}if(r.job_id) { if(active) jobs.add(r.job_id); else void core.printTask(r.job_id,'cancel').catch(()=>{}); }},()=>{});
           return job.wait(request);
         };
-        const r = await tracked(request); check();
+        const r = await tracked(request); check();timing.step('engine-reply');
         if(warmed)warmedScreen=warmed.screen;
         if (!r) return;
         if ('ownership' in r) {
@@ -655,8 +702,9 @@
             : r;
           if (replayed !== r && r.job_id) { await core.printTask(r.job_id,'cancel').catch(()=>{}); jobs.delete(r.job_id); }
           check();
-          if (generationKey !== fingerprint(generationControls)) throw new Error('Settings changed while preparing sheets. Try again.');
+          if (generationKey !== fingerprint()) { regenerateRequested = true; return; }
           if (!replayed) return;
+          timing.step('replay-and-validation');
           history.load(stored?.edits ?? []);
           if (replayed?.dropped?.length) history.rebase(replayed.dropped.map(d => d.index));
           savedDrops = replayed.dropped ?? [];
@@ -666,6 +714,7 @@
           showSheets({ ...replayed, dropped: [] },core);
           if(replayed.job_id) jobs.delete(replayed.job_id);
         } else {
+          if (generationKey !== fingerprint()) { regenerateRequested = true; return; }
           whole = r;
           sheets = null;
           beginQuality(r,core);
@@ -679,8 +728,11 @@
         renderedDisplay = displayKey();
         renderedGeometry = generationGeometry;
         opening.attempted = generationKey;
-      } finally { warmedScreen?.release();warmedScreen=null;for(const id of jobs) void engine?.printTask(id,'cancel').catch(()=>{}); if(valid()) opening.attempted = fingerprint(); if (app.cancelTask === stopOpening) app.cancelTask = previousCancel; }
+        printUiWork.installedPages+=r.pages.length;
+      } finally { warmedScreen?.release();warmedScreen=null;for(const id of jobs) void engine?.printTask(id,'cancel').catch(()=>{}); if(valid() && !regenerateRequested) opening.attempted = fingerprint(); if (app.cancelTask === stopOpening) app.cancelTask = previousCancel; }
     });
+    timing.finish();
+    if (regenerateRequested && !destroyed && !opening.stopped && !opening.error) await generateSheets();
   }
   async function outputPixels() {
     const ids=sheets ? [...new Set(sheets.plan.strips.filter(s=>!s.hidden).map(s=>s.area))]
@@ -705,7 +757,7 @@
     for (const id of stitchedIds) await liveIdle(id);
     try {await requirePublishedAreas(app,params.area_ids.length ? params.area_ids : stitchedIds);}catch(error){app.error=String(error);return;}
     const core = await app.core;
-    if (app.project) await core.loadProject(JSON.stringify($state.snapshot(printProject(app.project, app.spots, app.printLabels))));
+    if (app.project) await core.loadProject(printProjectJson(app.project,app.spots,app.printLabels,value=>$state.snapshot(value)));
     const p = $state.snapshot(params) as LayoutParams;
     if (!p.area_ids.length) p.area_ids = stitchedIds;
     sheets = null;
@@ -847,6 +899,7 @@
     </div>
     <div class="side-content" bind:this={sideScroll} data-testid="print-controls-scroll" role={stripEditing ? 'region' : undefined} aria-label={stripEditing ? 'Strip controls' : undefined}>
     {#if stripEditing}{@render droppedNotice(true)}{/if}
+    {#if result && exportBlocked}<p class="faint small" role="status" data-testid="print-export-reason">{exportReason}</p>{/if}
     {#if sheets?.problems?.length}
       <p class="faint small" role="status" data-testid="export-blocked">Export blocked: {sheets.problems[0].message}. {sheets.problems.some(p => p.kind === 'outside_body') ? 'Increase the scale value or paper size, or edit the strips.' : 'Fix the strip problems before exporting.'}</p>
     {/if}
@@ -1080,6 +1133,7 @@
     {/if}
   </aside>
   <section class="preview" data-testid="layout-view" bind:this={previewHost} tabindex="-1" aria-label="Print preview">
+    {#if thumbnailError}<p class="glass panel preview-notice" role="alert" data-testid="print-thumbnail-error">{thumbnailError} <button onclick={()=>{thumbnailError='';thumbnailRetry++;}}>Retry thumbnails</button></p>{/if}
     {#if previewNotice}
       <div class="glass panel preview-notice" class:quiet={previewNotice.quiet} data-ui role={previewNotice.alert ? 'alert' : previewNotice.quiet ? undefined : 'status'} data-testid={previewNotice.id}>
         <p>{previewNotice.message}</p>

@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 // Synthetic image bytes only; no port is opened by this spec itself.
 import { test, expect } from './mock-session';
 import type { Page } from '@playwright/test';
@@ -20,7 +21,8 @@ async function range(page: Page, id: string, value: number) {
 async function ready(page: Page) {
   await expect(page.getByTestId('busy')).toHaveCount(0);
   await expect(page.getByTestId('export-pdf')).toBeEnabled();
-  await expect(page.getByTestId('print-quality')).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByTestId('print-screen-progress')).toHaveCount(0);
+  await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
 }
 async function fixture(): Promise<SavedFixture> {
   return { saved: await readFile(path.join(generated, 'project.json'), 'utf8'), syncOnSave: false };
@@ -197,7 +199,7 @@ for (const fallback of [false, true]) test(`adjusted editor gray equals sheet im
     if (background !== gray) throw Error(`Frame ${background} differs from band ${gray}`);
     return gray;
   }, svg);
-  const svg = await page.getByTestId('page').evaluate(async (img: HTMLImageElement) => (await fetch(img.src)).text());
+  const svg = await readDisplayedPageSvg(page);
   expect(await sample(svg)).toBe(gray);
   await page.evaluate(() => { (window as any).__r1Printed = ''; window.print = () => { (window as any).__r1Printed = document.querySelector('#ga-print-root > svg')?.outerHTML; window.dispatchEvent(new Event('afterprint')); }; });
   await page.getByRole('button', { name: 'Print…', exact: true }).click();

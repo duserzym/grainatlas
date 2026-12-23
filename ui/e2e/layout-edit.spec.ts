@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './mock-session';
 import { mockServer, problems, server, projectId, mountId } from './print-fixture';
@@ -18,6 +19,7 @@ test.beforeAll(async () => {
 
 async function ready(page: Page) {
   await expect(page.getByTestId('busy')).toHaveCount(0);
+  await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
   await expect(page.getByRole('toolbar', { name: 'Sheet layout editing' })).not.toHaveAttribute('aria-busy', 'true');
 }
 async function enterPrint(page: Page) {
@@ -63,6 +65,7 @@ async function openEditor(page: Page, twoSamples = false, grainCount = 30) {
   await expect(page.getByTestId('page')).toBeVisible();
   // The editing toolbar appears only after Edit layout is chosen.
   await expect(page.getByTestId('busy')).toHaveCount(0);
+  await expect(page.getByTestId('page')).not.toHaveAttribute('data-print-ready','false');
   await page.getByTestId('layout-edit-mode').click();
   await ready(page);
   return { fixture, unexpected, original };
@@ -287,16 +290,16 @@ async function registration(page: Page) {
   return JSON.parse(await readFile(file, 'utf8'));
 }
 async function pageSvg(page: Page) {
-  return page.getByTestId('page').evaluate(async el => (await fetch((el as HTMLImageElement).src)).text());
+  return readDisplayedPageSvg(page);
 }
 async function paintedGeometry(page: Page) {
-  return page.getByTestId('page').evaluate(async el => {
-    const svg = new DOMParser().parseFromString(await (await fetch((el as HTMLImageElement).src)).text(), 'image/svg+xml');
+  return page.evaluate(source => {
+    const svg = new DOMParser().parseFromString(source, 'image/svg+xml');
     return [...svg.querySelectorAll('image:not([data-foreign-mask])')].map(image => ({
       rect: ['x', 'y', 'width', 'height'].map(k => image.getAttribute(k)),
       matrices: Array.from((function* () { for (let p = image.parentElement; p; p = p.parentElement) yield p; })()).map(p => p.getAttribute('transform')).filter(Boolean),
     }));
-  });
+  }, await readDisplayedPageSvg(page));
 }
 function grainIds(reg: any): string[] { return reg.bands.flatMap((b: any) => b.grains.map((g: any) => g.id)).sort(); }
 async function pdfCount(page: Page) {
@@ -370,9 +373,7 @@ test('section corners and Use shared scale preserve source data; SVG bars use th
   }, { op: 'scale_section', um_per_mm: 5 });
   expect(await pageSvg(page)).toContain('Scales differ; see each scale bar');
   // Drawn bar paths are in paper mm (viewBox coordinates), with labels in source µm.
-  const bars = await page.evaluate(async () => {
-    // Edit layout paints measured decorations in a separate SVG over the image.
-    const source = document.querySelector('.measured-layer svg')?.outerHTML ?? await (await fetch((document.querySelector('[data-testid="page"]') as HTMLImageElement).src)).text();
+  const bars = await page.evaluate(source => {
     const svg = new DOMParser().parseFromString(source, 'image/svg+xml');
     return [...svg.querySelectorAll('text')].flatMap(text => {
       const label = text.textContent?.trim().match(/^([\d.]+)\s*µm$/);
@@ -386,7 +387,7 @@ test('section corners and Use shared scale preserve source data; SVG bars use th
       const length = d ? Math.abs(Number(d[3]) - (d[2] === 'H' ? Number(d[1]) : 0)) * scale : 0;
       return label && d ? [{ label: Number(label[1]), length }] : [];
     });
-  });
+  }, await readDisplayedPageSvg(page));
   expect(bars.length).toBeGreaterThanOrEqual((await registration(page)).bands.filter((b: any) => b.sheet === 1).length);
   for (const bar of bars) expect([3, 5].some(k => Math.abs(bar.length - bar.label / k) < 0.05)).toBe(true);
   expect(bars.some(b => Math.abs(b.length - b.label / 5) < 0.05)).toBe(true);

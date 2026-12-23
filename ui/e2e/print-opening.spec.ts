@@ -92,6 +92,7 @@ for(const theme of ['light','dark']) for(const viewport of [{width:1280,height:8
     await page.getByTestId('arrange-mode').click();await pictures(page);
     const thumbs=page.getByTestId('page-thumb');await expect(thumbs.first()).toBeVisible();
     await expect.poll(()=>thumbs.first().locator('[aria-hidden="true"]').evaluate(el=>{
+      if(el instanceof HTMLImageElement)return el.complete && el.naturalWidth>0;
       const image=el.shadowRoot?.querySelector('image');
       return (image?.getAttributeNS('http://www.w3.org/1999/xlink','href') ?? '').startsWith('blob:');
     })).toBe(true);

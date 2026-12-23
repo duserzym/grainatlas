@@ -1,3 +1,4 @@
+import { readDisplayedPageSvg } from './displayed-page';
 import { test, expect } from './mock-session';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -30,7 +31,7 @@ test('pick list previews four plucks in capsule-set order, with local crops and 
   const before = databaseRows.length;
   await page.getByTestId('picklist-preview').click();
   await expect(page.getByTestId('picklist-count')).toHaveText('4 rows · 2 pages');
-  const svg = async () => page.getByTestId('page').evaluate(async (img: HTMLImageElement) => (await fetch(img.src)).text());
+  const svg = async () => readDisplayedPageSvg(page);
   const first = await svg();
   expect(first.match(/data-pick-row=/g)).toHaveLength(2);
   expect(first.indexOf('K1')).toBeLessThan(first.indexOf('K3'));

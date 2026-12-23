@@ -1,9 +1,9 @@
 <script lang="ts">
   import {untrack} from 'svelte';
   import {current} from '../lib/store.svelte';
-  import {printAhead,preparationKey,prepareIsolatedPrint,warmPrintOpening,cancelWarmOpening,warmOpeningMatches} from '../lib/print-ahead';
+  import {printAhead,preparationKey,warmPrintOpening,cancelWarmOpening,warmOpeningMatches} from '../lib/print-ahead';
   import {defaultPrintSheet,printFileParams} from '../lib/print-defaults';
-  import {printProject} from '../lib/print-project';
+  import {printProject,printProjectJson} from '../lib/print-project';
   import {PrintScreen} from '../lib/print-screen';
   import {publishedPrintTones,preparePublishedPrintTones,printScreenIdentities} from '../lib/published-print';
   import {printScreenSource} from '../lib/print-crops';
@@ -30,15 +30,20 @@
       const preparedTone=publishedPrintTones(state);
       const stop=()=>owner.clear();signal.addEventListener('abort',stop,{once:true});
       try {
-        const {WasmCore}=await import('../lib/core/wasm');
-        const plan=await owner.prepare(key,install=>prepareIsolatedPrint(async()=>new WasmCore(),$state.snapshot(project),$state.snapshot(params),grains,$state.snapshot(preparedTone),install));
-        signal.throwIfAborted();if(!plan)throw owner.error ?? new Error('The print plan exceeds the idle preparation memory limit.');
+        // Reuse the session/font/outline transport. Idle planning owns one
+        // joinable ticket; opening claims it instead of starting another worker.
         const core=await state.core;
-        await core.loadProject(JSON.stringify($state.snapshot(project)));signal.throwIfAborted();
-        const meta=await core.sheetMeta();
+        await core.loadProject(printProjectJson(state.project!,state.spots,state.printLabels,value=>$state.snapshot(value)));signal.throwIfAborted();
         const p={...$state.snapshot(params),printed:new Date().toISOString().slice(0,16).replace('T',' ')+' UTC'};
-        const base=spotDisplay({...plan,meta,params:p},!!p.template && p.spots!=='none',$state.snapshot(state.spots),$state.snapshot(state.printLabels));
-        const result=await core.printPlanRender(base,readPrintEdits(state.project?.print_sheets) ?? [],grains,$state.snapshot(preparedTone));
+        const first=await core.printSheets(p,grains,$state.snapshot(preparedTone));
+        if(signal.aborted){if(first.job_id)void core.printTask(first.job_id,'cancel').catch(()=>{});signal.throwIfAborted();}
+        const base=spotDisplay(first.plan,!!p.template && p.spots!=='none',$state.snapshot(state.spots),$state.snapshot(state.printLabels));
+        const stored=readPrintEdits(state.project?.print_sheets);
+        let result=first;
+        if(stored?.edits.length) {
+          try {result=await core.printPlanRender(base,stored,grains,$state.snapshot(preparedTone));}
+          finally {if(first.job_id)void core.printTask(first.job_id,'cancel').catch(()=>{});}
+        }
         if(signal.aborted){if(result.job_id)await core.printTask(result.job_id,'cancel');signal.throwIfAborted();}
         const preview=new PrintScreen(core,result.job_id!,()=>{},result,printScreenIdentities(state),undefined,printScreenSource(state));
         const cancel=()=>preview.release();signal.addEventListener('abort',cancel,{once:true});

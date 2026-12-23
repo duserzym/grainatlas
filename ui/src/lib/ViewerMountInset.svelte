@@ -3,7 +3,8 @@
   import { isHosted } from '@lab/bridge';
   import { untrack, type ComponentProps } from 'svelte';
   import MountInset from '../components/MountInset.svelte';
-  import { app } from './store.svelte';
+  import { current } from './store.svelte';
+  const app = current();
   import { presentation } from './presentation';
   import { label, type Box, type GroupRegion } from './mount-inset';
   import { mountName } from './mount-inset-header';

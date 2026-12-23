@@ -6,6 +6,7 @@ import { loadFonts } from './page-items/adapter';
 
 export interface ScreenSheet {
   svg: string;
+  report?: import('./core/types').SpotLabelReport;
   items?: SheetResult['items'] extends (infer T)[] | undefined ? T : never;
   spot_labels?: SheetResult['stats']['spot_labels'];
   spot_page?: ItemSpotPage | null;
@@ -175,8 +176,10 @@ export class PrintScreen {
     const epoch=this.cancelEpoch;
     const check=()=>{if(this.disposed || epoch!==this.cancelEpoch)throw new Error('Print preview paused. The previous sheet is still shown.');};
     const task=(async()=>{
-      await this.ready(svg,pixels);check();
-      await loadFonts(this.core);
+      // Start tile demand before font work. Font decoding and tile I/O can
+      // progress together; neither waits for all other pages or full areas.
+      const pictures=this.ready(svg,pixels), fonts=loadFonts(this.core);
+      await Promise.all([pictures,fonts]);check();
       const bytes=await this.core.printTask(this.job,'screen',page);
       check();
       const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));

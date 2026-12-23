@@ -35,8 +35,9 @@ export function spotDisplay(plan: SheetPlan, show: boolean, spots: Spot[], optio
 export const isSheetsStyle = (style: string) => style === 'sheets' || style === 'spots';
 
 /** Match an existing cut only when every non-display input still matches. */
-export function sheetGeometryControls<T extends { style: string; spotLabels?: unknown }>(controls: T) {
-  return { ...controls, style: 'sheets' as const, spotLabels: undefined };
+export function sheetGeometryControls<T extends { style: string; spotLabels?: unknown; sheet?: object }>(controls: T) {
+  const sheet = controls.sheet as Record<string, unknown> | undefined;
+  return { ...controls, ...(sheet ? {sheet: {...sheet, spots: undefined, spot_names: undefined, grain_labels: undefined}} : {}), style: 'sheets' as const, spotLabels: undefined };
 }
 
 /** A combobox accepts Auto or any fixed paper size in the control's range. */
