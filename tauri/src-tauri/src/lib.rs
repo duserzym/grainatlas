@@ -896,6 +896,7 @@ async fn ownership(state: State<'_, AppState>, tab: u32, grains: String) -> Res<
 }
 
 /// Print sheets of the mount (pages, print_sheet registration, stats, ownership).
+#[allow(clippy::too_many_arguments)] // Tauri exposes each print argument separately to the client.
 #[tauri::command]
 async fn print_sheets(app: AppHandle, state: State<'_, AppState>, tab: u32, params: String, grains: String, tone: String, edits: Option<String>, page: Option<usize>) -> Res<Response> {
     let state = state.inner().clone();
@@ -910,6 +911,7 @@ async fn print_sheets(app: AppHandle, state: State<'_, AppState>, tab: u32, para
     }).await.map_err(e)?
 }
 
+#[allow(clippy::too_many_arguments)] // Includes the lazy page and its client-owned frame base.
 #[tauri::command]
 async fn print_plan_render(state: State<'_, AppState>, tab: u32, plan: String, edits: String, grains: String, tone: String, page: Option<usize>, frame_base: Option<usize>) -> Res<Response> {
     let state = state.inner().clone();

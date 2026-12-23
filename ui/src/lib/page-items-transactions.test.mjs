@@ -17,10 +17,10 @@ import {LatestPrintValue} from '${new URL('./print-latest.ts',import.meta.url).h
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { withItems } from '${new URL('./page-items/adapter.ts',import.meta.url).href}';
 import { StripHistory, proposeLayoutEdits, readPrintEdits, makePrintEdits, storePrintEdits } from '${new URL('./strip-edit.ts',import.meta.url).href}';
-export function createTransactions(app,base,renderer){
+export function createTransactions(app,base,renderer,lazyFrames=false,initialPage=0){
  let result={plan:base,pages:['page']},disposed=false,busy=false,revision=0;
  const unsupportedDesign=false;
- const history=new StripHistory(),placement=true,editorState={arrange:false};let page=0;
+ const history=new StripHistory(),placement=true,editorState={arrange:false};let page=initialPage;
  const onpending=()=>{},announce=()=>{},onrefused=reason=>refusals.push(reason),refusals=[];
  const onresult=r=>result=r,onchange=()=>{storePrintEdits(app,base,history.edits,result.plan,true);app.persist();};
  app.core=Promise.resolve({printPlanRender:renderer,printSheets:(params)=>renderer({...base,params},[])});
@@ -37,12 +37,21 @@ const {createTransactions}=await import(`data:text/javascript;base64,${Buffer.fr
 const strip={area:'a',grains_hash:'synthetic-band',split:0};
 const base=()=>({params:{planner_version:3,margin_mm:8},um_per_mm:8,paper_mm:[210,297],sheet_bodies:[{body_rect_mm:[8,40,202,285]}],strips:[{key:strip,area:'a',sample:'A',sheet:0,row:0,labelled:true,origin_mm:[8,40],size_mm:[50,20],bands:[]}]});
 const json=v=>JSON.parse(JSON.stringify(v));
-function setup(renderer,plan=base()){
+function setup(renderer,plan=base(),lazyFrames=false,page=0){
  const app=current(),project=syncFixture();app.loadingProject=true;app.project=project;app.adopt(project);app.clearHistory();app.viewMode=false;app.persist=()=>{};
  const registered=json({grains:app.grains,spots:app.spots,labels:app.labels});
- return {app,registered,editor:createTransactions(app,plan,renderer)};
+ return {app,registered,editor:createTransactions(app,plan,renderer,lazyFrames,page)};
 }
 const design=()=>patchItems(emptyItems(),['title'],{runs:[{text:'Print words'}]},'a:1','all');
+test('lazy replay and item redraw prepare the visible third page while eager calls keep their default',async()=>{
+ for(const lazy of [false,true]) {
+  const plan=base(),calls=[];plan.sheet_bodies=Array.from({length:3},()=>structuredClone(plan.sheet_bodies[0]));
+  const {app,registered,editor}=setup(async(p,_edits,_grains,_tone,page)=>{calls.push(page);return {plan:p,pages:['one','two','three']};},plan,lazy,2);
+  await editor.replay([]);await editor.commitItems(design(),[]);
+  assert.deepEqual(calls,lazy?[2,2]:[undefined,undefined]);
+  assert.deepEqual(json({grains:app.grains,spots:app.spots,labels:app.labels}),registered);
+ }
+});
 const move={op:'move',strip,sheet:0,origin_mm:[20,40]};
 test('text is durable before redraw and the eventual render shares a single project undo step',async()=>{
  let finish,started;const began=new Promise(resolve=>started=resolve);

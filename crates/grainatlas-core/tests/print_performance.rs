@@ -99,6 +99,7 @@ fn missing_printable_area_is_an_error_but_unstitched_empty_areas_are_allowed() {
 
 #[test]
 fn screen_frames_and_band_jobs_preserve_original_full_output() {
+    for lazy in [false,true] {
     for processing in [false, true] {
         let (mut session, mut project) = support::print_edit();
         let gs: Vec<Grain> =
@@ -128,9 +129,8 @@ fn screen_frames_and_band_jobs_preserve_original_full_output() {
         let full = session.print_sheets(&params, &grains, "{}").unwrap();
         print_work::take();
         let frames: serde_json::Value = serde_json::from_str(
-            &session
-                .print_sheets_open(&params, &grains, "{}", "")
-                .unwrap(),
+            &if lazy {session.print_sheets_lazy(&params,&grains,"{}","",0,&grainatlas_core::Ctl::NONE)}
+                else {session.print_sheets_open(&params, &grains, "{}", "")}.unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -187,6 +187,7 @@ fn screen_frames_and_band_jobs_preserve_original_full_output() {
                 expected_page,
                 "page editor needs the same spot geometry"
             );
+            assert_eq!(screen.get("report").filter(|p|!p.is_null()),expected_page.and_then(|p|p.get("report")),"both materialized and deferred screen paths expose this page's report");
         }
         for page in 0..frames["pages"].as_array().unwrap().len() {
             session.print_task(id, "quality", page).unwrap();
@@ -195,6 +196,7 @@ fn screen_frames_and_band_jobs_preserve_original_full_output() {
         // A late screen request must never replace finished export pages.
         session.print_task(id, "screen", 0).unwrap();
         assert_eq!(full.as_bytes(), session.print_task(id, "full", 0).unwrap());
+    }
     }
 }
 
@@ -485,6 +487,24 @@ fn lazy_frames_keep_all_geometry_warnings_and_exports_without_changing_records()
     for page in 0..lazy["pages"].as_array().unwrap().len() {session.print_task(id,"quality",page).unwrap();}
     let full=session.print_task(id,"full",0).unwrap();
     assert_eq!(full,session.print_sheets(params,&grains,"{}").unwrap().as_bytes());
+    assert_eq!(before,session.project_json().unwrap());
+}
+
+#[test]
+fn lazy_edit_removing_the_visible_last_page_materializes_its_predecessor() {
+    let (session,project)=support::print_edit();let before=session.project_json().unwrap();
+    let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+    let params=r#"{"planner_version":3,"template":"strip","um_per_mm":3,"printed":"fixed"}"#;
+    let opened:serde_json::Value=serde_json::from_str(&session.print_sheets_open(params,&grains,"{}","").unwrap()).unwrap();
+    let base=opened["plan"].to_string();let n=opened["pages"].as_array().unwrap().len();
+    let edits=serde_json::json!([{"op":"add_sheet","at":n},{"op":"remove_sheet","sheet":n}]).to_string();
+    let lazy:serde_json::Value=serde_json::from_str(&session.print_plan_lazy(&base,&edits,&grains,"{}",n).unwrap()).unwrap();
+    assert!(lazy.get("dropped").is_none_or(|v|v.as_array().is_some_and(Vec::is_empty)),"{lazy}");
+    assert_eq!(lazy["pages"].as_array().unwrap().len(),n);
+    assert!(!lazy["pages"][n-1].as_str().unwrap().contains("data-print-deferred-sheet"));
+    let job=lazy["job_id"].as_u64().unwrap() as usize;
+    let screen:serde_json::Value=serde_json::from_slice(&session.print_task(job,"screen",n-1).unwrap()).unwrap();
+    assert!(screen["svg"].as_str().is_some());
     assert_eq!(before,session.project_json().unwrap());
 }
 

@@ -174,10 +174,69 @@ pub fn distance(m: &[bool], w: usize, h: usize) -> Vec<f32> {
     f
 }
 
+
+/// The reference EDT's exact operations with one reusable envelope workspace.
+/// Used for coverage grids whose absolute f32 coordinates require its original
+/// rounding. Kept separate from the parallel segmentation entry point.
+pub(crate) fn distance_reusing(m:&[bool],w:usize,h:usize)->Vec<f32> {
+    let mut f:Vec<_>=m.iter().map(|&v|if v {1e20f32}else{0.}).collect();
+    let size=w.max(h);let mut src=vec![0.;size];let mut out=vec![0.;size];
+    let mut v=vec![0;size];let mut z=vec![0.;size+1];
+    for x in 0..w {
+        for y in 0..h {src[y]=f[y*w+x];}
+        dt1_with(&src[..h],&mut out[..h],&mut v,&mut z);
+        for y in 0..h {f[y*w+x]=out[y];}
+    }
+    for row in f.chunks_mut(w) {
+        src[..w].copy_from_slice(row);dt1_with(&src[..w],&mut out[..w],&mut v,&mut z);
+        for (d,v) in row.iter_mut().zip(&out) {*d=v.sqrt();}
+    }
+    f
+}
+
+/// Coverage columns are constant between rectangle edges. Transform each
+/// distinct column once, then reuse rows with identical column-pass values.
+/// Both passes still use dt1_with: its historical f32 envelope rounding is
+/// observable on wide mosaics and cannot be replaced with geometric distance.
+pub(crate) fn distance_rectangles(m: &[bool], w: usize, h: usize, edges: &[usize]) -> Vec<f32> {
+    if edges.len() > 1024 {
+        return distance_reusing(m, w, h);
+    }
+    let size = w.max(h);
+    let mut src = vec![0.; size];
+    let mut out = vec![0.; size];
+    let mut v = vec![0; size];
+    let mut z = vec![0.; size + 1];
+    let columns: Vec<Vec<f32>> = edges.windows(2).map(|span| {
+        for y in 0..h { src[y] = if m[y*w+span[0]] {1e20} else {0.}; }
+        dt1_with(&src[..h], &mut out[..h], &mut v, &mut z);
+        out[..h].to_vec()
+    }).collect();
+    let mut result = vec![0.; w*h];
+    let mut rows = std::collections::HashMap::<Vec<u32>,usize>::new();
+    for y in 0..h {
+        let key: Vec<_> = columns.iter().map(|col| col[y].to_bits()).collect();
+        if let Some(&prior) = rows.get(&key) {
+            result.copy_within(prior*w..(prior+1)*w, y*w);
+            continue;
+        }
+        for (span, col) in edges.windows(2).zip(&columns) {src[span[0]..span[1]].fill(col[y]);}
+        dt1_with(&src[..w], &mut out[..w], &mut v, &mut z);
+        for (d, value) in result[y*w..(y+1)*w].iter_mut().zip(&out) {*d = value.sqrt();}
+        rows.insert(key, y);
+    }
+    result
+}
+
 fn dt1(f: &[f32], d: &mut [f32]) {
     let n = f.len();
     let mut v = vec![0usize; n];
     let mut z = vec![0f32; n + 1];
+    dt1_with(f,d,&mut v,&mut z);
+}
+
+fn dt1_with(f:&[f32],d:&mut [f32],v:&mut [usize],z:&mut [f32]) {
+    let n=f.len();v[0]=0;
     let mut k = 0usize;
     z[0] = f32::NEG_INFINITY;
     z[1] = f32::INFINITY;

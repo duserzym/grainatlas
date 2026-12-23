@@ -1346,12 +1346,13 @@ pub fn plan_sheets_controlled(p: &SheetParams, areas: &[SheetArea], grains: &BTr
         let mut params=p.clone();
         if p.template.is_some() {params.item_details_empty=Some(areas.iter().all(|a|automatic::details(meta,a.img.sample).1.trim().is_empty()));}
         let p=&params;
-        let mut plan=automatic::plan_with_ctl(p,areas,grains,ownership,meta,ctl)?;
+        let key_cache=automatic::KeyScaleCache::default();
+        let mut plan=automatic::plan_with_key_cache(p,areas,grains,ownership,meta,ctl,&key_cache)?;
         if p.template.is_some() {
             let key_scale=plan.sample_scales.values().map(|s|s.um_per_mm).fold(f64::INFINITY,f64::min);
             if key_scale.is_finite() && key_scale < p.item_scale_um_per_mm.unwrap_or(8.0)-1e-7 {
                 let mut adjusted=p.clone();adjusted.item_scale_um_per_mm=Some(key_scale);
-                plan=automatic::plan_with_ctl(&adjusted,areas,grains,ownership,meta,ctl)?;
+                plan=automatic::plan_with_key_cache(&adjusted,areas,grains,ownership,meta,ctl,&key_cache)?;
             }
             plan.item_context=Some(items::context(areas,grains));items::assign_keys(&mut plan);
             if items::parse(p.print_items.as_ref()).is_ok_and(|i|i.fit_grains_around_items) && let Ok(fitted)=items::reflow(&plan,areas,grains,ownership) {plan=fitted;}
@@ -1546,7 +1547,7 @@ fn cut_sheets<'g>(p: &SheetParams, areas: &[SheetArea], grains: &'g BTreeMap<Str
     stats.grains = printed.iter().map(Vec::len).sum();
 
     // Samples, top of the mount first (mean "SEM view" y of their printed grains).
-    let geo: Vec<Option<crate::ownership::AreaGeometry>> = areas.iter().map(|a| crate::ownership::AreaGeometry::new(a.rec)).collect();
+    let geo: Vec<Option<std::sync::Arc<crate::ownership::AreaGeometry>>> = areas.iter().map(|a| crate::ownership::AreaGeometry::new(a.rec)).collect();
     let view = |ai: usize, g: &Grain| -> Option<[f64; 2]> {
         let s = geo[ai].as_ref()?.to_stage(crate::project::image_edits::apply(crate::project::image_edits::inverse(areas[ai].img.image_transform()),g.centroid_um));
         let sg = areas[ai].rec.stage_sign;
@@ -1808,6 +1809,17 @@ pub fn render_plan_frames_page(plan: &SheetPlan, areas: &[SheetArea], grains: &B
     render_plan_mode(plan, areas, grains, ownership, &|_, _| (Vec::new(), "kept".into()), true, Some(page), None)
 }
 
+/// Replace only the page-item layer of a materialized, unchanged screen frame.
+/// The reference renderer remains available for deferred and legacy pages.
+pub fn labelled_frame(svg:&str,old_items:&str,plan:&SheetPlan,page:usize)->Result<(String,items::ItemPage),String> {
+    if !items::enabled(plan) || svg.contains("data-print-deferred-sheet=") {return Err("screen frame is deferred".into());}
+    let old=items::inner(old_items);
+    if old.is_empty() || !svg.contains(old) {return Err("screen frame item layer is missing".into());}
+    let items=items::page_screen(plan,None,page+1)?;
+    crate::layout::print_work::frame_page();
+    Ok((svg.replacen(old,items::inner(&items.svg),1),items))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, ownership: &Ownership, image: &(impl Fn(usize, [f64; 4]) -> (Vec<u8>, String) + Sync), frames: bool, only: Option<usize>, reuse: Option<(&FrameCache,&[bool])>) -> SheetResult {
     let mut prepared;
@@ -1847,7 +1859,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
         Run { sample: r.sample.clone(), area: ai, row: r.row, cont: r.cont, labelled: r.labelled, x: 0.0, end: r.size_mm[0], pieces }
     }).collect();
     let shown: Vec<Vec<&Grain>> = if page_items {Vec::new()} else {areas.iter().enumerate().map(|(ai, a)| printed[ai].iter().copied().filter(|g| plan.strips.iter().filter(|s| s.area == a.rec.id).flat_map(|s| &s.bands).any(|b| b.grains.contains(&g.id))).collect()).collect()};
-    let geo: Vec<Option<crate::ownership::AreaGeometry>> = areas.iter().map(|a| crate::ownership::AreaGeometry::new(a.rec)).collect();
+    let geo: Vec<Option<std::sync::Arc<crate::ownership::AreaGeometry>>> = areas.iter().map(|a| crate::ownership::AreaGeometry::new(a.rec)).collect();
     let view = |ai: usize, g: &Grain| -> Option<[f64; 2]> {
         let s = geo[ai].as_ref()?.to_stage(crate::project::image_edits::apply(crate::project::image_edits::inverse(areas[ai].img.image_transform()),g.centroid_um));
         let sg = areas[ai].rec.stage_sign;
@@ -2141,7 +2153,7 @@ fn render_plan_mode(plan: &SheetPlan, areas: &[SheetArea], grains: &BTreeMap<Str
                 band_rects.push((run.area, run.sample.clone(), q.rect));
                 let context = printed[run.area]
                     .iter()
-                    .filter(|g| !q.grains.iter().any(|own| own.id == g.id) && (p.planner_version<3 || p.repeat_context) && (repeated.iter().any(|r| intersects(*r, g.bbox_um)) || (plan.edit_summary.is_some() && contains(q.rect, g.bbox_um) && plan.strips.iter().flat_map(|s| &s.bands).any(|b| b.grains.contains(&g.id)))))
+                    .filter(|g| (p.planner_version<3 || p.repeat_context) && !q.grains.iter().any(|own| own.id == g.id) && (repeated.iter().any(|r| intersects(*r, g.bbox_um)) || (plan.edit_summary.is_some() && contains(q.rect, g.bbox_um) && plan.strips.iter().flat_map(|s| &s.bands).any(|b| b.grains.contains(&g.id)))))
                     .map(|g| BandGrain { id: g.id, number: g.number, label: g.label.clone() })
                     .collect();
                 let transform = (strip.transform.is_some() || !plan.sample_scales.is_empty()).then(|| {

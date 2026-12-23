@@ -38,7 +38,7 @@ export function createEditor(app, base, render) {
   const unsupportedDesign=false;
   let result=$state.raw({plan:structuredClone(base),pages:base.sheet_bodies.map((_,i)=>'p'+i)}), revision=$state(0), busy=false, disposed=false;
   let editorState=$state({arrange:false,selections:[base.strips[0].key],selection:base.strips[0].key,splitting:false});
-  let grainSelection=[], selectionMode='bands', page=0, view, enabled=true, placement=true;
+  let grainSelection=[], selectionMode='bands', page=0, view, enabled=true, placement=true, lazyFrames=false;
   const selected=$derived(result.plan.strips.find(s=>editorState.selection && sameKey(s.key,editorState.selection)));
   const history=new StripHistory(), displayGrains=app.grains;
   let message='', notices=[], madeControls={}, madeWith='', renderedGeometry='', refusedDrops=[], savedDrops=[];

@@ -121,14 +121,26 @@ fn scale_partition_range(widths:&[Vec<f64>],heights:&[Vec<f64>],n:usize,f:FitSea
     let ranges:Vec<_>=(0..len).map(|a|counts.map_or((a+1,len),|(ends,low,high)| {
         (ends.partition_point(|&b|b<ends[a]+low).max(a+1),ends.partition_point(|&b|b<=ends[a]+high))
     })).collect();
+    struct Probe {width:[f64;2],heights:Vec<[f64;2]>,path:Option<Vec<(usize,usize)>>}
+    let mut probes:Vec<Probe>=Vec::new();
+    let record=f.fixed.is_none();
+    let page_heights:Vec<_>=(1..=n).map(|k| {
+        let page=(k-1)/per;let on_page=per.min(n-page*per);
+        f.height-f.gap*(on_page-1) as f64
+    }).collect();
     let mut feasible = |scale: f64| {
+        let width_limit=scale*f.width+1e-9;
+        let available:Vec<_>=page_heights.iter().map(|h|scale*h+1e-9).collect();
+        // Record the exact accepted/rejected comparison bounds of a probe.
+        // If all comparisons keep their outcomes, induction over the DP rows
+        // gives the same reachable states, heights, strict ties and path. Keep
+        // all 44 numeric probes and their original floating-point arithmetic.
+        if let Some(old)=probes.iter().find(|p|p.width[0]<=width_limit && p.width[1]>width_limit && p.heights.iter().zip(&available).all(|(b,&h)|b[0]<=h && b[1]>h)) {return old.path.clone();}
+        let mut probe=Probe {width:[f64::NEG_INFINITY,f64::INFINITY],heights:vec![[f64::NEG_INFINITY,f64::INFINITY];n],path:None};
         let dp=&mut *workspace;
         for row in dp.iter_mut(){row.fill((f64::INFINITY,usize::MAX));}
         dp[0][0] = (0.0, 0);
         for k in 1..=n {
-            let page = (k - 1) / per;
-            let on_page = per.min(n - page * per);
-            let available = scale * (f.height - f.gap * (on_page - 1) as f64);
             let (previous, next) = dp.split_at_mut(k);
             let previous = &previous[k - 1];
             let next = &mut next[0];
@@ -139,15 +151,19 @@ fn scale_partition_range(widths:&[Vec<f64>],heights:&[Vec<f64>],n:usize,f:FitSea
                 if !previous[a].0.is_finite() { continue; }
                 let prior = if (k - 1).is_multiple_of(per) {0.0} else {previous[a].0};
                 for b in ranges[a].0..ranges[a].1.min(len.saturating_sub(n-k)) {
-                    if widths[a][b] <= 0.0 || widths[a][b] > scale * f.width + 1e-9 {continue;}
+                    let width=widths[a][b];
+                    if width<=0. {continue;}
+                    if width>width_limit {if record {probe.width[1]=probe.width[1].min(width);}continue;}
+                    if record {probe.width[0]=probe.width[0].max(width);}
                     let h = prior + heights[a][b];
-                    if h <= available + 1e-9 && h < next[b].0 {next[b] = (h, a);}
+                    if h <= available[k-1] {
+                        if record {probe.heights[k-1][0]=probe.heights[k-1][0].max(h);}
+                        if h<next[b].0 {next[b]=(h,a);}
+                    }else if record && !h.is_nan() {probe.heights[k-1][1]=probe.heights[k-1][1].min(h);}
                 }
             }
         }
-        if !dp[n][len - 1].0.is_finite() {
-            return None;
-        }
+        if !dp[n][len - 1].0.is_finite() {if record {probes.push(probe);}return None;}
         let mut path = Vec::new();
         let mut b = len - 1;
         for k in (1..=n).rev() {
@@ -156,6 +172,7 @@ fn scale_partition_range(widths:&[Vec<f64>],heights:&[Vec<f64>],n:usize,f:FitSea
             b = a;
         }
         path.reverse();
+        if record {probe.path=Some(path.clone());probes.push(probe);}
         Some(path)
     };
     if let Some(k) = f.fixed {
@@ -206,14 +223,23 @@ fn balanced_partition(
     let initial_counts: Vec<_> = initial.iter().map(|&(a, b)| ends[b] - ends[a]).collect();
     let spread_bound = initial_counts.iter().max()? - initial_counts.iter().min()?;
     let min_count = (0.6 * total as f64 / n as f64).ceil() as usize;
+    // Feasibility depends on which exact interval widths pass the comparison,
+    // not on the numeric bisection probe. Preserve every probe/tolerance while
+    // reusing DP paths for identical admitted edge sets.
+    let mut thresholds:Vec<_>=widths.iter().flatten().copied().filter(|w|*w>0.).collect();
+    thresholds.sort_by(f64::total_cmp);thresholds.dedup_by(|a,b|*a==*b);
+    let cacheable=!widths.iter().flatten().any(|w|w.is_nan());
     let mut workspace=Vec::new();
     for spread in 0..=spread_bound {
         let lower = total.div_ceil(n).saturating_sub(spread).max(min_count);
         let upper = total / n;
         let mut best: Option<(f64, Vec<(usize, usize)>)> = None;
         for low in lower..=upper {
+            let mut admitted_cache:BTreeMap<usize,Option<Vec<(usize,usize)>>>=BTreeMap::new();
             let mut solve = |width: f64| {
-                scale_partition_range(
+                let rank=thresholds.partition_point(|&w|w<=scale*(width/scale)+1e-9);
+                if cacheable && let Some(path)=admitted_cache.get(&rank) {return path.clone();}
+                let path=scale_partition_range(
                     widths,
                     heights,
                     n,
@@ -225,7 +251,9 @@ fn balanced_partition(
                     },
                     Some((ends,low,low+spread)),
                     &mut workspace,
-                )
+                );
+                if cacheable {admitted_cache.insert(rank,path.clone());}
+                path
             };
             let hi = scale * f.width;
             if solve(hi).is_none() {
@@ -284,10 +312,19 @@ fn widest(panels: &[Panel], areas: &[SheetArea]) -> f64 {
 
 type AxisPartition<'a> = (Vec<&'a Grain>,Vec<usize>,Vec<usize>);
 type PartitionKey = (usize, usize, usize, Vec<usize>, Option<u64>);
+type BoundaryTable=Vec<Vec<Option<(f64,f64)>>>;
+type BoundaryTables=BTreeMap<(usize,usize,Vec<usize>),BoundaryTable>;
+#[derive(Default)]
+struct SampleGeometry {geometry:GeometryCache,tables:BoundaryTables}
+/// Request-local interval geometry, shared only across the spot-key scale
+/// refinement. That refinement changes the paper body, never grains or crops.
+#[derive(Default)]
+pub(super) struct KeyScaleCache(std::sync::Mutex<BTreeMap<usize,std::sync::Arc<std::sync::Mutex<SampleGeometry>>>>);
 #[derive(Default)]
 struct PartitionCache<'a> {
     last: Option<(PartitionKey, Vec<Vec<Panel<'a>>>)>,
     axes: BTreeMap<(usize,usize,u64),AxisPartition<'a>>,
+    tables: BoundaryTables,
 }
 type LastPartition<'a> = std::cell::RefCell<PartitionCache<'a>>;
 
@@ -400,15 +437,26 @@ fn partitions<'a>(
     let avg = gs.len() as f64 / n as f64;
     let mut costs = vec![vec![0.0; len]; len];
     let mut heights = vec![vec![0.0; len]; len];
+    let mut cached=last.borrow_mut();
+    let table_key=(ai,d,ends.clone());
+    // Counts and both search passes revisit the same boundary matrix. Avoid
+    // hundreds of thousands of interval-map probes while retaining a bounded,
+    // per-sample cache. An unset cell is still evaluated by the original crop.
+    if !cached.tables.contains_key(&table_key) && cached.tables.len()<4 && len.saturating_mul(len)<=32_768 {
+        cached.tables.insert(table_key.clone(),vec![vec![None;len];len]);
+    }
+    let mut table=cached.tables.get_mut(&table_key);
     for a in 0..len {
         for b in a + 1..len {
             if ends[b] - ends[a] >= min_count {
-                let (rect, width) = metrics(ends[a], ends[b]);
+                let (width,height)=if let Some(value)=table.as_ref().and_then(|t|t[a][b]) {crate::layout::print_work::hit();value}
+                    else {let (rect,width)=metrics(ends[a],ends[b]);let value=(width,rect[3]-rect[1]);if let Some(t)=&mut table {t[a][b]=Some(value);}value};
                 costs[a][b] = width;
-                heights[a][b] = rect[3] - rect[1];
+                heights[a][b] = height;
             }
         }
     }
+    drop(cached);
     if let Some(search) = search
         && let Some(scale) = search.balance_scale
     {
@@ -627,6 +675,13 @@ pub(super) fn plan_with_ctl(
     meta: &SheetMeta,
     ctl: &crate::Ctl,
 ) -> crate::Result<SheetPlan> {
+    plan_with_key_cache(p,areas,grains,own,meta,ctl,&KeyScaleCache::default())
+}
+
+pub(super) fn plan_with_key_cache(
+    p: &SheetParams, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>,
+    own: &Ownership, meta: &SheetMeta, ctl: &crate::Ctl, cache:&KeyScaleCache,
+) -> crate::Result<SheetPlan> {
     ctl.check()?;
     let mut p = p.clone();
     p.margin_mm = if p.margin_mm.is_finite() {
@@ -741,12 +796,14 @@ pub(super) fn plan_with_ctl(
     let sample_count = samples.len();
     let fitted=crate::util::par_map(sample_count, |sample_index| {
         let earlier=crate::layout::print_work::take();
+        let shared=cache.0.lock().unwrap().entry(sample_index).or_default().clone();
+        let mut shared=shared.lock().unwrap();
+        let geometry = std::cell::RefCell::new(std::mem::take(&mut shared.geometry));
+        let last = std::cell::RefCell::new(PartitionCache {tables:std::mem::take(&mut shared.tables),..Default::default()});
         let fit=(|| {
         ctl.report("Planning samples",sample_index as f32/sample_count.max(1) as f32);
         ctl.check()?;
         let (_,units)=&samples[sample_index];
-        let geometry = std::cell::RefCell::new(GeometryCache::default());
-        let last = std::cell::RefCell::new(PartitionCache::default());
         let mut longs: Vec<_> = units
             .iter()
             .flat_map(|q| &q.gs)
@@ -954,6 +1011,7 @@ pub(super) fn plan_with_ctl(
         };
         Ok::<_,crate::Error>((k,panels,per,horizontal,info,small,w,h))
         })();
+        shared.geometry=geometry.into_inner();shared.tables=last.into_inner().tables;
         let work=crate::layout::print_work::take();
         crate::layout::print_work::add(earlier);
         (fit,work)
@@ -1599,7 +1657,7 @@ fn subtract(a: [f64; 4], b: [f64; 4]) -> Vec<[f64; 4]> {
 /// Mask just foreign detections, with owner boxes subtracted as an invariant.
 pub(super) fn masks(rect: [f64; 4], owners: &[&Grain], all: &[Grain]) -> Vec<[f64; 4]> {
     all.iter()
-        .filter(|g| g.is_grain() && !owners.iter().any(|v| v.id == g.id))
+        .filter(|g| g.is_grain() && intersects(rect,g.bbox_um) && !owners.iter().any(|v| v.id == g.id))
         .flat_map(|g| {
             let mut pieces = intersection(rect, g.bbox_um)
                 .into_iter()
@@ -1842,5 +1900,44 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "partition_oracle.rs"]
+mod partition_oracle;
+#[cfg(test)]
+#[test]
+fn repeated_width_thresholds_keep_original_paths() {
+    for seed in 0..180usize {
+        let len=5+seed%15;
+        let mut widths=vec![vec![0.;len];len];let mut heights=widths.clone();
+        let ends:Vec<_>=(0..len).map(|i|i*(1+seed%3)).collect();
+        for a in 0..len {for b in a+1..len {
+            widths[a][b]=((b-a)*13+(a*17+seed*31)%23) as f64;
+            heights[a][b]=((b-a)*7+(b*19+seed)%13) as f64;
+        }}
+        let n=2+seed%3;let scale=1.+(seed%7) as f64/3.;
+        let f=FitSearch {width:60.,height:100.,gap:3.,floor:0.1,pages:2,fixed:None,balance_scale:None};
+        assert_eq!(balanced_partition(&widths,&heights,&ends,n,f,scale),partition_oracle::balanced_partition(&widths,&heights,&ends,n,f,scale),"seed {seed}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn probe_reuse_keeps_original_paths_with_ties_and_nonfinite_widths() {
+    let mut seed=173u64;
+    let mut rand=||{seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);(seed>>32) as usize};
+    for case in 0..600 {
+        let len=5+rand()%35;let n=1+rand()%(len-1);
+        let mut widths=vec![vec![0.;len];len];let mut heights=widths.clone();
+        let ends:Vec<_>=(0..len).map(|i|i*3).collect();
+        for a in 0..len {for b in a+1..len {
+            widths[a][b]=if case%17==0 && (a+b)%7==0 {f64::NAN}else{(rand()%160) as f64};
+            heights[a][b]=(rand()%50) as f64;
+        }}
+        let f=FitSearch {width:60.,height:100.,gap:3.,floor:0.1,pages:1+rand()%4,fixed:(case%3!=0).then_some(1.+(rand()%20) as f64/5.),balance_scale:None};
+        let low=1+rand()%10;let counts=(case%2==0).then_some((ends.as_slice(),low,low+rand()%30));
+        assert_eq!(scale_partition_range(&widths,&heights,n,f,counts,&mut Vec::new()),partition_oracle::scale_partition_range(&widths,&heights,n,f,counts,&mut Vec::new()),"case {case}");
     }
 }

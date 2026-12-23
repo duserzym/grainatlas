@@ -16,6 +16,14 @@ pub struct Font {
     pub info: FontInfo,
     pub bytes: &'static [u8],
     face: Face<'static>,
+    ascii: OnceLock<[Option<ttf_parser::GlyphId>;128]>,
+}
+impl Font {
+    fn glyph_index(&self,c:char)->Option<ttf_parser::GlyphId> {
+        if c.is_ascii() {
+            self.ascii.get_or_init(||std::array::from_fn(|i|self.face.glyph_index(char::from(i as u8))))[c as usize]
+        } else {self.face.glyph_index(c)}
+    }
 }
 pub fn fonts() -> &'static [Font] {
     static FONTS: OnceLock<Vec<Font>> = OnceLock::new();
@@ -43,6 +51,7 @@ pub fn fonts() -> &'static [Font] {
                             },
                             bytes,
                             face: Face::parse(bytes, 0).expect("bundled font"),
+                            ascii: OnceLock::new(),
                         });
                     }};
                 }
@@ -68,6 +77,7 @@ pub fn fonts() -> &'static [Font] {
             },
             bytes,
             face: Face::parse(bytes, 0).expect("fallback"),
+            ascii: OnceLock::new(),
         });
         out
     })
@@ -80,24 +90,21 @@ pub fn select(id: &str, bold: bool, italic: bool) -> &'static Font {
         .unwrap_or(&fonts()[0])
 }
 pub fn glyph_font(font: &'static Font, c: char) -> &'static Font {
-    if font.face.glyph_index(c).is_some() {
+    if font.glyph_index(c).is_some() {
         font
     } else {
         fonts().last().unwrap()
     }
 }
 pub fn character(font: &Font, c: char) -> char {
-    if font.face.glyph_index(c).is_some() {
+    if font.glyph_index(c).is_some() {
         c
     } else {
         '\u{fffd}'
     }
 }
 pub fn advance(font: &Font, c: char, size: f64) -> f64 {
-    let glyph = font
-        .face
-        .glyph_index(c)
-        .or_else(|| font.face.glyph_index('\u{fffd}'));
+    let glyph = font.glyph_index(c).or_else(|| font.glyph_index('\u{fffd}'));
     glyph
         .and_then(|g| font.face.glyph_hor_advance(g))
         .unwrap_or(font.face.units_per_em() / 2) as f64
@@ -165,4 +172,24 @@ pub fn svg_style_for(items: &[super::items::PageItem]) -> String {
     }
     css.push_str("</style>");
     css
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cached_glyphs_preserve_original_font_selection_and_advance_bits() {
+        for font in fonts() {
+            for c in (0..=127u8).map(char::from).chain(['µ','鉛','\u{fffd}','\u{10ffff}']) {
+                assert_eq!(font.glyph_index(c),font.face.glyph_index(c));
+                let selected=if font.face.glyph_index(c).is_some(){font}else{fonts().last().unwrap()};
+                assert!(std::ptr::eq(glyph_font(font,c),selected));
+                let glyph=selected.face.glyph_index(c).or_else(||selected.face.glyph_index('\u{fffd}'));
+                for size in [0.,1.,2.43,37.] {
+                    let original=glyph.and_then(|g|selected.face.glyph_hor_advance(g)).unwrap_or(selected.face.units_per_em()/2) as f64 / selected.face.units_per_em() as f64 * size;
+                    assert_eq!(advance(selected,c,size).to_bits(),original.to_bits());
+                }
+            }
+        }
+    }
 }

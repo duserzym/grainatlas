@@ -128,6 +128,8 @@ pub struct TileRef {
 /// Everything about one area that is needed to reproduce its outputs.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AreaRecord {
+    #[serde(skip)]
+    pub geometry_cache: crate::ownership::GeometryCache,
     pub uuid: Uuid,
     pub id: String,
     pub name: String,
@@ -163,7 +165,7 @@ pub struct AreaParams {
 
 impl Project {
     pub fn new(info: &PackageInfo, path: &str, created: &str) -> Project {
-        Project {
+        let mut project=Project {
             schema_version: SCHEMA_VERSION,
             uuid: new_id(),
             name: info.name.clone(),
@@ -185,7 +187,9 @@ impl Project {
             print_items: None,
             image_edits: None,
             extra: BTreeMap::new(),
-        }
+        };
+        crate::ownership::project_geometry_budget(&mut project.areas);
+        project
     }
 
     pub fn to_json(&self) -> String {
@@ -208,6 +212,7 @@ impl Project {
                 }
             }
         }
+        crate::ownership::project_geometry_budget(&mut p.areas);
         Ok(p)
     }
 
@@ -219,6 +224,7 @@ impl Project {
 impl AreaRecord {
     pub fn from_meta(a: &AreaMeta) -> AreaRecord {
         AreaRecord {
+            geometry_cache: Default::default(),
             uuid: new_id(),
             id: a.id.clone(),
             name: a.name.clone(),

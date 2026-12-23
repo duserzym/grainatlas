@@ -3,11 +3,12 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { printBrowserFixture } from '../../../scripts/perf/print-browser-fixture.mjs';
 import { initSync, Session } from './core/pkg/grainatlas.js';
+import { ImmutableGrainJson } from './core/transport.ts';
 initSync({module:readFileSync(new URL('./core/pkg/grainatlas_bg.wasm',import.meta.url))});
 const worker=readFileSync(new URL('./core/worker.ts',import.meta.url),'utf8');
 const operation=(name,session)=>{
  const line=worker.split('\n').find(line=>line.startsWith(`  ${name}:`));
- return new Function('s',`return (${line.trim().slice(name.length+2).replace(/,$/,'')});`)(()=>session);
+ return new Function('s','printGrains',`return (${line.trim().slice(name.length+2).replace(/,$/,'')});`)(()=>session,new ImmutableGrainJson());
 };
 // Opening now returns frames. Keep all print assertions on the awaited full result,
 // and verify that every staged visible page supplies the same editor geometry.
