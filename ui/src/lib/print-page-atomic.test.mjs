@@ -6,11 +6,12 @@ import '../../../scripts/perf/store-loader.mjs';
 const {EMPTY_PRINT_THUMBNAIL}=await import('./print-opening-pages.ts');
 const {bindScreenImages}=await import('./print-screen-images.ts');
 const {PrintPageFrame}=await import('./print-page-frame.ts');
+const {PrintGesture}=await import('./print-gesture.ts');
 const source=readFileSync(new URL('../components/PrintPage.svelte',import.meta.url),'utf8');
 const script=source.slice(source.indexOf('>')+1,source.indexOf('</script>'));
 const ast=ts.createSourceFile('PrintPage.ts',script,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const effect=ast.statements.find(n=>ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='$effect'&&n.getText(ast).includes('root.replaceChildren')).getText(ast);
-const run=new Function('host','src','entry','alt','frame','document','window','IntersectionObserver','bindScreenImages','devicePixelRatio','EMPTY_PRINT_THUMBNAIL',ts.transpileModule(`
+const run=new Function('host','src','entry','alt','frame','document','window','IntersectionObserver','bindScreenImages','devicePixelRatio','EMPTY_PRINT_THUMBNAIL','gesture',ts.transpileModule(`
   let ready=false,shownSrc='',shownLabel='',releaseMounted=()=>{},mountedMarkup='',mountedScreen,cleanup;
   const untrack=f=>f(),$effect=f=>cleanup=f();
   ${effect}
@@ -31,7 +32,7 @@ function setup(markup='old sharp page') {
   class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}disconnect(){}show(){this.callback([{isIntersecting:true}]);}}
   const document={createElement:()=>new Element()},window=new EventTarget();
   const host={shadowRoot:root,getBoundingClientRect:()=>({width:900,height:650})};
-  return {root,document,host,observers,render:(src,entry,alt='Page 2',frame)=>run(host,src,entry,alt,frame,document,window,Observer,bindScreenImages,1,EMPTY_PRINT_THUMBNAIL)};
+  return {root,document,host,observers,render:(src,entry,alt='Page 2',frame,gesture)=>run(host,src,entry,alt,frame,document,window,Observer,bindScreenImages,1,EMPTY_PRINT_THUMBNAIL,gesture)};
 }
 function owner(wait) {
   const errors=[];
@@ -85,4 +86,20 @@ test('an old editor cleanup cannot clear the new page background',async()=>{
   model.background(null,'first');assert.equal(model.value,before);
   model.owner={};model.background(svg(2),'second');assert.notEqual(model.value.url,before.url,'identical markup must bind to the replacement job, not a released screen');
   model.background(null,'second');assert.equal(model.value,null);
+});
+
+test('a same-page sharp/label replacement waits through the whole gesture, then swaps once',async()=>{
+ const h=setup(),wait=deferred(),screen=owner(wait),gesture=new PrintGesture();gesture.begin();
+ const page=h.render('sharper',{svg:svg(1),screen},'Page 1',undefined,gesture);
+ wait.resolve(svg(1).replace('</svg>','<text>New labels</text></svg>'));await flush();
+ assert.equal(h.root.swaps,0);assert.equal(page.ready,false);
+ gesture.end();assert.equal(h.root.swaps,1);assert.equal(page.ready,true);assert.match(h.root.childNodes[0].markup,/New labels/);page.close();
+});
+test('superseded and destroyed page work cannot reappear when the gesture ends',async()=>{
+ const h=setup(),first=deferred(),latest=deferred(),gesture=new PrintGesture();gesture.begin();
+ const old=h.render('old',{svg:svg(1),screen:owner(first)},'Page 1',undefined,gesture);
+ first.resolve(svg(1));await flush();old.close();
+ const next=h.render('next',{svg:svg(2),screen:owner(latest)},'Page 2',undefined,gesture);
+ latest.resolve(svg(2));await flush();assert.equal(h.root.swaps,0);
+ gesture.end();assert.equal(h.root.swaps,1);assert.match(h.root.childNodes[0].markup,/>Page 2</);next.close();
 });

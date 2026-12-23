@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Grain, Spot } from '../../src/lib/core/types';
 import { mockSessionRead } from '../mock-session';
+import {TileCancellation} from './tile-cancellation';
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 export const generated = path.join(root, 'target/large-bundle');
@@ -88,15 +89,10 @@ export async function mockLargeServer(page: Page, options: { measuredSpotIndex?:
   // hosted mock protocol while leaving browser cache settings and IndexedDB intact.
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Network.enable');
-  const inFlight=new Map<string,{aborted:boolean}>();
-  cdp.on('Network.loadingFailed',event=>{
-    const request=inFlight.get(event.requestId);
-    if(request && event.canceled)request.aborted=true;
-  });
+  const cancellations=new TileCancellation(cdp,page);
   await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${server}/*`, requestStage: 'Request' }] });
   cdp.on('Fetch.requestPaused', async event => {
-    const state={aborted:false};
-    if(event.networkId)inFlight.set(event.networkId,state);
+    const cancellation=cancellations.watch(event);
     try {
       const { request, requestId } = event;
       const pathname = new URL(request.url).pathname;
@@ -153,15 +149,14 @@ export async function mockLargeServer(page: Page, options: { measuredSpotIndex?:
     } catch (error) {
       const tile=event.request.method==='GET' && /\/pyramid\/[^/]+\/\d+\/[^/]+\.webp$/.test(new URL(event.request.url).pathname);
       if(tile && error instanceof Error && /^cdpSession\.send: Protocol error \(Fetch\.fulfillRequest\): Invalid InterceptionId\.?$/.test(error.message)) {
-        // Network cancellation and the fulfill rejection are separate CDP
-        // events. Drain this turn before deciding; never swallow other errors.
-        await new Promise<void>(resolve=>setImmediate(resolve));
-        if(state.aborted)return;
+        // A navigation or abort may take several event turns to reach CDP.
+        // Require positive evidence for this request within one second.
+        if(await cancellation.wait())return;
       }
       unexpected.push(String(error));
       await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' }).catch(() => {});
     } finally {
-      if(event.networkId)inFlight.delete(event.networkId);
+      cancellation.release();
     }
   });
   return { project, atlas, ui, requests, unexpected };

@@ -1,9 +1,10 @@
 <script lang="ts">
   import type {PrintScreen} from '../lib/print-screen';
+  import {PrintGesture} from '../lib/print-gesture';
   import type {PrintPageFrame} from '../lib/print-page-frame';
   import PrintPage from './PrintPage.svelte';
   import {createScreenPage, revokeScreenPage, screenPage} from '../lib/print-page-urls';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import PageItemsEditor from './page-items/PageItemsEditor.svelte';
   import type { Box } from '../lib/page-items/geometry';
   import type { PrintItems } from '../lib/page-items/types';
@@ -18,7 +19,7 @@
   import { CLICK_SLOP, type ViewPoint } from '../lib/canvas/gestures';
   import type { Grain, SheetBand, SheetRect, StripKey } from '../lib/core/types';
   import { bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM } from '../lib/strip-edit';
-  let { pageFrame, screen, itemResult, itemControls, commitItems, itemBusy=false, placement = true, selectionMode = 'bands', announce = () => {}, edits = [], grainSelection = $bindable([]), onremove = () => {}, plan, urls, page = $bindable(0), selected, select, edit, images, grains, bounds, split, axis, cancelSplit, arrange = false, pages = [], selections = [], selectMany, snap = true, setSnap = () => {}, undo = () => {}, redo = () => {}, canUndo = false, canRedo = false, automatic = () => {} }: {
+  let { pageFrame, screen, itemResult:requestedResult, itemControls, commitItems, itemBusy=false, placement = true, selectionMode = 'bands', announce = () => {}, edits = [], grainSelection = $bindable([]), onremove = () => {}, plan:requestedPlan, urls, page = $bindable(0), selected, select, edit, images, grains, bounds, split, axis, cancelSplit, arrange = false, pages = [], selections = [], selectMany, snap = true, setSnap = () => {}, undo = () => {}, redo = () => {}, canUndo = false, canRedo = false, automatic = () => {} }: {
     pageFrame?:PrintPageFrame; screen?:PrintScreen|null; itemResult?: SheetResult; itemControls?: HTMLElement; commitItems?:(data:PrintItems,actions?:StripEdit[])=>Promise<void>; itemBusy?:boolean;
     placement?: boolean; selectionMode?: 'grains' | 'bands'; announce?: (message: string) => void; edits?: StripEdit[]; grainSelection?: GrainSelection[]; onremove?: (sheet: number) => void;
     arrange?: boolean; pages?: string[]; selections?: StripKey[]; selectMany?: (keys: StripKey[]) => void; snap?: boolean; setSnap?: (v: boolean) => void;
@@ -31,6 +32,15 @@
   let itemBandPreview=$state<{keys:StripKey[];delta:[number,number];boxes?:Record<string,Box>}>({keys:[],delta:[0,0]});
   let itemBackground=$state<{source:string;url:string;owner?:PrintScreen|null}|null>(null);
   let pageReady=$state(false);
+  let displayedPage=$state('');
+  const pageCurrent=$derived(displayedPage===`Page ${page+1}`);
+  const gesture=new PrintGesture();
+  let plan=$state.raw(untrack(()=>requestedPlan)),itemResult=$state.raw(untrack(()=>requestedResult));
+  $effect(()=>{
+    const layout=requestedPlan,result=requestedResult,slot={};
+    gesture.defer(slot,()=>{plan=layout;itemResult=result;});
+    return ()=>gesture.forget(slot);
+  });
   function background(svg:string|null,source:string){
     if(svg===null && itemBackground?.source!==source)return;
     const owner=screen ?? screenPage(urls[page])?.screen;
@@ -58,7 +68,8 @@
   const grainChosen = (area: string, id: string) => grainSelection.some(g => g.area === area && g.grain === id);
   let arrangeView = $state<ReturnType<typeof ArrangePage>>();
   export function itemsSelected() { return itemEditor?.hasSelection() ?? false; }
-  export function cancel() { drag = null; box = null; pickup = null; keyboardCrop = null; arrangeView?.cancel(); }
+  export function active() { return gesture.active || !!pickup || !!keyboardCrop || !!arrangeView?.active(); }
+  export function cancel() { itemEditor?.cancel(); drag = null; box = null; pickup = null; keyboardCrop = null; arrangeView?.cancel(); gesture.end(); }
   export function zoomBy(value: number) { panzoom?.zoomBy(value); }
   export function fitAll() { panzoom?.fitAll(); }
   export function unplace() { if (selectionMode !== 'grains' || !grainSelection.length) return false; edit(unplaceSelection(grainSelection)); return true; }
@@ -70,7 +81,8 @@
   }
   function setBands(keys: StripKey[]) { if (selectMany) selectMany(keys); else select(keys[0] ?? null); }
   function startBox(p: ViewPoint) { box = { start: [p.x / PX, p.y / PX], end: [p.x / PX, p.y / PX], additive: p.ev.shiftKey || p.ev.metaKey || p.ev.ctrlKey }; return true; }
-  function pressPage(p: ViewPoint) { if(!pageReady)return true;const el = p.ev.target as Element; if (split || el.closest('[data-grain], [data-edge], [data-corner]')) { itemEditor?.clearSelection(); return press(p); } return itemEditor?.press(p) || press(p); }
+  function pressPage(p: ViewPoint) { if(!pageCurrent)return true;gesture.begin();const el = p.ev.target as Element; if (split || el.closest('[data-grain], [data-edge], [data-corner]')) { itemEditor?.clearSelection(); return press(p); } return itemEditor?.press(p) || press(p); }
+  function releasePage(p:ViewPoint) { try { if(itemEditor?.active())itemEditor.release(p);else release(p); } finally { gesture.end(); } }
   function press(p: ViewPoint) {
     const el = (p.ev.target as Element).closest('[data-strip]');
     const s = strips.find(s => keyId(s.key) === el?.getAttribute('data-strip'));
@@ -247,14 +259,15 @@
       {#snippet thumbnail(item)}<PrintPage src={urls[item.index]} alt="" class={`${dropSlot?.sheet === item.index ? 'drop' : ''} ${refusedDrop && dropSlot?.sheet === item.index ? 'refused' : ''}`} />{/snippet}
     </PageStrip>
   </div>
-  <div class="paper-view" data-print-pending={!pageReady || undefined}>
+  <div class="paper-view" data-print-pending={!pageCurrent || undefined}>
+    {#if !pageCurrent}<p class="drop-feedback glass panel small" role="status">Preparing Page {page+1}</p>{/if}
     <p id="layout-move-instructions" class="sr-only">Space picks up. Arrows choose a row or position. Page Up and Page Down choose sheets. Enter drops. Escape cancels. Shift or Cmd click adds to selection. Drag empty paper to box select; Space drag pans. Delete unplaces selected grains. Shift Space adds a grain. L locks the row.</p>
     {#if drag?.moved && drag.pointer && drag.edge === undefined && !split}
       <DragGhost label={drag.refused ?? `${drag.selectedGrains ? `${drag.selectedGrains.length} grains` : 'Band'} · sheet ${(drag.slot?.sheet ?? page) + 1}`} x={drag.pointer[0]} y={drag.pointer[1]} />
       <div class="drop-feedback"><DropMarker kind={drag.slot?.sheet !== page ? 'sheet' : drag.target ? 'band' : 'row'} refused={drag.refused} /></div>
     {/if}
-    <PanZoom bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={plan.paper_mm.join(',')} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: p => itemEditor?.active() ? itemEditor.release(p) : release(p), oncancel: () => { itemEditor?.cancel(); cancel(); }, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]') }}>
-      <PrintPage frame={pageFrame} onready={v=>pageReady=v} class="page" src={itemBackground && itemBackground.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
+    <PanZoom bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={plan.paper_mm.join(',')} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: releasePage, oncancel: cancel, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => pageCurrent && (itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]')) }}>
+      <PrintPage frame={pageFrame} {gesture} onready={v=>pageReady=v} ondisplay={v=>displayedPage=v} class="page" src={itemBackground && itemBackground.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
       {#if drag?.moved && !drag.selectedGrains && !split}
         {@const old = stripBlock(drag.strip)}
         <div class="erase" style={rectStyle(old)}></div>
@@ -338,7 +351,7 @@
         {/if}
       </svg>
       {#if plan.params.template && (plan.params.planner_version ?? 0) >= 3 && itemResult && itemControls && commitItems && !split}
-        <PageItemsEditor bind:this={itemEditor} grainMode={selectionMode === 'grains'} onbackground={background} onbandpreview={(keys,delta,boxes)=>itemBandPreview={keys,delta,boxes}} plan={plan} result={itemResult} {page} controls={itemControls} bandSelection={selections} selectBands={setBands} oncommit={commitItems} snapping={snap} busy={itemBusy || !pageReady}/>
+        <PageItemsEditor bind:this={itemEditor} {gesture} grainMode={selectionMode === 'grains'} onbackground={background} onbandpreview={(keys,delta,boxes)=>itemBandPreview={keys,delta,boxes}} plan={plan} result={itemResult} {page} controls={itemControls} bandSelection={selections} selectBands={setBands} oncommit={commitItems} snapping={snap} busy={itemBusy || !pageCurrent}/>
       {/if}
       <svg class="overlay" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} viewBox={`0 0 ${plan.paper_mm[0]} ${plan.paper_mm[1]}`} aria-label="Band handles">
         {#each strips.filter(s => activeKeys().some(k => sameKey(k, s.key))) as s (keyId(s.key))}

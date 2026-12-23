@@ -32,7 +32,7 @@ test('entering Edit layout reuses measured pages and measures defaults only on t
  const calls=[],source={paper_mm:[210,297],params:{template:'strip'},sheet_bodies:Array(7).fill({}),strips:[]};
  const rendered=Array.from({length:7},(_,i)=>({sheet:i+1,key:`page:${i+1}`,items:[],svg:'<svg/>',warnings:[]}));
  const load=new Function('app','source','rendered','itemPages','readItems','emptyItems','calls',`
- let page=3,raw=undefined,plan=source,result={items:rendered,plan:{params:{}}},sequence=0,disposed=false,measured,livePage,draft={},previewPage=null,drag=null,note='';
+ let page=3,raw=undefined,plan=source,result={items:rendered,plan:{params:{}}},sequence=0,measurementSequence=0,gesture=undefined,disposed=false,measured,livePage,draft={},previewPage=null,drag=null,note='';
  const snapshot=x=>structuredClone(x),untrack=fn=>fn(),loadFonts=async()=>{},measurePage=async(_core,_plan,_raw,sheet)=>{calls.push(sheet);return rendered[sheet-1];};
  const $effect=fn=>fn();${effect}
  return {get measured(){return measured;},get livePage(){return livePage;},get note(){return note;}};

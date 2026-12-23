@@ -267,7 +267,10 @@
   let thumbnailRetry = $state(0);
   let history = $state.raw(new StripHistory());
   let automaticPlan = $state.raw<SheetPlan | null>(null);
-  let editMode = $state(savedPrint?.version === 2 || savedPrint?.version === 3);
+  let editMode = $state(false);
+  let modeTouched=false;
+  const savedEditMode=savedPrint?.version===2 || savedPrint?.version===3;
+  const savedArrange=!!savedPrint?.edits.some(e => e.op === 'arrange' || e.op === 'auto_arrange' || e.op === 'transform' && e.pieces.some(p => p.scale !== 1 || p.rotation_deg !== 0));
   let sideScroll = $state<HTMLDivElement>();
   // Each mode has its own controls, so opening one starts at its first control.
   $effect(() => { void editMode; void editor.arrange; if (sideScroll) sideScroll.scrollTop = 0; });
@@ -279,9 +282,9 @@
     void untrack(()=>requirePublishedAreas(app,ids)).catch(error=>{if(!destroyed)app.error=String(error);});
   });
   const stripEditing = $derived(editorPixelsReady && !!sheets && !!automaticPlan && isSheetsStyle(style) && sheetMode === 'grains' && editMode && !moveLabels && !app.readOnly);
-  let compactEditing = $state(savedPrint?.version === 3 || savedPrint?.version === 2);
+  let compactEditing = $state(false);
   let stripEditor = $state<ReturnType<typeof StripEditor>>();
-  let editor = $state<PrintEditorState>({ arrange: !!savedPrint?.edits.some(e => e.op === 'arrange' || e.op === 'auto_arrange' || e.op === 'transform' && e.pieces.some(p => p.scale !== 1 || p.rotation_deg !== 0)), selections: [], snap: true, selection: null, splitting: false, axis: 'x' });
+  let editor = $state<PrintEditorState>({ arrange: false, selections: [], snap: true, selection: null, splitting: false, axis: 'x' });
   let pending = $state(false);
   let savedDrops = $state<DroppedEdit[]>([]);
   let refusedDrops = $state<DroppedEdit[]>([]);
@@ -381,6 +384,8 @@
       if (cached.controls.pick) pick = cached.controls.pick;
       if (cached.fingerprint === fingerprint()) {
         ({ sheets, whole, result, automaticPlan, history, savedDrops, pageIdx, editMode, editor, urls, quality, screen } = cached);
+        modeTouched=cached.modeTouched ?? true;
+        compactEditing=cached.compactEditing ?? false;
         madeWith = cached.fingerprint;
         madeControls = cached.controls;
         renderedDisplay = displayKey();
@@ -401,7 +406,7 @@
       const bytes = result.pages.reduce((n, p) => n + p.length * 5, 0);
       const cached = { fingerprint: madeWith, controls: controls(),
         sheets, whole, result, automaticPlan, history, savedDrops: $state.snapshot(savedDrops),
-        pageIdx, editMode, quality, screen, editor: $state.snapshot(editor), urls: $state.snapshot(urls) };
+        pageIdx, editMode, compactEditing, modeTouched, quality, screen, editor: $state.snapshot(editor), urls: $state.snapshot(urls) };
       const key = String(app.id);
       printCache.put(key, app.id, cached, bytes + (quality?.residentBytes ?? 0) + (screen?.retainedBytes ?? 0));
       void stopped?.then(() => printCache.reweigh(key, cached, bytes + (cached.quality?.residentBytes ?? 0) + (cached.screen?.retainedBytes ?? 0)));
@@ -647,6 +652,15 @@
   }
 
   let regenerateRequested = false;
+  function makeSheets() {
+    // Only an explicit Make click restores main's saved-editor entry. Automatic
+    // opening and later replies cannot move the controls beneath the pointer.
+    if(!modeTouched && savedEditMode && sheetMode==='grains') {
+      editMode=true;compactEditing=true;editor.arrange=savedArrange;
+    }
+    modeTouched=true;
+    return generateSheets();
+  }
   async function generateSheets() {
     if (opening.busy) { if(opening.attempted!==fingerprint())regenerateRequested = true; return; }
     if (app.busy) return;
@@ -940,16 +954,16 @@
   <aside class="glass side" class:concealed={app.layout.printCollapsed}>
     <div class="side-mode">
     {#if isSheetsStyle(style)}
-      <button class="primary" onclick={generateSheets} disabled={(sheetMode === 'grains' && !geometryReady) || (!!app.busy && !openingState.busy) || (sheetMode === 'whole' ? !wholeArea : !hasGrains)} title={sheetMode === 'grains' && !hasGrains ? 'Find grains first' : ''} data-testid="sheets">{sheetMode === 'whole' ? 'Make whole-area sheet' : 'Make print sheets'}</button>
+      <button class="primary" onclick={makeSheets} disabled={(sheetMode === 'grains' && !geometryReady) || (!!app.busy && !openingState.busy) || (sheetMode === 'whole' ? !wholeArea : !hasGrains)} title={sheetMode === 'grains' && !hasGrains ? 'Find grains first' : ''} data-testid="sheets">{sheetMode === 'whole' ? 'Make whole-area sheet' : 'Make print sheets'}</button>
     {/if}
     <button class="icon fold" title="Fold print controls" aria-label="Fold print controls" onclick={() => { app.layout.printCollapsed = true; app.saveLayout(); }}>«</button>
-    {#if sheets && isSheetsStyle(style) && sheetMode === 'grains'}
+    {#if isSheetsStyle(style) && sheetMode === 'grains'}
       <div class="seg" role="group" aria-label="Print arrangement">
-        <button aria-label="Switch to automatic layout" aria-pressed={!editMode} onclick={()=>{editMode=false;editor.arrange=false;compactEditing=false;}}>Automatic</button>
-        <button data-testid="layout-edit-mode" aria-pressed={editMode && !editor.arrange} disabled={app.readOnly} onclick={()=>{editor.arrange=!!sheets?.plan.strips.some(s=>s.transform && s.section_um_per_mm == null && (s.transform.scale !== 1 || s.transform.rotation_deg !== 0));compactEditing=true;editMode=true;moveLabels=false;}}>Edit layout</button>
-        <button data-testid="arrange-mode" aria-pressed={!!editor.arrange} disabled={app.readOnly} onclick={()=>{editor.arrange=true;compactEditing=false;editMode=true;moveLabels=false;stripEditor?.enterArrange();}}>Arrange</button>
+        <button aria-label="Switch to automatic layout" aria-pressed={!editMode} disabled={!sheets} onclick={()=>{modeTouched=true;editMode=false;editor.arrange=false;compactEditing=false;}}>Automatic</button>
+        <button data-testid="layout-edit-mode" aria-pressed={editMode && !editor.arrange} disabled={app.readOnly || !sheets} onclick={()=>{modeTouched=true;editor.arrange=!!sheets?.plan.strips.some(s=>s.transform && s.section_um_per_mm == null && (s.transform.scale !== 1 || s.transform.rotation_deg !== 0));compactEditing=true;editMode=true;moveLabels=false;}}>Edit layout</button>
+        <button data-testid="arrange-mode" aria-pressed={!!editor.arrange} disabled={app.readOnly || !sheets} onclick={()=>{modeTouched=true;editor.arrange=true;compactEditing=false;editMode=true;moveLabels=false;stripEditor?.enterArrange();}}>Arrange</button>
       </div>
-      {#if !editor.arrange && !compactEditing}<label class="check"><input type="checkbox" bind:checked={editMode} onchange={() => { if (editMode) moveLabels = false; }} disabled={app.readOnly} data-testid="edit-strips" /> Edit strips</label>{/if}
+      {#if !editor.arrange && !compactEditing}<label class="check"><input type="checkbox" bind:checked={editMode} onchange={() => { modeTouched=true;if (editMode) moveLabels = false; }} disabled={app.readOnly || !sheets} data-testid="edit-strips" /> Edit strips</label>{/if}
     {/if}
     </div>
     <div class="side-content" bind:this={sideScroll} data-testid="print-controls-scroll" role={stripEditing ? 'region' : undefined} aria-label={stripEditing ? 'Strip controls' : undefined}>
@@ -991,13 +1005,6 @@
     {/if}
     {#if !(sheets && isSheetsStyle(style) && sheetMode === 'grains' && editMode && (editor.arrange || compactEditing))}
     <h2>Print layout</h2>
-    {#if result}
-      <p class="faint small" data-testid="duplex-note">{isDesktop() && /^Win/i.test(navigator.platform) ? 'Direct print is single-sided; save a PDF for two-sided printing.' : 'Two-sided printing is chosen in the system printer dialog or printer preferences.'}</p>
-      <p class="faint small" data-testid="preview-note">Preview follows the current image tone. PDF and print include full-resolution processing.</p>
-      {#if stale}<p class="faint small">Inputs changed; make sheets again.</p>{/if}
-      <p class="faint small" data-testid="print-quality" data-ready={qualityState?.ready ?? true}>{qualityState?.error ? qualityState.error.message : qualityState?.ready || !qualityState ? 'Print quality ready' : qualityCancelled ? 'Print quality paused; export resumes it.' : 'Full resolution is prepared when you print or export PDF.'}</p>
-      {@render qualityProgress()}
-    {/if}
     {#if unreadablePrint}<p class="faint small" data-testid="unreadable-print-edits">Stored strip edits could not be read. They will be kept when saving. A new strip edit replaces them.</p>{/if}
     <div class="seg" role="radiogroup" aria-label="Style">
       <label class="check"><input type="radio" bind:group={style} value="sheets" data-testid="style-sheets" /> Print sheets</label>
@@ -1175,6 +1182,13 @@
       </div>
     {/if}
     {/if}
+    {#if result}
+      <p class="faint small" data-testid="duplex-note">{isDesktop() && /^Win/i.test(navigator.platform) ? 'Direct print is single-sided; save a PDF for two-sided printing.' : 'Two-sided printing is chosen in the system printer dialog or printer preferences.'}</p>
+      <p class="faint small" data-testid="preview-note">Preview follows the current image tone. PDF and print include full-resolution processing.</p>
+      {#if stale}<p class="faint small">Inputs changed; make sheets again.</p>{/if}
+      <p class="faint small" data-testid="print-quality" data-ready={qualityState?.ready ?? true}>{qualityState?.error ? qualityState.error.message : qualityState?.ready || !qualityState ? 'Print quality ready' : qualityCancelled ? 'Print quality paused; export resumes it.' : 'Full resolution is prepared when you print or export PDF.'}</p>
+      {@render qualityProgress()}
+    {/if}
     {/if}
     </div>
     {#if sheets && isSheetsStyle(style) && sheetMode === 'grains' && editMode && (editor.arrange || compactEditing)}
@@ -1211,7 +1225,8 @@
       </PanZoom>
       <div class="pager glass" data-ui inert={openingState.busy}>
         <button class="icon" aria-label="Previous page" title="Previous page" disabled={pageIdx === 0} onclick={() => pageIdx--}>‹</button>
-        <span class="num" aria-live="polite">{pageIdx + 1} / {result.pages.length}{pageReady ? '' : ' (preparing)'}</span>
+        <span class="num">{pageIdx + 1} / {result.pages.length}</span>
+        <span class="page-preparing faint small" role="status" style:visibility={pageReady?'hidden':'visible'}>Preparing</span>
         <button class="icon" aria-label="Next page" title="Next page" data-testid="next-page" disabled={pageIdx >= result.pages.length - 1} onclick={() => pageIdx++}>›</button>
         <button class="icon" title="Zoom out" aria-label="Zoom out" onclick={() => panzoom?.zoomBy(1 / 1.5)}>−</button>
         <button class="icon" title="Zoom in" aria-label="Zoom in" onclick={() => panzoom?.zoomBy(1.5)}>+</button>
@@ -1223,6 +1238,7 @@
 </div>
 
 <style>
+  .page-preparing { position:absolute;left:100%;margin-left:var(--space-2);white-space:nowrap; }
   .layout {
     display: grid;
     grid-template-columns: 21rem minmax(0, 1fr);

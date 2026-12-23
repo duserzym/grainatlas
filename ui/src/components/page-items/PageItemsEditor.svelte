@@ -5,6 +5,7 @@
   import { current } from '../../lib/store.svelte';
   import type { SheetPlan, SheetResult, StripEdit, StripKey } from '../../lib/core/types';
   import type { ViewPoint } from '../../lib/canvas/gestures';
+  import type {PrintGesture} from '../../lib/print-gesture';
   import { separatePage, defaultStyle, fontFamilies, itemPages, loadFonts, measurePage, type ItemsCore } from '../../lib/page-items/adapter';
   import type { PageItem, ItemPage, PrintItems, ItemOverride, Run, FieldName, TextStyle } from '../../lib/page-items/types';
   import { emptyItems, readItems, patchItems, addItem, duplicateItems, deleteItems, resetItems, resetDesign, reorder, clone } from '../../lib/page-items/model';
@@ -17,7 +18,8 @@
   import TextToolbar from './TextToolbar.svelte';
   import FieldMenu from './FieldMenu.svelte';
   import InlineText from './InlineText.svelte';
-  let { plan, result, page, controls, onbackground = () => { }, onbandpreview = () => { }, bandSelection = [], selectBands, oncommit, grainMode = false, snapping = true, busy = false }: {
+  let { plan, result, page, controls, gesture, onbackground = () => { }, onbandpreview = () => { }, bandSelection = [], selectBands, oncommit, grainMode = false, snapping = true, busy = false }: {
+      gesture?:PrintGesture;
       plan: SheetPlan;
       result: SheetResult;
       page: number;
@@ -40,7 +42,7 @@
   let draft = $state<Record<string, Partial<PageItem>>>({}), guides = $state<Guide[]>([]), box = $state<Box | null>(null);
   let inline = $state<ReturnType<typeof InlineText>>();
   let inspector: HTMLDivElement;
-  let disposed = false, sequence = 0;
+  let disposed = false, sequence = 0, measurementSequence = 0;
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let previewPage = $state.raw<ItemPage | null>(null);
   const raw = $derived(app.project?.print_items);
@@ -114,20 +116,22 @@
     untrack(() => { cancel(); inside = null; selected = []; editing = null; measured = null; livePage = null; fieldsOpen = false; });
   });
   $effect(() => {
-    const p = page, r = $state.snapshot(raw), source = $state.snapshot(plan) as typeof plan, token = ++sequence;
+    const p = page, r = $state.snapshot(raw), source = $state.snapshot(plan) as typeof plan, token = ++measurementSequence;
+    const gate=gesture,slot={};
     const rendered = itemPages(result).find(item => item.sheet === p + 1);
     const matches = JSON.stringify(result.plan.params.print_items) === JSON.stringify(r);
     untrack(() => {
       void app.core.then(async core => {
         await loadFonts(core as ItemsCore);
         const next = rendered && matches ? rendered : await measurePage(core as ItemsCore, source, r, p + 1);
-        if (disposed || token !== sequence) return;
-        measured = next;
-        if (!drag) { draft = {}; previewPage = null; }
+        if (disposed || token !== measurementSequence) return;
+        const install=()=>{if(disposed || token!==measurementSequence)return;measured=next;if(!drag){draft={};previewPage=null;}};
+        if(gate)gate.defer(slot,install);else install();
         const live = await measurePage(core as ItemsCore, source, emptyItems(readItems(r)?.template ?? source.params.template), p + 1);
-        if (!disposed && token === sequence) livePage = live;
-      }).catch(error => { if (!disposed && token === sequence) note = String(error); });
+        if (!disposed && token === measurementSequence) livePage = live;
+      }).catch(error => { if (!disposed && token === measurementSequence) note = String(error); });
     });
+    return ()=>gate?.forget(slot);
   });
   onMount(() => {
     controls.prepend(inspector);
@@ -151,7 +155,7 @@
     document.addEventListener('keydown', key, true);
     return () => { cancelAnimationFrame(toolbarFrame); window.removeEventListener('keydown', modifiers, true); window.removeEventListener('keyup', modifiers, true); window.removeEventListener('blur', clearModifiers); window.removeEventListener('wheel', scheduleToolbar); window.removeEventListener('pointermove', scheduleToolbar); window.removeEventListener('scroll', scheduleToolbar, true); window.removeEventListener('resize', scheduleToolbar); inspector.remove(); toolbarHost.remove(); document.removeEventListener('keydown', key, true); };
   });
-  onDestroy(() => { disposed = true; sequence++; clearTimeout(previewTimer); releaseBackground(); onbandpreview([], [0,0]); });
+  onDestroy(() => { disposed = true; sequence++; measurementSequence++; clearTimeout(previewTimer); releaseBackground(); onbandpreview([], [0,0]); });
   function save(next: PrintItems, actions: StripEdit[] = []) {
     if (unreadable || app.readOnly || (!actions.length && JSON.stringify(next) === JSON.stringify(data))) return;
     desired=next;
@@ -598,6 +602,7 @@
       if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
+          if(drag){cancel();return;}
           cancel();
           if (inside) {
               const container = inside;

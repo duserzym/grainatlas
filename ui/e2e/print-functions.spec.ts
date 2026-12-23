@@ -123,7 +123,8 @@ async function drag(page:Page,target:import('@playwright/test').Locator,dx:numbe
 async function freeBandPoint(target:import('@playwright/test').Locator) {
   return target.evaluate(el=>{
     const band=el.getBoundingClientRect(),key=el.closest('[data-strip]')?.getAttribute('data-strip');
-    const left=Math.max(0,band.left)+2,right=Math.min(innerWidth,band.right)-2,top=Math.max(0,band.top)+2,bottom=Math.min(innerHeight,band.bottom)-2;
+    const view=el.closest('.paper-view')!.getBoundingClientRect();
+    const left=Math.max(0,view.left,band.left)+2,right=Math.min(innerWidth,view.right,band.right)-2,top=Math.max(0,view.top,band.top)+2,bottom=Math.min(innerHeight,view.bottom,band.bottom)-2;
     const boxes=[...document.querySelectorAll('[data-testid="page-item"], [data-item-handle], [data-edge], [data-corner], [data-grain]')].map(n=>n.getBoundingClientRect()).filter(r=>r.width && r.height && r.left<right && r.right>left && r.top<bottom && r.bottom>top);
     const xs=[left,right,...boxes.flatMap(r=>[Math.max(left,r.left-2),Math.min(right,r.right+2)])].sort((a,b)=>a-b);
     const ys=[top,bottom,...boxes.flatMap(r=>[Math.max(top,r.top-2),Math.min(bottom,r.bottom+2)])].sort((a,b)=>a-b);
@@ -195,13 +196,34 @@ test('strip, grain, page, lock, crop, scale and undo families keep sharp crops',
   await action(page,'Select band',()=>clickBand(page,band));
   await action(page,'Snap',()=>page.getByTestId('layout-snap').click());
   await action(page,'Strip label',async()=>{const field=page.getByLabel('Strip label',{exact:true});await field.fill('Invented band');await field.press('Tab');});
-  await action(page,'Band drag',()=>drag(page,band,12,8));
-  await action(page,'Cancelled band drag',()=>drag(page,band,12,8,true));
-  await action(page,'Crop edge',()=>page.getByTestId('crop-edge-0').first().press('ArrowRight'));
-  await action(page,'Apply crop',()=>page.getByTestId('crop-edge-0').first().press('Enter'));
-  await action(page,'Section resize',()=>page.getByTestId('section-corner-3').first().press('ArrowRight'));
-  for(const [label,value] of [['Section scale (µm/mm)','4'],['Sample scale (µm/mm)','5']])await action(page,label,()=>number(page,label,value));
+  // A band can already touch the body edge. Move only within the actual
+  // paper body; a free pointer endpoint alone does not keep its whole band in it.
+  const body=page.locator('svg[aria-label="Strip boxes"] .body');
+  const bandDrag=async(cancel=false)=>{
+    const b=await band.boundingBox(),r=await body.boundingBox();if(!b||!r)throw Error('Missing band/body');
+    const dx=Math.max(r.x-b.x,Math.min(12,r.x+r.width-b.x-b.width));
+    const dy=Math.max(r.y-b.y,Math.min(8,r.y+r.height-b.y-b.height));
+    expect(Math.hypot(dx,dy),'the invented band has room for a real drag').toBeGreaterThan(1);
+    await drag(page,band,dx,dy,cancel);await expect(band).toHaveClass(/selected/);
+  };
+  await action(page,'Band drag',()=>bandDrag());
+  await action(page,'Cancelled band drag',()=>bandDrag(true));
+  const crop=page.locator(`[aria-label="Band handles"] [data-strip=${JSON.stringify(key)}] [data-testid="crop-edge-0"]`).first();
+  await expect(crop).toBeVisible();
+  await action(page,'Crop edge',()=>crop.press('ArrowRight'));
+  await action(page,'Apply crop',()=>crop.press('Enter'));
+  await action(page,'Section resize',()=>page.locator(`[aria-label="Band handles"] [data-strip=${JSON.stringify(key)}] [data-testid="section-corner-3"]`).press('ArrowLeft'));
+  for(const label of ['Section scale (µm/mm)','Sample scale (µm/mm)']) {
+    // Shrink from the actual scale; fixed numbers could enlarge a full-width
+    // band beyond the body and test its refusal instead of its scale control.
+    const value=Number(await page.getByLabel(label,{exact:true}).inputValue())*1.2;
+    await action(page,label,()=>number(page,label,String(value)));
+  }
   for(const name of ['Use shared scale','Automatic sample scale','Full-width bands','Band later','Row below','Re-pack the others'])await action(page,name,()=>page.getByRole('button',{name,exact:true}).click());
+  await action(page,'Room for keyboard moves',async()=>{
+    const label='Section scale (µm/mm)',value=Number(await page.getByLabel(label,{exact:true}).inputValue())*1.2;
+    await number(page,label,String(value));
+  });
   for(const key of ['ArrowRight','Shift+ArrowDown','l','l','ControlOrMeta+z','ControlOrMeta+Shift+z'])await action(page,`Band ${key}`,()=>band.press(key));
   await action(page,'Add page',()=>page.getByRole('button',{name:'Add page',exact:true}).click());
   await action(page,'Remove empty page',()=>page.getByRole('button',{name:'Remove empty page',exact:true}).click());
@@ -214,9 +236,26 @@ test('strip, grain, page, lock, crop, scale and undo families keep sharp crops',
 test('arrange transforms, selection, alignment and automatic packing retain sharp crops',async({page,context},testInfo)=>{
   test.setTimeout(300_000);await openObserved(page,context);
   await action(page,'Arrange',()=>page.getByTestId('arrange-mode').click());
+  const destination=await page.getByTestId('page-thumb').count();
   await page.getByRole('button',{name:'Add sheet',exact:true}).click();
-  const destination=await page.getByTestId('page-thumb').count()-1;
-  await page.locator('[data-testid=page-thumb][data-sheet="0"]').click();await settled(page);
+  await expect(page.getByTestId('page-thumb')).toHaveCount(destination+1);
+  await settled(page);
+  // The first sheet need not contain three pieces. Assemble three small
+  // pieces on the added sheet through the same public controls used below.
+  for(let n=0;n<3;n++) {
+    let found=false;
+    for(let source=0;source<destination;source++) {
+      await page.locator(`[data-testid=page-thumb][data-sheet="${source}"]`).click();await settled(page);
+      const pieces=page.locator('[aria-label="Piece list"]').getByRole('button');
+      if(!await pieces.count())continue;
+      await pieces.first().click();
+      await number(page,'Width (mm)','30');await expect(page.getByTestId('export-pdf')).toBeEnabled();await settled(page);
+      await page.getByLabel('Move to sheet',{exact:true}).selectOption(String(destination));await expect(page.getByTestId('export-pdf')).toBeEnabled();await settled(page);
+      found=true;break;
+    }
+    expect(found,`source for piece ${n+1}`).toBe(true);
+  }
+  await expect(page.locator('[aria-label="Piece list"]').getByRole('button')).toHaveCount(3);
   await page.evaluate(()=>{(window as any).__printFrames=[];});
   await action(page,'Choose piece',()=>page.locator('[aria-label="Piece list"]').getByRole('button').first().click());
   for(const [label,value] of [['Position x (mm)','20'],['Position y (mm)','25'],['Width (mm)','60'],['Height (mm)','30'],['Piece rotation','5'],['Piece scale','4']])await action(page,label,()=>number(page,label,value));
@@ -226,7 +265,9 @@ test('arrange transforms, selection, alignment and automatic packing retain shar
   await action(page,'Select third piece',()=>page.locator('[aria-label="Piece list"]').getByRole('button').nth(2).click({modifiers:['Shift']}));
   await action(page,'Distribute',()=>page.getByTestId('arrange-toolbar').getByRole('button',{name:'Distribute',exact:true}).click());
   await action(page,'Choose moved piece',()=>page.locator('[aria-label="Piece list"]').getByRole('button').first().click());
-  await action(page,'Move piece to sheet',()=>page.getByLabel('Move to sheet',{exact:true}).selectOption(String(destination)));
+  await action(page,'Size moved piece',()=>number(page,'Width (mm)','25'));
+  await action(page,'Move piece to sheet',()=>page.getByLabel('Move to sheet',{exact:true}).selectOption('0'));
+  await expect(page.locator('[data-testid=page-thumb][data-sheet="0"]')).toHaveAttribute('aria-current','page');
   await action(page,'Auto-arrange',()=>page.getByTestId('arrange-toolbar').getByRole('button',{name:'Auto-arrange',exact:true}).click());
   await finishObservation(page,testInfo);
 });

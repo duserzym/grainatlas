@@ -44,7 +44,7 @@ test('a thumbnail handoff keeps the old sharp main host; legacy SVG replacement 
  const host={shadowRoot:root};let releases=0,decode,decodes=0;
  class Image {async decode(){decodes++;await new Promise(resolve=>decode=resolve);}}
  const document={createElement:()=>({setAttribute(){}})};
- const run=new Function('host','src','fetch','Image','document','release',`let entry=null,alt='Page 2',ready=false,shownSrc='',shownLabel='',frame=null,mountedMarkup='',mountedScreen,cleanup;const EMPTY_PRINT_THUMBNAIL='',untrack=f=>f();let releaseMounted=release;const $effect=fn=>cleanup=fn();${effect}return {cancel:()=>cleanup(),get ready(){return ready;}};`);
+ const run=new Function('host','src','fetch','Image','document','release',`let gesture,entry=null,alt='Page 2',ready=false,shownSrc='',shownLabel='',frame=null,mountedMarkup='',mountedScreen,cleanup;const EMPTY_PRINT_THUMBNAIL='',untrack=f=>f();let releaseMounted=release;const $effect=fn=>cleanup=fn();${effect}return {cancel:()=>cleanup(),get ready(){return ready;}};`);
  const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
  const tiny=run(host,'blob:tiny',async()=>new Response('tiny',{headers:{'content-type':'image/png'}}),Image,document,()=>releases++);
  await flush();assert.deepEqual(root.shown,['old sharp page']);assert.equal(decodes,0);assert.equal(tiny.ready,false);tiny.cancel();

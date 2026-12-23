@@ -272,7 +272,7 @@
       const el = e.target as HTMLElement;
       if (el.closest('[data-page-item], [data-page-items-overlay], [data-page-item-controls]') || el.isContentEditable || view?.itemsSelected?.()) return;
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'r') { e.preventDefault(); e.stopImmediatePropagation(); edit({ op: 'rerun' }); return; }
-      if (e.key === 'Escape' && !el.closest('[data-layout-keyboard], [aria-roledescription]')) { e.preventDefault(); e.stopImmediatePropagation(); editorState.selections=[]; editorState.selection = null; editorState.splitting = false; view?.cancel(); return; }
+      if (e.key === 'Escape' && !el.closest('[data-layout-keyboard], [aria-roledescription]')) { e.preventDefault(); e.stopImmediatePropagation(); const active=view?.active(); view?.cancel(); if(!active){editorState.selections=[];editorState.selection=null;editorState.splitting=false;} return; }
       if (el.matches('input, textarea, select') || el.isContentEditable) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault(); e.stopImmediatePropagation(); if (e.shiftKey) redo(); else undo(); return;

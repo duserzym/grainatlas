@@ -11,6 +11,7 @@ const section=(start,end)=>{const a=editor.indexOf(start),b=editor.indexOf(end,a
 const stripPage=readFileSync(new URL('../components/StripPage.svelte',import.meta.url),'utf8');
 const stripSection=(start,end)=>{const a=stripPage.indexOf(start),b=stripPage.indexOf(end,a);assert.ok(a>=0&&b>a,start);return stripPage.slice(a,b);};
 const source=`
+import {PrintGesture} from '${new URL('./print-gesture.ts',import.meta.url).href}';
 import { emptyItems, patchItems, addItem, duplicateItems, clone } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { bounds, axisDelta, resizeItem, resizeSelection, snap, hitBox } from '${new URL('./page-items/geometry.ts',import.meta.url).href}';
 import { keyId, sameKey, stripBlock, moveBandSelection, snapBands, stripRefusal, sectionScale, snapGap, targetGrains, sheetRows, targetRefusal, bandRect } from '${new URL('./strip-edit.ts',import.meta.url).href}';
@@ -39,14 +40,14 @@ export function createEditor(initial,initialItems,initialBands=[], initialPlan=n
 }
 export function createStripPage(initial, initialItems) {
  const PX=6, CLICK_SLOP=4, selectionMode='bands', page=0, axis='x', snap=false, placement=true, edits=[], grains={a:[{id:'left',bbox_um:[0,0,40,80]},{id:'right',bbox_um:[60,0,100,80]}]}, bounds={};
- let pageReady=true;let plan=$state(initial), split=$state(false), selected=$state(null), selections=$state([]), drag=null, box=null;
+ const gesture=new PrintGesture();let pageCurrent=true;let plan=$state(initial), split=$state(false), selected=$state(null), selections=$state([]), drag=null, box=null;
  const strips=$derived(plan.strips), activeKeys=()=>selections.length?selections:selected?[selected]:[];
  const select=key=>selected=key, selectMany=keys=>{selections=keys;selected=keys[0]??null;};
  const itemEditor=createEditor({version:1,template:'strip',all:{},sheets:{},added:[]},initialItems,[],initial,selectMany);
  const scale=s=>sectionScale(plan,s,[]), commands=[],edit=op=>commands.push(op),cancelSplit=()=>split=false,announce=()=>{};
  ${stripSection('  function setBands(', '  function update(')}
  ${stripSection('  function update(', '  function previewScale(')}
- return {set ready(value){pageReady=value;},itemEditor,press:pressPage,release:p=>itemEditor.active()?itemEditor.release(p):release(p),set split(value){split=value;},get commands(){return commands;},get selection(){return selected;},get plan(){return plan;},set plan(value){plan=value;}};
+ return {set current(value){pageCurrent=value;},itemEditor,press:pressPage,release:releasePage,set split(value){split=value;},get commands(){return commands;},get selection(){return selected;},get plan(){return plan;},set plan(value){plan=value;}};
 }`;
 const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText;
 const compiled=compileModule(js,{filename:'page-items-events.svelte.ts',generate:'client'}).js.code.replaceAll("'svelte/internal/client'",JSON.stringify(import.meta.resolve('svelte/internal/client')));
@@ -160,7 +161,7 @@ test('browser split sequence routes past mixed items, selects the whole strip on
  const c=createStripPage(initial,[added]);
  const at=(split)=>({x:14.25*6,y:49.6*6,ev:{type:'pointerup',clientX:120,clientY:300,target:{getAttribute:()=>null,closest:q=>q==='[data-strip]'?{getAttribute:()=>JSON.stringify(['a','band',0])}:q==='[data-band]'?{getAttribute:()=>JSON.stringify(['a','band',split])}:null}}});
  // A held old picture is never a target for the new page's coordinates.
- c.ready=false;assert.equal(c.press(at(0)),true);assert.equal(c.selection,null);assert.deepEqual(c.commands,[]);c.ready=true;
+ c.current=false;assert.equal(c.press(at(0)),true);assert.equal(c.selection,null);assert.deepEqual(c.commands,[]);c.current=true;
  // selectFirst clicks the strip label; Split then clicks the first band centre.
  c.press(at(0));c.release(at(0));assert.deepEqual(c.selection,key);
  c.split=true;c.press(at(0));assert.equal(c.itemEditor.active(),false);c.release(at(0));

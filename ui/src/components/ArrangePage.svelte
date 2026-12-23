@@ -2,7 +2,9 @@
   import PrintPage from './PrintPage.svelte';
   import type {PrintPageFrame} from '../lib/print-page-frame';
   import type {PrintScreen} from '../lib/print-screen';
-  import {untrack} from 'svelte';
+  import {onDestroy,tick,untrack} from 'svelte';
+  import {releasePicture} from '../lib/print-picture';
+  import {PrintGesture} from '../lib/print-gesture';
   import { screenPage } from '../lib/print-page-urls';
   import { bindScreenImages } from '../lib/print-screen-images';
   import PanZoom from '../lib/canvas/PanZoom.svelte';
@@ -17,19 +19,41 @@
     undo:()=>void;redo:()=>void;canUndo:boolean;canRedo:boolean;automatic:()=>void;
   }=$props();
   let paper = $state<SVGSVGElement>();
+  const gesture=new PrintGesture();
+  let releasePrepared=()=>{};
+  onDestroy(()=>releasePrepared());
   let prepared=$state.raw<{svg:string;source:string;page:number;plan:SheetPlan;owner?:PrintScreen}|null>(null);
   $effect(() => {
     const source=pages[page],index=page,layout=plan,owner=screen ?? screenPage(urls[page])?.screen;
     if(!source)return;
-    const install=(svg:string)=>{prepared={svg,source,page:index,plan:layout,owner};if(owner)untrack(()=>pageFrame?.remember(`<style>:host{display:block}svg{display:block;width:100%;height:100%}</style>${svg}`,owner,`Page ${index+1}`));};
+    const slot={};let cancelled=false,releasePending=()=>{};
+    const install=(svg:string)=>{
+      // Decoded replacements waiting for pointerup are live frame references,
+      // so memory pressure cannot evict their pictures before the DOM binds them.
+      releasePending();
+      const pictures=[...new Set(svg.match(/grainatlas-(?:band|frame):\d+/g))].flatMap(key=>owner?.retain?.(key) ?? []);
+      const release=()=>pictures.forEach(releasePicture);releasePending=release;
+      gesture.defer(slot,()=>{
+        if(cancelled)return;
+        const previous=releasePrepared;releasePrepared=release;releasePending=()=>{};
+        prepared={svg,source,page:index,plan:layout,owner};
+        if(owner)untrack(()=>pageFrame?.remember(`<style>:host{display:block}svg{display:block;width:100%;height:100%}</style>${svg}`,owner,`Page ${index+1}`));
+        void tick().then(previous);
+      });
+    };
+    const cleanup=()=>{cancelled=true;gesture.forget(slot);releasePending();};
+    // Mode changes can use the already sharp page immediately, even while its
+    // new labels/handle are pending. A different page never supplies hit targets.
+    const retained=untrack(()=>!prepared && pageFrame?.read(`Page ${index+1}`,owner));
+    if(retained)prepared={svg:retained,source:'',page:index,plan:layout,owner};
     const cached=owner?.resolved(source);
-    if(cached!==undefined){install(cached);return;}
-    if(!owner){if(!/grainatlas-(band|frame):|data-print-deferred-sheet=/.test(source))install(source);return;}
-    let cancelled=false;
+    if(cached!==undefined){install(cached);return cleanup;}
+    if(!owner){if(!/grainatlas-(band|frame):|data-print-deferred-sheet=/.test(source))install(source);return cleanup;}
     void owner.complete(source).then(svg=>{if(!cancelled)install(svg);}).catch(error=>{if(!cancelled)owner.fail(error);});
-    return ()=>{cancelled=true;};
+    return cleanup;
   });
   const pageReady=$derived(prepared?.source===pages[page] && prepared?.plan===plan);
+  const pageCurrent=$derived(prepared?.page===page);
   $effect(() => {
     // Rebind after page/transform markup changes; pixel arrivals never rebuild it.
     svg;
@@ -42,14 +66,13 @@
   let hint=$state('');
   let guides=$state<Guide[]>([]);
   let preview=$state<PiecePlacement[]>([]);
-  type Drag={ start:Point; current:Point; screen:Point; strips:SheetStrip[]; corner?:number; box:boolean; moved:boolean; add:boolean };
+  type Drag={ plan:SheetPlan; page:number; start:Point; current:Point; screen:Point; strips:SheetStrip[]; corner?:number; box:boolean; moved:boolean; add:boolean };
   let drag=$state<Drag|null>(null);
-  const strips=$derived(plan.strips.filter(s=>!s.hidden&&s.sheet===page));
   const displayedStrips=$derived.by(()=>{const frame=prepared;return frame?.plan.strips.filter(s=>!s.hidden&&s.sheet===frame.page) ?? [];});
   const selected=$derived(chosen(plan,selections).filter(s=>s.sheet===page));
   const labels=$derived(pieceLabels(plan.strips));
   const selectionLabel=$derived(selected.length===1?labels.get(keyId(selected[0].key))??'':`${selected.length} pieces selected`);
-  const shown=$derived.by(()=>{const ps=new Map((pageReady?preview:[]).map(p=>[keyId(p.strip),p]));return displayedStrips.map(s=>{const p=ps.get(keyId(s.key));return p?placed(s,p):s;});});
+  const shown=$derived.by(()=>{const ps=new Map((pageCurrent?preview:[]).map(p=>[keyId(p.strip),p]));return displayedStrips.map(s=>{const p=ps.get(keyId(s.key));return p?placed(s,p):s;});});
   const group=$derived(groupRect(shown.filter(s=>selections.some(k=>sameKey(k,s.key)))));
   // Keep the renderer's exact imagery, labels, reference circles and geometry.
   const svg=$derived.by(()=>{
@@ -58,11 +81,14 @@
     for(const g of doc.querySelectorAll('g[data-piece]')) { pieces[g.getAttribute('data-piece')!]=g.innerHTML; g.remove(); }
     return {header:doc.documentElement.innerHTML,pieces};
   });
-  export function cancel(){drag=null;preview=[];guides=[];}
+  export function active(){return gesture.active;}
+  export function cancel(){drag=null;preview=[];guides=[];gesture.end();}
+  function pressPage(p:ViewPoint){if(!pageCurrent)return true;gesture.begin();return press(p);}
   function press(p:ViewPoint){
     hint=''; const at:Point=[p.x/PX,p.y/PX];
+    const layout=prepared!.plan,index=prepared!.page;
     const el=(p.ev.target as Element).closest('[data-strip]');
-    const s=strips.find(s=>keyId(s.key)===el?.getAttribute('data-strip'));
+    const s=displayedStrips.find(s=>keyId(s.key)===el?.getAttribute('data-strip'));
     const handle=(p.ev.target as Element).getAttribute('data-corner');
     let keys=selections;
     if(s){
@@ -70,7 +96,7 @@
       else if(!keys.some(k=>sameKey(k,s.key))) keys=[s.key];
       select(keys);
     }else if(handle===null&&!p.ev.shiftKey){keys=[];select([]);}
-    drag={start:at,current:at,screen:[p.ev.clientX,p.ev.clientY],strips:chosen(plan,keys).filter(s=>s.sheet===page),corner:handle===null?undefined:Number(handle),box:!s&&handle===null,moved:false,add:p.ev.shiftKey};
+    drag={plan:layout,page:index,start:at,current:at,screen:[p.ev.clientX,p.ev.clientY],strips:chosen(layout,keys).filter(s=>s.sheet===index),corner:handle===null?undefined:Number(handle),box:!s&&handle===null,moved:false,add:p.ev.shiftKey};
     return true;
   }
   function update(p:ViewPoint){
@@ -86,10 +112,10 @@
       preview=groupScale(drag.strips,factor,anchor);guides=[];
     }else{
       preview=groupMove(drag.strips,[dx,dy]);
-      if(snap&&!p.ev.altKey){const snapped=snapGroup(plan,drag.strips.map((s,i)=>placed(s,preview[i])));guides=snapped.guides;preview=preview.map(p=>({...p,origin_mm:[p.origin_mm[0]+snapped.delta[0],p.origin_mm[1]+snapped.delta[1]]}));}else guides=[];
+      if(snap&&!p.ev.altKey){const snapped=snapGroup(drag.plan,drag.strips.map((s,i)=>placed(s,preview[i])));guides=snapped.guides;preview=preview.map(p=>({...p,origin_mm:[p.origin_mm[0]+snapped.delta[0],p.origin_mm[1]+snapped.delta[1]]}));}else guides=[];
     }
     const moving=drag.strips.map((s,i)=>placed(s,preview[i]));
-    const correction=clampGroup(moving,plan.sheet_bodies[page].body_rect_mm);
+    const correction=clampGroup(moving,drag.plan.sheet_bodies[drag.page].body_rect_mm);
     if(correction[1]>0) hint='Pieces stay below the header';
     preview=preview.map(p=>({...p,origin_mm:[p.origin_mm[0]+correction[0],p.origin_mm[1]+correction[1]]}));
   }
@@ -99,13 +125,13 @@
     update(p);const d=drag;
     if(d.box&&d.moved){
       const box:[number,number,number,number]=[Math.min(d.start[0],d.current[0]),Math.min(d.start[1],d.current[1]),Math.max(d.start[0],d.current[0]),Math.max(d.start[1],d.current[1])];
-      const keys=strips.filter(s=>intersects(box,pieceRect(s))||contains(box,pieceRect(s))).map(s=>s.key);
+      const keys=d.plan.strips.filter(s=>!s.hidden&&s.sheet===d.page&&(intersects(box,pieceRect(s))||contains(box,pieceRect(s)))).map(s=>s.key);
       select(d.add?[...selections,...keys.filter(k=>!selections.some(a=>sameKey(a,k)))]:keys);
     }else if(d.moved&&preview.length){
       const thumb=document.elementFromPoint(p.ev.clientX,p.ev.clientY)?.closest('[data-sheet]');
       if(thumb){const dest=Number(thumb.getAttribute('data-sheet'));const moving=d.strips.map((s,i)=>placed(s,preview[i])),r=groupRect(moving);
-        const taken=plan.strips.filter(s=>!s.hidden&&s.sheet===dest&&!d.strips.some(a=>sameKey(a.key,s.key))).map(pieceRect);
-        const at=firstFreePlace(plan.sheet_bodies[dest].body_rect_mm,[r[2]-r[0],r[3]-r[1]],taken);
+        const taken=d.plan.strips.filter(s=>!s.hidden&&s.sheet===dest&&!d.strips.some(a=>sameKey(a.key,s.key))).map(pieceRect);
+        const at=firstFreePlace(d.plan.sheet_bodies[dest].body_rect_mm,[r[2]-r[0],r[3]-r[1]],taken);
         if(at)edit({op:'transform',pieces:groupMove(moving,[at[0]-r[0],at[1]-r[1]]).map(p=>({...p,sheet:dest}))},dest);
         else hint='No room on that sheet';
       }else edit({op:'transform',pieces:preview});
@@ -116,7 +142,7 @@
 </script>
 
 <div class="arrange-view">
-  <div class="toolbar glass" data-testid="arrange-toolbar" data-ui inert={!pageReady}>
+  <div class="toolbar glass" data-testid="arrange-toolbar" data-ui inert={!pageCurrent}>
     <div class="row">
       <button onclick={autoArrange}>Auto-arrange</button><select aria-label="Auto-arrange scope" bind:value={scope}><option value="all">All pieces</option><option value="selected">Selected</option><option value="unselected">Unselected</option></select>
       <button aria-pressed={snap} onclick={()=>setSnap(!snap)}>Snap {snap?'on':'off'}</button>
@@ -130,7 +156,8 @@
   <div class="workspace">
     <nav class="thumbs" aria-label="Print pages" data-ui>{#each urls as url,i}<button data-testid="page-thumb" data-sheet={i} aria-label="Page {i+1}" aria-current={page===i?'page':undefined} onclick={()=>{page=i;select([]);}}><PrintPage src={url} alt="" class="thumbnail"/><span>{i+1}</span></button>{/each}</nav>
     <div class="paper-view">
-      <PanZoom bind:this={view} w={plan.paper_mm[0]*PX} h={plan.paper_mm[1]*PX} fitKey={plan.paper_mm.join(',')} label="Arrange pieces" gestures={{onpress:p=>pageReady?press(p):true,ondrag:p=>{if(pageReady)update(p);},onrelease:p=>{if(pageReady)release(p);},oncancel:cancel,canNudge:()=>false}}>
+      {#if !pageCurrent}<p class="hint glass small" role="status">Preparing Page {page+1}</p>{/if}
+      <PanZoom bind:this={view} w={plan.paper_mm[0]*PX} h={plan.paper_mm[1]*PX} fitKey={plan.paper_mm.join(',')} label="Arrange pieces" gestures={{onpress:pressPage,ondrag:update,onrelease:release,oncancel:cancel,canNudge:()=>false}}>
         {#if prepared}
         <svg bind:this={paper} data-testid="page" data-print-ready={pageReady} aria-busy={!pageReady} width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} viewBox={`0 0 ${prepared.plan.paper_mm.join(' ')}`} xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, sans-serif" aria-label={pageReady?`Page ${page+1}`:`Page ${prepared.page+1}; preparing Page ${page+1}`}>
           {@html svg.header}
@@ -140,7 +167,7 @@
             {@const r=pieceRect(s)}
             <rect data-strip={keyId(s.key)} data-testid="strip-block" class="block" class:selected={selections.some(k=>sameKey(k,s.key))} x={r[0]} y={r[1]} width={r[2]-r[0]} height={r[3]-r[1]}/>
           {/each}
-          {#if pageReady && selected.length}
+          {#if pageCurrent && selected.length}
             {@const labelWidth=Math.min(plan.paper_mm[0]-8,selectionLabel.length*1.5+4)}
             {@const labelX=Math.max(4,Math.min(group[0],plan.paper_mm[0]-labelWidth-4))}
             <g class="selection-readout" data-testid="piece-selection-readout" transform={`translate(${labelX} ${Math.max(1,group[1]-7)})`}>
@@ -158,6 +185,7 @@
         {/if}
       </PanZoom>
       <div class="tools glass" data-ui><button aria-label="Zoom out" title="Zoom out" onclick={()=>view.zoomBy(1/1.5)}>−</button><button aria-label="Zoom in" title="Zoom in" onclick={()=>view.zoomBy(1.5)}>+</button><button onclick={()=>view.fitAll()} title="Fit" aria-label="Fit">Fit</button><span class="small">{page+1} / {urls.length}{pageReady?'':' (preparing)'}</span></div>
+      {#if pageCurrent && !displayedStrips.length && !hint}<p class="hint glass small" data-testid="empty-page-offer">This page is empty. Move a piece here.</p>{/if}
       {#if hint}<p class="hint glass small" role="status">{hint}</p>{/if}
     </div>
   </div>

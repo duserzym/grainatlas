@@ -83,6 +83,7 @@ export interface CachedPrint {
   sheets: SheetResult | null; whole: WholeResult | null; result: LayoutResult | null;
   automaticPlan: SheetPlan | null; history: StripHistory; savedDrops: DroppedEdit[];
   pageIdx: number; editMode: boolean; editor: PrintEditorState; urls: string[];
+  compactEditing?: boolean; modeTouched?: boolean;
 }
 export const printCache = new PrintLRU<CachedPrint>(2, 96 * 1024 * 1024, entry => {
   entry.quality?.release(); entry.screen?.release();

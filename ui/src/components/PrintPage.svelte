@@ -2,15 +2,16 @@
   import {isCancellation} from '../lib/cancellation';
   import {onDestroy,untrack} from 'svelte';
   import type {PrintScreen} from '../lib/print-screen';
+  import type {PrintGesture} from '../lib/print-gesture';
   import type {PrintPageFrame} from '../lib/print-page-frame';
   import { bindScreenImages } from '../lib/print-screen-images';
   import { screenPage } from '../lib/print-page-urls';
   import {EMPTY_PRINT_THUMBNAIL} from '../lib/print-opening-pages';
-  let { src, width, height, alt = '', frame, onready=()=>{}, class: className = '', ...attributes }: {src: string; width?: number; height?: number; alt?: string; frame?:PrintPageFrame; onready?:(ready:boolean)=>void; class?: string; [key: string]: unknown} = $props();
+  let { src, width, height, alt = '', frame, gesture, ondisplay=()=>{}, onready=()=>{}, class: className = '', ...attributes }: {src: string; width?: number; height?: number; alt?: string; frame?:PrintPageFrame; gesture?:PrintGesture; ondisplay?:(label:string)=>void; onready?:(ready:boolean)=>void; class?: string; [key: string]: unknown} = $props();
   let host = $state<HTMLDivElement>();
   let ready = $state(false),shownSrc=$state(''),shownLabel=$state('');
   const settled=$derived(ready && shownSrc===src && shownLabel===alt);
-  $effect(()=>onready(settled));
+  $effect(()=>{onready(settled);ondisplay(shownLabel);});
   const label=$derived(!settled && shownLabel && shownLabel!==alt ? `${shownLabel}; preparing ${alt}` : alt);
   const entry = $derived(screenPage(src));
   const aspect = $derived(entry?.svg.match(/viewBox=["']\s*0\s+0\s+([\d.]+)\s+([\d.]+)/)?.slice(1).join(' / '));
@@ -23,6 +24,9 @@
     // between page thumbnails and allows shared blob image references.
     const root = host.shadowRoot ?? host.attachShadow({mode:'open'});
     const requestedSrc=src,requestedLabel=alt;
+    const gate=gesture,slot={};
+    const swap=(install:()=>void)=>gate ? gate.defer(slot,()=>{if(!cancelled)install();}) : install();
+    let releaseStaged:()=>void=()=>{};
     ready=false;
     if(!root.childNodes.length && alt) {
       const retained=untrack(()=>frame?.mount(root));
@@ -44,12 +48,12 @@
         const image=new Image();image.alt=alt;image.src=src;await image.decode();
         if(cancelled)return;
         const style=document.createElement('style');style.textContent=':host{display:block}img{width:100%;height:100%;display:block}';
-        root.replaceChildren(style,image);releaseMounted();releaseMounted=()=>{};mountedMarkup='';mountedScreen=undefined;committed();
+        swap(()=>{root.replaceChildren(style,image);releaseMounted();releaseMounted=()=>{};mountedMarkup='';mountedScreen=undefined;committed();});
       })().catch(error=>{
         if(cancelled || isCancellation(error))return;
         const notice=document.createElement('p');notice.setAttribute('role','alert');notice.textContent=`Print page could not load: ${error instanceof Error ? error.message : String(error)}`;root.append(notice);
       });
-      return ()=>{cancelled=true;controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));};
+      return ()=>{cancelled=true;gate?.forget(slot);controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));};
     }
     // Build offscreen. The last decoded page stays mounted until this entire
     // replacement is ready, including images, labels and fonts.
@@ -66,14 +70,18 @@
       // A deferred handle becoming a labelled handle is the same frame. Keep
       // its DOM and subscriptions instead of parsing/binding it a second time.
       if(markup===mountedMarkup && entry.screen===mountedScreen){committed();return;}
+      releaseStaged();
       staged.innerHTML=markup;
       const release=bindScreenImages(staged,entry.screen);
-      if(cancelled){release();return;}
-      root.replaceChildren(...staged.childNodes);
-      releaseMounted();releaseMounted=release;
-      mountedMarkup=markup;mountedScreen=entry.screen;
-      if(sharp)untrack(()=>frame?.remember(markup,entry.screen,requestedLabel));
-      committed();
+      releaseStaged=release;
+      swap(()=>{
+        root.replaceChildren(...staged.childNodes);
+        releaseMounted();releaseMounted=release;
+        releaseStaged=()=>{};
+        mountedMarkup=markup;mountedScreen=entry.screen;
+        if(sharp)untrack(()=>frame?.remember(markup,entry.screen,requestedLabel));
+        committed();
+      });
     };
     const show=()=>{
       const cached=entry.screen.resolved(entry.svg,pixels);
@@ -97,7 +105,7 @@
       },32);
     };
     window.addEventListener('print-viewport',sharpen);
-    return ()=>{cancelled=true;observer.disconnect();clearTimeout(viewportTimer);window.removeEventListener('print-viewport',sharpen);};
+    return ()=>{cancelled=true;gate?.forget(slot);releaseStaged();observer.disconnect();clearTimeout(viewportTimer);window.removeEventListener('print-viewport',sharpen);};
   });
 </script>
 <div {...{alt:label}} bind:this={host} data-print-ready={settled} aria-busy={!settled} class={className} role={alt ? 'img' : undefined} aria-label={label || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>

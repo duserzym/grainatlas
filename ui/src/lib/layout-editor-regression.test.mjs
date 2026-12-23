@@ -28,6 +28,7 @@ const section = (text, start, end) => {
   return text.slice(at, to);
 };
 const imports = `
+import {PrintGesture} from '${new URL('./print-gesture.ts',import.meta.url).href}';
 import {LatestPrintValue} from '${new URL('./print-latest.ts',import.meta.url).href}';
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { measuredFullWidthBands, bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM, ownsLayoutKeys, historyPage, emptyPages, proposeLayoutEdits, makePrintEdits, readPrintEdits, storePrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
@@ -60,6 +61,7 @@ export function createEditor(app, base, render, lazyFrames=false) {
 }
 export function createPage(plan, edit, selectionMode='grains', initialPage=0, snapping=false) {
   const PX=6, grains={a:[{id:'g1',bbox_um:[0,0,10,10]},{id:'g2',bbox_um:[20,0,30,10]}]}, bounds={}, edits=[], split=false, axis='x', snap=snapping, placement=true;
+  const gesture=new PrintGesture();let itemEditor;
   let page=$state(initialPage), selected=$state(null), selections=$state([]), grainSelection=$state([]), panzoom;
   const select=key=>{selected=key;}, selectMany=keys=>{selections=keys;selected=keys[0]??null;};
   let message=''; const announce=text=>message=text, cancelSplit=()=>{};
