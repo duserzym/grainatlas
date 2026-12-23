@@ -73,8 +73,10 @@ export class TauriCore implements Core {
   }
 
   private workQueue=new CoreWorkQueue();
-  private call<T = unknown>(cmd: string, args: InvokeArgs = {}, idle = cmd === 'load_bundle_area'): Promise<T> {
-    return this.workQueue.run(()=>tauriInvoke<T>(cmd, STATELESS.has(cmd) ? args : { ...(args as Record<string, unknown>), tab: this.tab }),idle);
+  prioritizePrint() {return this.workQueue.reserveForeground();}
+  requirePrintArea(area:string) {return this.workQueue.allowDependency(`area:${area}`);}
+  private call<T = unknown>(cmd: string, args: InvokeArgs = {}, idle = (cmd === 'load_bundle_area' || cmd === 'ownership' || cmd === 'print_band_image')): Promise<T> {
+    return this.workQueue.run(()=>tauriInvoke<T>(cmd, STATELESS.has(cmd) ? args : { ...(args as Record<string, unknown>), tab: this.tab }),idle,cmd==='load_bundle_area'?`area:${(args as {areaId:string}).areaId}`:undefined);
   }
 
   async openFiles(_name: string, _files: PackageFile[]): Promise<OpenResult> {
@@ -329,7 +331,7 @@ export class TauriCore implements Core {
     return this.printResult('print_whole', { params: JSON.stringify(params), tone: JSON.stringify(tone) });
   }
 
-  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { return nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args), plan, data, sheet); }
+  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number, idle=false): Promise<import('../page-items/types').ItemPage | null> { return nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args,idle), plan, data, sheet); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { return nativeFonts((op,args)=>this.call<string | ArrayBuffer>(op,args)); }
   private printFrames = new PrintFrameMerge();
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, page?: number): Promise<SheetResult> {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {mountBandPicture} from '../lib/print-band-picture';
   import type {PrintScreen} from '../lib/print-screen';
   import {PrintGesture} from '../lib/print-gesture';
   import type {PrintPageFrame} from '../lib/print-page-frame';
@@ -19,13 +20,13 @@
   import { CLICK_SLOP, type ViewPoint } from '../lib/canvas/gestures';
   import type { Grain, SheetBand, SheetRect, StripKey } from '../lib/core/types';
   import { bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM } from '../lib/strip-edit';
-  let { viewportKey = '', onfit = (_key: string) => {}, onready = (_ready: boolean) => {}, pageFrame, screen, itemResult:requestedResult, itemControls, commitItems, itemBusy=false, placement = true, selectionMode = 'bands', announce = () => {}, edits = [], grainSelection = $bindable([]), onremove = () => {}, plan:requestedPlan, urls, page = $bindable(0), selected, select, edit, images, grains, bounds, split, axis, cancelSplit, arrange = false, pages = [], selections = [], selectMany, snap = true, setSnap = () => {}, undo = () => {}, redo = () => {}, canUndo = false, canRedo = false, automatic = () => {} }: {
+  let { viewportKey = '', onfit = (_key: string) => {}, onready = (_ready: boolean) => {}, pageFrame, screen, itemResult:requestedResult, itemControls, commitItems, itemBusy=false, placement = true, selectionMode = 'bands', announce = () => {}, edits = [], grainSelection = $bindable([]), onremove = () => {}, plan:requestedPlan, urls, page = $bindable(0), selected, select, edit, images, pictures = new Map<string,HTMLImageElement>(), grains, bounds, split, axis, cancelSplit, arrange = false, pages = [], selections = [], selectMany, snap = true, setSnap = () => {}, undo = () => {}, redo = () => {}, canUndo = false, canRedo = false, automatic = () => {} }: {
     viewportKey?:string; onfit?:(key:string)=>void; onready?:(ready:boolean)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null; itemResult?: SheetResult; itemControls?: HTMLElement; commitItems?:(data:PrintItems,actions?:StripEdit[])=>Promise<void>; itemBusy?:boolean;
     placement?: boolean; selectionMode?: 'grains' | 'bands'; announce?: (message: string) => void; edits?: StripEdit[]; grainSelection?: GrainSelection[]; onremove?: (sheet: number) => void;
     arrange?: boolean; pages?: string[]; selections?: StripKey[]; selectMany?: (keys: StripKey[]) => void; snap?: boolean; setSnap?: (v: boolean) => void;
     undo?: () => void; redo?: () => void; canUndo?: boolean; canRedo?: boolean; automatic?: () => void;
     plan: SheetPlan; urls: string[]; page?: number; selected: StripKey | null; select: (key: StripKey | null) => void; edit: (e: LayoutAction, destination?: number, group?: string, delta?: [number, number]) => void;
-    images: Record<string, string>; grains: Record<string, Grain[]>; bounds: Record<string, SheetRect>; split: boolean; axis: 'x' | 'y'; cancelSplit: () => void;
+    pictures?:Map<string,HTMLImageElement>; images: Record<string, string>; grains: Record<string, Grain[]>; bounds: Record<string, SheetRect>; split: boolean; axis: 'x' | 'y'; cancelSplit: () => void;
   } = $props();
   export function pageItemStatus() { return itemEditor?.status() ?? ''; }
   let itemEditor = $state<ReturnType<typeof PageItemsEditor>>();
@@ -273,19 +274,17 @@
     {/if}
     <PanZoom layoutKey={viewportKey} onfit={fitted} bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={plan.paper_mm.join(',')} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: releasePage, oncancel: cancel, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => pageCurrent && (itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]')) }}>
       <PrintPage {viewportReady} frame={pageFrame} {gesture} onready={v=>pageReady=v} ondisplay={v=>displayedPage=v} class="page" src={itemBackground && itemBackground.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
-      {#if drag?.moved && !drag.selectedGrains && !split && drag.strip.bands.every(b=>images[bandImageKey(b)])}
+      {#if drag?.moved && !drag.selectedGrains && !split && drag.strip.bands.every(b=>pictures.has(images[bandImageKey(b)]))}
         {@const old = stripBlock(drag.strip)}
         <div class="erase" style={rectStyle(old)}></div>
         {#each drag.strip.bands as band}
           {@const r = bandRect({ ...drag.strip, origin_mm: drag.origin }, band, previewScale(drag!.strip))}
           {@const crop = drag.band && sameKey(drag.band.key, band.key) && drag.rect ? drag.rect : band.mosaic_rect_um}
           {@const cr: SheetRect = [r[0] + (crop[0] - band.mosaic_rect_um[0]) / scale(drag!.strip), r[1] + (crop[1] - band.mosaic_rect_um[1]) / scale(drag!.strip), r[0] + (crop[2] - band.mosaic_rect_um[0]) / scale(drag!.strip), r[1] + (crop[3] - band.mosaic_rect_um[1]) / scale(drag!.strip)]}
-          <div class="band-preview" style={rectStyle(cr)}>
-            <img src={images[bandImageKey(band)]} alt="" style={`position:absolute;left:${(r[0] - cr[0]) * PX}px;top:${(r[1] - cr[1]) * PX}px;width:${(r[2] - r[0]) * PX}px;height:${(r[3] - r[1]) * PX}px`} />
-          </div>
+          <div class="band-preview" style={rectStyle(cr)} use:mountBandPicture={{picture:pictures.get(images[bandImageKey(band)])!,style:`position:absolute;left:${(r[0] - cr[0]) * PX}px;top:${(r[1] - cr[1]) * PX}px;width:${(r[2] - r[0]) * PX}px;height:${(r[3] - r[1]) * PX}px`}}></div>
         {/each}
       {/if}
-      {#each strips.filter(s=>itemBandPreview.keys.some(k=>sameKey(k,s.key)) && s.bands.every(b=>images[bandImageKey(b)])) as s (keyId(s.key))}
+      {#each strips.filter(s=>itemBandPreview.keys.some(k=>sameKey(k,s.key)) && s.bands.every(b=>pictures.has(images[bandImageKey(b)]))) as s (keyId(s.key))}
         <div class="erase" style={rectStyle(stripBlock(s))}></div>
         {#each s.bands as band}
           {@const original=stripBlock(s)}
@@ -293,7 +292,7 @@
           {@const ratio=target?target.w/(original[2]-original[0]):1}
           {@const br=bandRect(s,band,scale(s))}
           {@const r:[number,number,number,number]=target?[target.x+(br[0]-original[0])*ratio,target.y+(br[1]-original[1])*ratio,target.x+(br[2]-original[0])*ratio,target.y+(br[3]-original[1])*ratio]:[br[0]+itemBandPreview.delta[0],br[1]+itemBandPreview.delta[1],br[2]+itemBandPreview.delta[0],br[3]+itemBandPreview.delta[1]]}
-          <div class="band-preview" style={rectStyle(r)}><img src={images[bandImageKey(band)]} alt="" style="width:100%;height:100%"/></div>
+          <div class="band-preview" style={rectStyle(r)} use:mountBandPicture={{picture:pictures.get(images[bandImageKey(band)])!,style:'width:100%;height:100%'}}></div>
         {/each}
       {/each}
       <svg class="overlay" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} viewBox={`0 0 ${plan.paper_mm.join(' ')}`} aria-label="Strip boxes">

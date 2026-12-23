@@ -46,6 +46,7 @@
   let stripControls = $state<ReturnType<typeof StripControls>>();
   export function confirmAutomatic() { stripControls?.confirmAutomatic(); }
   let disposed = false;
+  const bandPictures=new Map<string,HTMLImageElement>();
   const cache = new Map<string, Promise<string>>();
   const selected = $derived(result.plan.strips.find(s => editorState.selection && sameKey(s.key, editorState.selection)));
   const count = $derived.by(() => { void revision; return history.count + storedDropped; });
@@ -82,7 +83,7 @@
       const rect = $state.snapshot(band.mosaic_rect_um) as SheetRect;
       const promise = app.core.then(core => core.printBandImage(band.key.area, rect, tones)).then(async bytes => {
         const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
-        try {const image=new Image();image.src=url;await image.decode();} catch(error) {URL.revokeObjectURL(url);throw error;}
+        try {const image=new Image();image.src=url;await image.decode();if(!disposed)bandPictures.set(url,image);} catch(error) {URL.revokeObjectURL(url);throw error;}
         if (disposed) URL.revokeObjectURL(url); else images = { ...images, [key]: url };
         return url;
       });
@@ -90,7 +91,7 @@
       promise.catch(e => { cache.delete(key); if (!disposed) app.error = String(e); });
     }
   });
-  onDestroy(() => { disposed = true; onpending(false); for (const url of Object.values(images)) URL.revokeObjectURL(url); });
+  onDestroy(() => { disposed = true;bandPictures.clear(); onpending(false); for (const url of Object.values(images)) URL.revokeObjectURL(url); });
 
   export function setPageDesign(data:PrintItems):Promise<void> {
     if(app.readOnly || unsupportedDesign)return Promise.resolve();
@@ -118,6 +119,9 @@
     if (s) page = s.sheet;
   }
   let queue: Promise<void> = Promise.resolve();
+  let refusal = $state('');
+  let refusalSequence = $state(0);
+  function refuse(reason:string) {refusal=reason;refusalSequence++;onrefused(reason);announce(reason);}
   function renderJob(core: Core, task: Promise<SheetResult>) {
     void task.then(r=>{if(disposed && r?.job_id) void core.printTask(r.job_id,'cancel').catch(()=>{});},()=>{});
     return task;
@@ -131,7 +135,7 @@
   function updatePending() { busy = queued > 0 || itemsPending || viewPending; if (!disposed) onpending(busy); }
   function ready(value: boolean) { viewPending = !value; updatePending(); }
   function enqueue(task: () => Promise<void>) {
-    queued++;
+    refusal='';queued++;
     updatePending();
     queue = queue.then(() => disposed ? undefined : task()).catch(e => { announce(String(e)); app.error = String(e); }).finally(async () => { await tick(); queued--; updatePending(); });
   }
@@ -163,7 +167,7 @@
       const beforeEmpty = new Set(emptyPages(result.plan));
       const proposed = await proposeLayoutEdits(result.plan, history.edits, actions, candidate => replay(candidate, candidate.length === history.edits.length ? page : destination ?? page));
       if (!proposed || disposed) return;
-      if ('refused' in proposed) { if (proposed.result) onresult(proposed.result); lastGroup = ''; onrefused(proposed.refused); announce(proposed.refused); return; }
+      if ('refused' in proposed) { if (proposed.result) onresult(proposed.result); lastGroup = ''; refuse(proposed.refused); return; }
       const { edits, result: r } = proposed;
       if (!group || group !== lastGroup || actionTime - lastEditTime > 400) app.checkpoint();
       lastGroup = group; lastEditTime = actionTime;
@@ -180,7 +184,7 @@
   function fitBands(keys: StripKey[], gap: number, destination: number) {
     edit(() => measuredFullWidthBands(result.plan, keys, gap, async actions => {
       const r = await replay([...history.edits, ...actions], destination);
-      if (r?.dropped?.length) { onrefused(r.dropped[0].reason); announce(r.dropped[0].reason); return null; }
+      if (r?.dropped?.length) { refuse(r.dropped[0].reason); return null; }
       return r;
     }), destination);
   }
@@ -234,13 +238,13 @@
         r={...result,pages,items:result.items!.map(p=>p.sheet===page+1?measured:p),plan:{...result.plan,params:{...result.plan.params,print_items:data}}};
       }else if(immediate){
         r=await render(edits,data);
-        if(r.dropped?.length){onrefused(r.dropped.map(d=>d.reason).join('; '));return;}
+        if(r.dropped?.length){refuse(r.dropped.map(d=>d.reason).join('; '));return;}
       }else{
         // Use the existing atomic band proposal and rollback path. A refused member
         // must not checkpoint items or leave the export job on a rejected preview.
         const proposed=await proposeLayoutEdits(result.plan,history.edits,actions,candidate=>render(candidate,candidate.length===history.edits.length?previous:data));
         if(!proposed||disposed)return;
-        if('refused' in proposed){if(proposed.result)onresult(proposed.result);onrefused(proposed.refused);announce(proposed.refused);return;}
+        if('refused' in proposed){if(proposed.result)onresult(proposed.result);refuse(proposed.refused);return;}
         edits=proposed.edits;r=proposed.result;
         app.checkpoint();app.project.print_items=data;app.dirty=true;
       }
@@ -327,9 +331,9 @@
       <button class="icon" aria-label="Zoom out" onclick={() => view?.zoomBy(1 / 1.5)}>−</button><button class="icon" aria-label="Zoom in" onclick={() => view?.zoomBy(1.5)}>+</button><button class="small" aria-label="Fit" onclick={() => view?.fitAll()}>Fit</button>
     </div>
   {/if}
-  <div class="layout-status glass" role="status" aria-live="polite" aria-atomic="true" data-testid="layout-edit-status" data-layout-edits={JSON.stringify(activeEdits)}>{view?.pageItemStatus() || message || 'Choose a grain or band. Space picks up; arrows choose a target; Enter drops; Escape cancels.'}</div>
+  <div class="layout-status glass" role="status" aria-live="polite" aria-atomic="true" data-testid="layout-edit-status" data-print-refusal={refusal || undefined} data-print-refusal-sequence={refusalSequence} data-layout-edits={JSON.stringify(activeEdits)}>{view?.pageItemStatus() || message || 'Choose a grain or band. Space picks up; arrows choose a target; Enter drops; Escape cancels.'}</div>
   <StripControls {fitBands} edits={activeEdits} {grainSelection} {selectionMode} setSelectionMode={v => selectionMode = v} {announce} {busy} bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
-  <StripPage {viewportKey} {onfit} onready={ready} {pageFrame} {screen} itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
+  <StripPage {viewportKey} {onfit} onready={ready} {pageFrame} {screen} itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} pictures={bandPictures} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
 {/if}
 
 <style>

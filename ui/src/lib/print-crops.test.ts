@@ -3,6 +3,19 @@ import {TilePrintCrops,loadedPrintCrops,publishedPrintReason,PRINT_TILE_PATCH_BU
 import type {PrintCropRequest,PrintCropPlan} from './print-crops';
 const request={area:'invented',w:1024,h:512,source_um_per_px:1,needed_um_per_px:2,rect_um:[250,0,550,200],max_level:2} as PrintCropRequest;
 const plan:PrintCropPlan={request,level:1,scale:2,w:512,h:256,patch:[125,0,150,100]};
+it('copies cached tiles without timer-per-tile delays and yields when the copy budget is spent',async()=>{
+  const raster={printCropPlan:async()=>({...plan,w:128,h:16,patch:[0,0,128,16] as [number,number,number,number]}),printCropPixels:async(_p:PrintCropPlan,data:Uint8Array)=>({w:128,h:16,data})};
+  const provider=new TilePrintCrops(raster,{tileSize:16,read:async()=>({w:16,h:16,data:new Uint8Array(256).fill(31)})});
+  let elapsed=0,step=0;
+  const now=vi.spyOn(performance,'now').mockImplementation(()=>elapsed+=step),timer=vi.spyOn(globalThis,'setTimeout');
+  try {
+    const fast=await provider.crop(request,new AbortController().signal);
+    expect(timer).not.toHaveBeenCalled();step=3;
+    const slow=await provider.crop(request,new AbortController().signal);
+    expect(timer.mock.calls.length).toBeGreaterThan(0);expect(timer.mock.calls.length).toBeLessThan(8);
+    expect(slow).toEqual(fast);expect([...slow.data].every(n=>n===31)).toBe(true);
+  }finally{now.mockRestore();timer.mockRestore();}
+});
 it('reads only intersecting level tiles, bounds concurrency and gives both providers identical pixels',async()=>{
   let active=0,peak=0;
   const read=vi.fn(async(_a:string,level:number,col:number,row:number)=>{

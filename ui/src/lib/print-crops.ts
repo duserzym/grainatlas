@@ -65,7 +65,7 @@ export class TilePrintCrops implements PrintCropProvider {
     const patch=new Uint8Array(w*h);this.work.patchBytes=Math.max(this.work.patchBytes,patch.length);
     const jobs:{col:number;row:number}[]=[];
     if(w && h)for(let row=Math.floor(y/tile);row<=Math.floor((y+h-1)/tile);row++)for(let col=Math.floor(x/tile);col<=Math.floor((x+w-1)/tile);col++)jobs.push({col,row});
-    let next=0;
+    let next=0,yieldAt=performance.now()+4;
     await Promise.all(Array.from({length:Math.min(PRINT_TILE_CONCURRENCY,jobs.length)},async()=>{
       while(next<jobs.length) {
         signal.throwIfAborted();const {col,row}=jobs[next++];
@@ -75,8 +75,12 @@ export class TilePrintCrops implements PrintCropProvider {
         this.work.tiles++;this.work.bytesDecoded+=image.data.length;
         const sx=Math.max(x,col*tile),ex=Math.min(x+w,col*tile+tw);
         for(let yy=Math.max(y,row*tile);yy<Math.min(y+h,row*tile+th);yy++)patch.set(image.data.subarray((yy-row*tile)*tw+sx-col*tile,(yy-row*tile)*tw+ex-col*tile),(yy-y)*w+sx-x);
-        // Bound copying work and let input win before reading another tile.
-        await new Promise<void>(resolve=>setTimeout(resolve,0));
+        // Cached tiles need no timer per tile. Yield after a short copy budget
+        // so a long cache hit sequence still lets input run on a slow CPU.
+        if(performance.now()>=yieldAt) {
+          await new Promise<void>(resolve=>setTimeout(resolve,0));
+          yieldAt=performance.now()+4;
+        }
       }
     }));
     signal.throwIfAborted();const result=await this.core.printCropPixels(plan,patch);signal.throwIfAborted();return result;

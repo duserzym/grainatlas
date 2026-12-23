@@ -97,3 +97,13 @@ test('engine reply bases share history identity only when every byte matches, in
  assert.equal(sender.prepare({pages:[],plan:{edit_base:null}}).plan.edit_base,null);
  assert.ok(sender.prepare(value).plan.edit_base);
 });
+test('a visible page reservation keeps idle work out of tile/decode gaps, while a required full area can progress',async()=>{
+ const q=new CoreWorkQueue(),order=[],release=q.reserveForeground();
+ const area=q.run(async()=>order.push('required area'),true,'area:invented');
+ const thumbnail=q.run(async()=>order.push('thumbnail'),true);
+ await new Promise(resolve=>setTimeout(resolve,5));assert.deepEqual(order,[]);
+ await q.run(async()=>order.push('frame'));
+ const dependency=q.allowDependency('area:invented');await area;dependency();dependency();
+ await q.run(async()=>order.push('pictures'));assert.deepEqual(order,['frame','required area','pictures']);
+ release();release();await thumbnail;assert.deepEqual(order,['frame','required area','pictures','thumbnail']);
+});

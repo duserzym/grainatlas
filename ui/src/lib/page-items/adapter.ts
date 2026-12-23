@@ -7,7 +7,7 @@ export type * from './types';
 export const defaultStyle: TextStyle = { font: 'plex-sans', size_mm: 3, bold: false, italic: false, underline: false, color: '#181818', align: 'left', line_height: 1.2 };
 export const fontFamilies: Record<TextStyle['font'], string> = { 'plex-sans': '"GrainAtlas Sans", "DejaVu Sans", sans-serif', 'plex-condensed': '"GrainAtlas Condensed", "DejaVu Sans", sans-serif', 'plex-serif': '"GrainAtlas Serif", "DejaVu Sans", serif', 'plex-mono': '"GrainAtlas Mono", "DejaVu Sans", monospace', dejavu: '"DejaVu Sans", sans-serif' };
 export type ItemsCore = {
-    printPageItems?: (plan: SheetPlan | null, data: unknown, sheet: number) => Promise<ItemPage | null>;
+    printPageItems?: (plan: SheetPlan | null, data: unknown, sheet: number, idle?:boolean) => Promise<ItemPage | null>;
     printFonts?: () => Promise<FontData[]>;
 };
 export function itemPages(result: SheetResult): ItemPage[] { return (result as SheetResult & {
@@ -15,9 +15,9 @@ export function itemPages(result: SheetResult): ItemPage[] { return (result as S
 }).items ?? []; }
 export function withItems(plan: SheetPlan, raw: unknown): SheetPlan { if (raw === undefined)
     return plan; const data = readItems(raw); return { ...plan, params: { ...plan.params, print_items: raw, ...(data ? { template: data.template } : {}) } } as SheetPlan; }
-export async function measurePage(core: ItemsCore, plan: SheetPlan, data: unknown, sheet: number): Promise<ItemPage> {
+export async function measurePage(core: ItemsCore, plan: SheetPlan, data: unknown, sheet: number, idle=false): Promise<ItemPage> {
     if (!core.printPageItems) throw new Error('The print engine does not support page items.');
-    const page = await core.printPageItems(transportSnapshot(withItems(plan, data)), transportSnapshot(data), sheet);
+    const page = await core.printPageItems(transportSnapshot(withItems(plan, data)), transportSnapshot(data), sheet,idle);
     if (!page) throw new Error('The print engine returned no measured page.');
     return page;
 }

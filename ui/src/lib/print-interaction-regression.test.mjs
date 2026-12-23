@@ -117,7 +117,7 @@ test('page-item measurement waits for the gesture and is independent of preview 
   const code=ts.transpileModule(`
     const page=0,raw=undefined,plan={params:{}},result={plan:{params:{}}},app={core:Promise.resolve({})},$state={snapshot:x=>x},untrack=f=>f();
     const next={key:'invented',sheet:1,items:[]},itemPages=()=>[next],readItems=()=>undefined,emptyItems=()=>({}),loadFonts=()=>fontWait??Promise.resolve(),measurePage=async()=>next;
-    let sequence=0,measurementSequence=0,disposed=false,fontsReady=warm,measured=null,livePage=null,drag={},draft={old:true},previewPage=null,note='',cleanup;
+    let sequence=0,measurementSequence=0,liveBase,disposed=false,fontsReady=warm,measured=null,livePage=null,drag={},draft={old:true},previewPage=null,note='',cleanup;
     const $effect=f=>cleanup=f();${effect}
     return {cancelPreview(){sequence++;drag=null;},get measured(){return measured},get note(){return note},dispose(){disposed=true;measurementSequence++;cleanup?.();}};
   `,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;

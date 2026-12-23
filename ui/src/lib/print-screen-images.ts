@@ -22,6 +22,8 @@ export function bindScreenImages(root: ParentNode, screen: PrintScreen) {
       if(image.getAttributeNS('http://www.w3.org/1999/xlink','href')!==url) image.setAttributeNS('http://www.w3.org/1999/xlink','href',url);
       const size=screen.dimensions?.(key);
       if(size) {for(const [attribute,value] of [['data-source-width',String(size[0])],['data-source-height',String(size[1])]])if(image.getAttribute(attribute)!==value)image.setAttribute(attribute,value);}
+      const memory=screen.memoryResolution?.(key) ? 'true' : 'false';
+      if(image.getAttribute('data-preview-resolution-limited')!==memory)image.setAttribute('data-preview-resolution-limited',memory);
       const limited=screen.sourceResolution?.(key) ? 'true' : 'false';
       if(image.getAttribute('data-source-resolution')!==limited)image.setAttribute('data-source-resolution',limited);
       if(image.getAttribute('style')!=='image-rendering:auto')image.setAttribute('style','image-rendering:auto');

@@ -82,7 +82,9 @@ export class WasmCore implements Core {
   }
 
   private workQueue=new CoreWorkQueue();
-  private async call<T>(op: string, args: unknown = {}, onProgress?: (p: Progress) => void, transfer: Transferable[] = [], idle = op === 'loadBundleArea'): Promise<T> {
+  prioritizePrint() {return this.workQueue.reserveForeground();}
+  requirePrintArea(area:string) {return this.workQueue.allowDependency(`area:${area}`);}
+  private async call<T>(op: string, args: unknown = {}, onProgress?: (p: Progress) => void, transfer: Transferable[] = [], idle = (op === 'loadBundleArea' || op === 'ownership' || op === 'printBandImage')): Promise<T> {
     const worker = this.worker;
     await this.workerReady;
     if (this.disposed || worker !== this.worker) throw new Error('cancelled');
@@ -97,7 +99,7 @@ export class WasmCore implements Core {
         payload.commit(); print.commit();
       }
       catch (error) { this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
-    }),idle);
+    }),idle,op==='loadBundleArea'?`area:${(args as {areaId:string}).areaId}`:undefined);
   }
 
   private async ready() {
@@ -499,7 +501,7 @@ export class WasmCore implements Core {
     return this.call('printWhole', { params, tone });
   }
 
-  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); return this.call('printPageItems', { plan, data, sheet }); }
+  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number, idle=false): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); return this.call('printPageItems', { plan, data, sheet },undefined,[],idle); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { await this.ready(); return this.call('printFonts'); }
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, page?: number): Promise<SheetResult> {
     await this.ready();

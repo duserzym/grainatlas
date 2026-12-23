@@ -2,7 +2,7 @@ import {isCancellation} from './cancellation';
 import type { Core } from './core/core';
 import type { PrintScreenSource } from './print-crops';
 import type { ItemSpotPage, SheetResult } from './core/types';
-import { decodePrintPicture, releasePicture, pictureResidentBytes, PRINT_PICTURE_BUDGET, type PrintPicture } from './print-picture';
+import { decodePrintPicture, releasePicture, pictureResidentBytes, PRINT_PICTURE_BUDGET, type PrintPicture, PrintPictureCapacity, printPictureCost, registerPictureCache, reclaimPrintPictures, pictureAge } from './print-picture';
 import { loadFonts } from './page-items/adapter';
 
 export interface ScreenSheet {
@@ -17,20 +17,47 @@ const bandsIn = (svg: string) => [...new Set([...svg.matchAll(/grainatlas-(?:ban
 
 // Undo/redo and repeated templates share decoded assets inside the existing
 // global decoded-picture cap. Only cache references are evicted, never DOM refs.
-const historyImages=new Map<string,{pictures:PrintPicture[];level:number;bytes:number}>();
+const historyImages=new Map<string,{pictures:PrintPicture[];level:number;bytes:number;age:number}>();
 export const HISTORY_PICTURE_BUDGET=32*1024*1024;
 export const SCREEN_PAGE_BUDGET=8*1024*1024;
 let historyBytes=0;
+const screens=new Set<PrintScreen>();
 function dropHistory(key:string) {const old=historyImages.get(key);if(old){historyImages.delete(key);historyBytes-=old.bytes;old.pictures.forEach(releasePicture);}}
 function trimHistory(reserve=0) {
   while(historyImages.size && (historyBytes>HISTORY_PICTURE_BUDGET || pictureResidentBytes()+reserve>PRINT_PICTURE_BUDGET))dropHistory(historyImages.keys().next().value!);
 }
+registerPictureCache(()=>[...historyImages].map(([key,entry])=>({speculative:false,age:entry.age,evict:()=>dropHistory(key)})));
 export function clearPrintPictureHistory() {for(const key of historyImages.keys())dropHistory(key);}
 /** Screen geometry and pixels never replace the job's export result. */
 export class PrintScreen {
   private images = new Map<string, PrintPicture>();
   private levels = new Map<number, number>();
-  private zoomImages=new Map<number,{pictures:PrintPicture[];pixels:number;limited:boolean}>();
+  private zoomImages=new Map<number,{pictures:PrintPicture[];pixels:number;limited:boolean;age:number}>();
+  private imageAges=new Map<number,number>();
+  private protectedBands=new Map<number,number>();
+  private capacityLevels=new Map<number,number>();
+  private speculationFull=false;
+  private foregroundDensity=1600;
+  private foregroundPage:number[]=[];
+  private unregisterCache=registerPictureCache(()=>[
+    ...[...this.zoomImages].filter(([band])=>!this.protectedBands.has(band)).map(([band,e])=>({speculative:true,age:e.age,evict:()=>{if(this.zoomImages.get(band)===e){this.zoomImages.delete(band);e.pictures.forEach(releasePicture);}}})),
+    ...[...this.levels].filter(([band])=>!this.protectedBands.has(band)).map(([band])=>({speculative:false,age:this.imageAges.get(band) ?? 0,evict:()=>this.evictBand(band)})),
+  ]);
+  private cacheRefs(picture:PrintPicture) {
+    let refs=0;
+    for(const entry of historyImages.values())for(const p of entry.pictures)if(p===picture)refs++;
+    for(const screen of screens){for(const p of screen.images.values())if(p===picture)refs++;for(const entry of screen.zoomImages.values())for(const p of entry.pictures)if(p===picture)refs++;}
+    return refs;
+  }
+  private evictBand(band:number) {
+    const keys=[`grainatlas-band:${band}`,`grainatlas-frame:${band}`];
+    if(this.protectedBands.has(band) || keys.some(k=>{const p=this.images.get(k);return p && p.refs>this.cacheRefs(p);}))return;
+    for(const key of keys){const p=this.images.get(key);if(p){this.images.delete(key);this.bytes-=p.bytes;releasePicture(p);}}
+    this.levels.delete(band);this.capacityLevels.delete(band);this.imageAges.delete(band);
+  }
+  private satisfies(band:number,pixels:number) {return this.levels.has(band) && Math.max(this.levels.get(band)!,this.capacityLevels.get(band) ?? 0)>=pixels;}
+  memoryResolution(key:string) {return this.capacityLevels.has(Number(key.split(':')[1]));}
+  memoryLimited(page:number) {const svg=this.sheets.get(page)?.svg;return !!svg && bandsIn(svg).some(b=>this.capacityLevels.has(b));}
   private sourceLimits = new Set<number>();
   atSourceResolution(page:number) {const svg=this.sheets.get(page)?.svg;return !!svg && bandsIn(svg).some(b=>this.sourceLimits.has(b));}
   sourceResolution(key:string) {return this.sourceLimits.has(Number(key.split(':')[1]));}
@@ -90,6 +117,7 @@ export class PrintScreen {
   stage = '';
   stopped = false;
   constructor(readonly core: Core, readonly job: number, private changed: () => void = () => {}, result?: SheetResult, source: string | Record<string,string> = '', previous?: PrintScreen | null, private crops?:PrintScreenSource) {
+    screens.add(this);
     this.stripped=!!result?.plan.params.enhance?.strip;
     this.enhanced=!!result && Object.entries(result.plan.params.enhance ?? {}).some(([key,value])=>['denoise','sharpen','strip'].includes(key) && value===true);
     this.bandPlans=result?.plan.strips.filter(s=>!s.hidden).flatMap(s=>s.bands.map(b=>({area:s.area,rect:b.mosaic_rect_um,k:(s.section_um_per_mm ?? result.plan.sample_scales?.[s.sample]?.um_per_mm ?? result.plan.um_per_mm)/(s.transform?.scale ?? 1)*Math.max(...result.plan.paper_mm)}))) ?? [];
@@ -135,9 +163,9 @@ export class PrintScreen {
     const labelled=index===undefined?undefined:this.sheets.get(index);
     if(index!==undefined && !labelled)return;
     const frame=labelled?.svg ?? svg;
-    return !this.disposed && !frame.includes('data-print-deferred-sheet=') && bandsIn(frame).every(band=>(this.levels.get(band) ?? 0)>=pixels) ? frame : undefined;
+    return !this.disposed && !frame.includes('data-print-deferred-sheet=') && bandsIn(frame).every(band=>this.satisfies(band,pixels)) ? frame : undefined;
   }
-  sharpReady(page:number) {const sheet=this.sheets.get(page);return !!sheet && bandsIn(sheet.svg).every(band=>(this.levels.get(band) ?? 0)>=1600);}
+  sharpReady(page:number) {const sheet=this.sheets.get(page);return !!sheet && bandsIn(sheet.svg).every(band=>this.satisfies(band,1600));}
   /** An ephemeral view for editors; the original plan/registration/stats stay intact. */
   private displayed?: {result:SheetResult; page:number; sheet?:ScreenSheet; spot?:ItemSpotPage; value:SheetResult};
   display(result: SheetResult, page?:number): SheetResult {
@@ -179,40 +207,39 @@ export class PrintScreen {
       if(old) {this.bytes-=old.bytes;releasePicture(old);}
       this.images.set(key,pictures[i]);this.bytes+=pictures[i].bytes;
     }
-    this.levels.set(band,pixels);this.work.swaps++;
+    this.levels.set(band,pixels);this.imageAges.set(band,pictureAge());this.work.swaps++;
     const identity=this.identities[band];
     if(identity) {
       dropHistory(identity);
       const bytes=pictures.reduce((n,p)=>n+p.bytes+p.pixels,0);
-      pictures.forEach(p=>p.refs++);historyImages.set(identity,{pictures,level:pixels,bytes});historyBytes+=bytes;trimHistory();
+      pictures.forEach(p=>p.refs++);historyImages.set(identity,{pictures,level:pixels,bytes,age:pictureAge()});historyBytes+=bytes;trimHistory();
     }
     for(const kind of ['band','frame']) for(const listener of this.imageListeners) listener(`grainatlas-${kind}:${band}`);
   }
-  private roomForPictures(reserve:number,requestedBand:number) {
-    trimHistory(reserve);
-    // Pictures held by a mounted page or its mode handoff have extra refs and
-    // cannot be evicted. Unmounted old pages can be decoded again on demand.
-    for(const key of this.images.keys()) {
-      if(pictureResidentBytes()+reserve<=PRINT_PICTURE_BUDGET)break;
-      const band=Number(key.split(':')[1]);if(band===requestedBand)continue;
-      const keys=[`grainatlas-band:${band}`,`grainatlas-frame:${band}`];
-      if(keys.some(k=>(this.images.get(k)?.refs ?? 0)>1))continue;
-      for(const k of keys) {const picture=this.images.get(k);if(picture){this.images.delete(k);this.bytes-=picture.bytes;releasePicture(picture);}}
-      this.levels.delete(band);
-    }
+  /** Conservative pair cost at the source pyramid level selected for this density. */
+  private pageCost(bands:number[],pixels:number,decodedOnly=false) {
+    return bands.reduce((sum,band)=>{
+      const p=this.bandPlans[band];if(!p)return sum+2*1024*1024;
+      let u=p.k/pixels;
+      if(this.crops){const r=this.crops.request(p.area,p.rect,u);u=r.source_um_per_px*Math.max(1,2**Math.floor(Math.log2(Math.max(1,u/r.source_um_per_px))));}
+      return sum+Math.max(1,Math.ceil((p.rect[2]-p.rect[0])/u))*Math.max(1,Math.ceil((p.rect[3]-p.rect[1])/u))*(decodedOnly?8:10)+512;
+    },0);
   }
-  private band(band: number, pixels: number, accept = () => true, signal?:AbortSignal, prepare=false): Promise<void> {
-    if(pixels>1600)pixels=1600*2**Math.ceil(Math.log2(pixels/1600));
-    if ((this.levels.get(band) ?? 0) >= pixels) return Promise.resolve();
+  private band(band: number, pixels: number, accept = () => true, signal?:AbortSignal, prepare=false, exact=false,capacity=0): Promise<void> {
+    if(!exact && pixels>1600)pixels=1600*2**Math.ceil(Math.log2(pixels/1600));
+    if (this.satisfies(band,pixels)) {
+      if(capacity>pixels && (this.capacityLevels.get(band) ?? 0)<capacity){this.capacityLevels.set(band,capacity);for(const kind of ['band','frame'])for(const listener of this.imageListeners)listener(`grainatlas-${kind}:${band}`);}
+      return Promise.resolve();
+    }
     const staged=this.zoomImages.get(band);
     if(staged && staged.pixels>=pixels) {
-      if(!prepare){this.zoomImages.delete(band);if(staged.limited)this.sourceLimits.add(band);this.publish(band,staged.pictures,staged.pixels);}
+      if(!prepare){this.zoomImages.delete(band);if(staged.limited)this.sourceLimits.add(band);if(capacity>staged.pixels)this.capacityLevels.set(band,capacity);else this.capacityLevels.delete(band);this.publish(band,staged.pictures,staged.pixels);}
       return Promise.resolve();
     }
     const key=`${pixels}:${band}`,pending=this.requests.get(key);
     if(pending)return pending.catch(error=>{
       if(!isCancellation(error) || this.disposed || !accept() || signal?.aborted)throw error;
-    }).then(()=>{if(!this.disposed && accept() && (this.levels.get(band) ?? 0)<pixels)return this.band(band,pixels,accept,signal,prepare);});
+    }).then(()=>{if(!this.disposed && accept() && !this.satisfies(band,pixels))return this.band(band,pixels,accept,signal,prepare,exact,capacity);});
     this.work.requests++;
     const epoch=this.cancelEpoch;
     const requestSignal=signal?AbortSignal.any([signal,this.controller.signal]):this.controller.signal;
@@ -240,8 +267,13 @@ export class PrintScreen {
       const n=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(0,true);
       if(n>bytes.length-4)throw new Error('Invalid print preview image');
       const pictures:PrintPicture[]=[];
-      const cost=(data:Uint8Array)=>data.length>=24 ? data.length+new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(16)*new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(20)*4 : 0;
-      this.roomForPictures(cost(bytes.subarray(4,4+n))+cost(bytes.subarray(4+n)),band);
+      const cost=printPictureCost;
+      const required=cost(bytes.subarray(4,4+n))+cost(bytes.subarray(4+n));
+      if(prepare || signal) {
+        // Do not evict the current frame or spend its next-page reserve on guesses.
+        if(pictureResidentBytes()+required+this.pageCost(this.foregroundPage,this.foregroundDensity)>PRINT_PICTURE_BUDGET){this.speculationFull=true;return;}
+      } else reclaimPrintPictures(required);
+      if(pictureResidentBytes()+required>PRINT_PICTURE_BUDGET)throw new PrintPictureCapacity(required);
       try {
         pictures.push(await decodePrintPicture(bytes.subarray(4,4+n)));
         if(this.disposed || epoch!==this.cancelEpoch || !accept()){pictures.forEach(releasePicture);return;}
@@ -250,27 +282,63 @@ export class PrintScreen {
         if(this.disposed || epoch!==this.cancelEpoch || !accept() || (this.levels.get(band) ?? 0)>pixels) {pictures.forEach(releasePicture);return;}
         if(prepare) {
           this.zoomImages.get(band)?.pictures.forEach(releasePicture);
-          this.zoomImages.set(band,{pictures,pixels,limited:sourceLimited});
-        } else {if(sourceLimited)this.sourceLimits.add(band);this.publish(band,pictures,pixels);}
-      } catch(error) {pictures.forEach(releasePicture);throw error;}
+          this.zoomImages.set(band,{pictures,pixels,limited:sourceLimited,age:pictureAge()});
+        } else {if(capacity>pixels)this.capacityLevels.set(band,capacity);else this.capacityLevels.delete(band);if(sourceLimited)this.sourceLimits.add(band);this.publish(band,pictures,pixels);}
+      } catch(error) {pictures.forEach(releasePicture);throw error instanceof PrintPictureCapacity?new PrintPictureCapacity(required):error;}
     }).finally(()=>this.requests.delete(key));
     this.requests.set(key,task);return task;
   }
   /** Main-page callers request their current device size, never a rough pass. */
   async ready(svg: string, pixels = 1600, accept = () => true, signal?:AbortSignal) {
     if(this.disposed || !accept())return;
+    if(pixels>1600)pixels=1600*2**Math.ceil(Math.log2(pixels/1600));
     const page=this.pageIndices.get(svg),cached=page===undefined?undefined:this.sheets.get(page);
     if(cached)svg=cached.svg;
     else if(svg.includes('data-print-deferred-sheet=')) {
       if(page===undefined)throw new Error('The deferred sheet is missing from this print job.');
       await this.loadPage(svg,page,pixels,accept,signal);return;
     }
-    for(const band of bandsIn(svg)) {if(this.disposed || !accept()) return;await this.band(band,pixels,accept,signal);}
+    const bands=bandsIn(svg),foreground=!signal && pixels>=1600;
+    if(bands.every(b=>this.satisfies(b,pixels)))return;
+    const releasePriority=foreground?this.core.prioritizePrint?.():undefined;
+    if(foreground){this.speculationFull=false;this.foregroundPage=bands;this.foregroundDensity=pixels;}
+    for(const band of bands)this.protectedBands.set(band,(this.protectedBands.get(band) ?? 0)+1);
+    try {
+      let density=pixels;
+      if(foreground) {
+        // A staged pair meeting this request is already paid for. Preserve it
+        // for immediate publication instead of evicting and decoding it again.
+        for(const band of bands){const staged=this.zoomImages.get(band);if(staged && staged.pixels<pixels){this.zoomImages.delete(band);staged.pictures.forEach(releasePicture);}}
+        const needed=bands.filter(b=>!this.satisfies(b,pixels) && (this.zoomImages.get(b)?.pixels ?? 0)<pixels);
+        reclaimPrintPictures(this.pageCost(needed,density,true));
+        // Old mounted frames stay alive during the atomic handoff. Budget the
+        // entire replacement, rather than allowing its last band to fail.
+        const available=Math.max(1024,PRINT_PICTURE_BUDGET-pictureResidentBytes());
+        let lo=1,hi=density;
+        while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(this.pageCost(needed,mid,true)<=available)lo=mid;else hi=mid-1;}
+        density=lo;
+      }
+      for(const band of bands) {
+        if(this.disposed || !accept())return;
+        let target=density;
+        for(;;) {
+          try {await this.band(band,target,accept,signal,false,target!==pixels,target<pixels?pixels:0);break;}
+          catch(error) {
+            if(!(error instanceof PrintPictureCapacity) || !foreground || target<=1)throw error;
+            reclaimPrintPictures(error.cost);
+            target=Math.max(1,Math.min(target-1,Math.floor(target*Math.sqrt(Math.max(1,PRINT_PICTURE_BUDGET-pictureResidentBytes()-512)/error.cost))));
+          }
+        }
+        if(target<pixels)this.capacityLevels.set(band,pixels);else if((this.levels.get(band) ?? 0)>=pixels)this.capacityLevels.delete(band);
+      }
+    } finally {releasePriority?.();for(const band of bands){const n=this.protectedBands.get(band)!-1;if(n)this.protectedBands.set(band,n);else this.protectedBands.delete(band);}}
   }
   async complete(svg: string, pixels=1600): Promise<string> {
     const page=this.pageIndices.get(svg);
     if(page===undefined){await this.ready(svg,pixels);return svg;}
-    const epoch=this.cancelEpoch,value=await this.loadPage(svg,page,pixels);
+    const release=pixels>=1600?this.core.prioritizePrint?.():undefined;
+    const epoch=this.cancelEpoch;let value:ScreenSheet;
+    try {value=await this.loadPage(svg,page,pixels,()=>true,pixels<1600?new AbortController().signal:undefined);}finally{release?.();}
     if(this.disposed || epoch!==this.cancelEpoch)throw new DOMException('Print preview cancelled or superseded','AbortError');
     return value.svg;
   }
@@ -284,7 +352,7 @@ export class PrintScreen {
   }
   zoomReady(svg:string,pixels=3200) {
     const page=this.pageIndices.get(svg),frame=page===undefined?svg:this.sheets.get(page)?.svg;
-    return !!frame && bandsIn(frame).every(b=>(this.levels.get(b)??0)>=pixels || (this.zoomImages.get(b)?.pixels??0)>=pixels);
+    return !!frame && bandsIn(frame).every(b=>this.satisfies(b,pixels) || (this.zoomImages.get(b)?.pixels??0)>=pixels);
   }
   /** Decode the next zoom level without touching the current page's hrefs. */
   async warmZoom(svg:string,pixels:number,signal:AbortSignal) {
@@ -294,8 +362,8 @@ export class PrintScreen {
     for(const [band,entry] of this.zoomImages)if(!bands.has(band)){entry.pictures.forEach(releasePicture);this.zoomImages.delete(band);}
     for(const band of bands){signal.throwIfAborted();await this.band(band,pixels,()=>!signal.aborted,signal,true);}
   }
-  // Leave a third of the existing cap free for the user's next foreground page.
-  get canPrefetch(){return pictureResidentBytes()<PRINT_PICTURE_BUDGET*2/3;}
+  // Reserve a full page at the current requested density before speculating.
+  get canPrefetch(){return !this.speculationFull && pictureResidentBytes()+this.pageCost(this.foregroundPage,this.foregroundDensity)<PRINT_PICTURE_BUDGET;}
   private loadPage(svg: string, page: number, pixels=1600, accept=()=>true, signal?:AbortSignal): Promise<ScreenSheet> {
     const epoch=this.cancelEpoch;
     const check=()=>{if(this.disposed || epoch!==this.cancelEpoch || !accept())throw new DOMException('Print preview cancelled or superseded','AbortError');};
@@ -308,13 +376,17 @@ export class PrintScreen {
       throw error;
     }).then(value=>this.ready(value.svg,pixels,accept,signal).then(()=>{check();return value;}));
     const task=(async()=>{
-      check();await loadFonts(this.core);check();
-      const bytes=await this.core.printTask(this.job,'screen',page,undefined,pixels<1600 || !!signal);
       check();
-      const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
-      // Lazy frames are present in the labelled reply, not the placeholder.
-      if(value.svg.includes('data-print-deferred-sheet='))throw new Error(`Print sheet ${page+1} has no labelled frame. The previous sheet is still shown.`);
-      await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch && accept(),signal);check();
+      // Fetch/crop/decode pictures while the browser installs fonts. The page
+      // is only published when both are ready, without serial browser waits.
+      const frame=(async()=>{
+        const bytes=await this.core.printTask(this.job,'screen',page,undefined,pixels<1600 || !!signal);check();
+        const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
+        if(value.svg.includes('data-print-deferred-sheet='))throw new Error(`Print sheet ${page+1} has no labelled frame. The previous sheet is still shown.`);
+        await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch && accept(),signal);check();
+        return {bytes,value};
+      })();
+      const [{bytes,value}]=await Promise.all([frame,loadFonts(this.core)]);check();
       if(!this.disposed) {
         this.cacheSheet(page,value,bytes.length*2);
         this.recordNotice(page,value);
@@ -328,7 +400,7 @@ export class PrintScreen {
   /** Deferred thumbnails resolve their own frame, at thumbnail density only. */
   async pictures(svg: string) { await this.ready(svg,640); }
   stop(stopped = false) { this.token++; this.cancelEpoch++; this.stage = ''; this.stopped = stopped; this.notify(); }
-  release() { for(const entry of this.zoomImages.values())entry.pictures.forEach(releasePicture);this.zoomImages.clear();this.displayed=undefined;this.disposed = true; this.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError')); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.noticePages.clear(); this.noticeReports.clear(); this.noticeSpots.clear(); this.noticeCosts.clear(); this.noticeBytes=0; this.stripNotices.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
+  release() { screens.delete(this);this.unregisterCache();for(const entry of this.zoomImages.values())entry.pictures.forEach(releasePicture);this.zoomImages.clear();this.displayed=undefined;this.disposed = true; this.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError')); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.noticePages.clear(); this.noticeReports.clear(); this.noticeSpots.clear(); this.noticeCosts.clear(); this.noticeBytes=0; this.stripNotices.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
   async show(svg: string, page: number, total: number, update: (value: ScreenSheet) => void) {
     const token = ++this.token;
     const current = () => !this.disposed && token === this.token;
@@ -336,11 +408,12 @@ export class PrintScreen {
     this.stopped = false; this.error = '';
     const cached = this.sheets.get(page);
     if (cached && this.resolved(cached.svg)!==undefined) { this.stage=''; update(cached); if(hadStatus)this.notify(); return; }
+    const release=this.core.prioritizePrint?.();
     const timer = setTimeout(()=>{if(current()){this.stage=this.crops && !this.sharpReady(page) ? 'Waiting for mount images…' : `Preparing sheet ${page+1} of ${total}`;this.notify();}},150);
     try {
       const value=await this.loadPage(svg,page);
       if(current())update(value);
     } catch(error) { if(current() && !isCancellation(error)) this.error=error instanceof Error ? error.message : String(error); }
-    finally { clearTimeout(timer); if(current()){this.stage='';this.notify();} }
+    finally { release?.();clearTimeout(timer); if(current()){this.stage='';this.notify();} }
   }
 }

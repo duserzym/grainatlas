@@ -59,7 +59,8 @@
   const selectedBands = $derived(bandItems.filter((_, i) => bandSelection.some(k => sameKey(k, bands[i].key))));
   const selectionBounds = $derived(bounds([...chosen.filter(movable), ...selectedBands.map(i => ({ ...i, ...draft[i.id] }))].filter(i => i.kind !== 'marks')));
   const key = $derived(measured?.key ?? '');
-  const layers = $derived(measured ? separatePage(result.pages[page], itemPages(result).find(p => p.sheet === page + 1) ?? measured) : null);
+  const renderedPage=$derived(itemPages(result).find(p=>p.sheet===page+1));
+  const layers = $derived(renderedPage ? separatePage(result.pages[page], renderedPage) : measured ? separatePage(result.pages[page], measured) : null);
   let releaseBackground=()=>{};
   $effect(() => {
     const notify=onbackground,source=result.pages[page];
@@ -116,6 +117,7 @@
     void page;
     untrack(() => { cancel(); inside = null; selected = []; editing = null; measured = null; livePage = null; fieldsOpen = false; });
   });
+  let liveBase: {geometry:unknown[];params:string;page:number;template:string;task:Promise<ItemPage>}|undefined;
   $effect(() => {
     const p = page, r = $state.snapshot(raw), source = $state.snapshot(plan) as typeof plan, token = ++measurementSequence;
     const gate=gesture,slot={};
@@ -135,7 +137,17 @@
           if (disposed || token !== measurementSequence) return;
           if(gate)gate.defer(slot,()=>install(next));else install(next);
         }
-        const live = await measurePage(core as ItemsCore, source, emptyItems(readItems(r)?.template ?? source.params.template), p + 1);
+        if(disposed || token!==measurementSequence)return;
+        const template=readItems(r)?.template ?? source.params.template;
+        const geometry=[...Object.entries(plan).filter(([key])=>key!=='params' && key!=='item_context').flat(),
+          ...Object.entries(plan.item_context ?? {}).filter(([key])=>key!=='spot_pages').flat(),plan.item_context?.spot_pages?.find(v=>v.sheet===p+1)];
+        const {print_items:_items,...parameters}=plan.params,params=JSON.stringify(parameters);
+        if(!liveBase || liveBase.geometry.length!==geometry.length || liveBase.geometry.some((value,i)=>value!==geometry[i]) || liveBase.params!==params || liveBase.page!==p || liveBase.template!==template) {
+          const task=measurePage(core as ItemsCore, source, emptyItems(template), p+1,true);
+          liveBase={geometry,params,page:p,template:template!,task};
+          void task.catch(()=>{if(liveBase?.task===task)liveBase=undefined;});
+        }
+        const live = await liveBase.task;
         if (!disposed && token === measurementSequence) livePage = live;
       }).catch(error => { if (!disposed && token === measurementSequence) note = String(error); });
     });

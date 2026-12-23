@@ -527,6 +527,7 @@
   });
   $effect(() => screen?.subscribe(()=>screenRevision++));
   $effect(() => screen?.subscribeImages(()=>screenRevision++));
+  const memoryLimited=$derived.by(()=>{screenRevision;return screen?.memoryLimited(pageIdx) ?? false;});
   const atSourceResolution=$derived.by(()=>{screenRevision;return screen?.atSourceResolution(pageIdx) ?? false;});
   const noticesPaused=$derived(!!screenState?.stopped || !!screenState?.error);
   const sharpPageReady=$derived.by(()=>{screenRevision;return !!screen?.sharpReady(pageIdx);});
@@ -700,6 +701,7 @@
       const check = () => { job.check(); if (!valid()) throw new Error('Images changed while preparing sheets. Try again.'); };
       const jobs = new Set<number>();
       let engine: Core | null = null;
+      let releasePriority:(()=>void)|undefined;
       const previousCancel = app.cancelTask;
       app.cancelTask = stopOpening;
       try {
@@ -712,7 +714,7 @@
         stage('Checking saved image adjustments');
         await job.wait(preparePublishedPrintTones(app));check();timing.step('source-bindings');
         stage('Loading print settings');
-        const core = await job.wait(session); engine=core; check();timing.step('session');
+        const core = await job.wait(session); engine=core; check();releasePriority=core.prioritizePrint?.();timing.step('session');
         check();
         const p = $state.snapshot(sheet) as SheetParams;
         if (app.project?.print_items !== undefined) {
@@ -811,7 +813,7 @@
         renderedGeometry = generationGeometry;
         opening.attempted = generationKey;
         printUiWork.installedPages+=r.pages.length;
-      } finally { warmedScreen?.release();warmedScreen=null;for(const id of jobs) void engine?.printTask(id,'cancel').catch(()=>{}); if(valid() && !regenerateRequested) opening.attempted = fingerprint(); if (app.cancelTask === stopOpening) app.cancelTask = previousCancel; }
+      } finally { releasePriority?.();warmedScreen?.release();warmedScreen=null;for(const id of jobs) void engine?.printTask(id,'cancel').catch(()=>{}); if(valid() && !regenerateRequested) opening.attempted = fingerprint(); if (app.cancelTask === stopOpening) app.cancelTask = previousCancel; }
     });
     timing.finish();
     if (regenerateRequested && !destroyed && !opening.stopped && !opening.error) await generateSheets();
@@ -1255,6 +1257,7 @@
         <button class="icon" title="Fit (double-click)" aria-label="Fit" onclick={() => panzoom?.fitAll()}>Fit</button>
       </div>
     {/if}
+    {#if memoryLimited}<div class="preview-notice floating quiet" style:top="auto" style:bottom={atSourceResolution?'1.8rem':'0'} role="status">Preview resolution limited by memory.</div>{/if}
     {#if atSourceResolution}<div class="preview-notice floating quiet" style:top="auto" style:bottom="0" data-testid="print-source-resolution" data-source-resolution="true">At source resolution</div>{/if}
     </div>
   </section>

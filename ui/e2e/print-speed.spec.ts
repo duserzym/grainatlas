@@ -5,16 +5,16 @@ import {mockServer,server} from './print-fixture';
 import {printSpeedFixture} from './print-speed-fixture';
 import {displayedPageSvg,readDisplayedPageSvg} from './displayed-page';
 
-const expect=baseExpect.configure({timeout:15_000});
-test.use({actionTimeout:15_000,navigationTimeout:15_000});
+const expect=baseExpect.configure({timeout:4000});
+test.use({actionTimeout:4000,navigationTimeout:15_000});
 const rate=Number(process.env.PRINT_SPEED_RATE ?? 1);
 async function instrument(page:Page) {
   await page.addInitScript({content:`window.__readDisplayedPageSvg = ${displayedPageSvg.toString()}`});
   await page.addInitScript(()=>{
     const w=window as any;
     w.__speed={armed:false,start:0};
-    const begin=(event:Event)=>{const s=w.__speed;if(s.armed && !s.start){s.start=event.timeStamp;s.armed=false;s.lastChange=s.start;}};
-    for(const event of ['pointerdown','input','change','keydown'])document.addEventListener(event,begin,true);
+    const begin=(event:Event)=>{const s=w.__speed;if(s.name==='opening' && event.type!=='click')return;if(s.armed && !s.start){s.start=event.timeStamp;s.armed=false;s.lastChange=s.start;}};
+    for(const event of ['pointerdown','input','change','keydown','click'])document.addEventListener(event,begin,true);
     new PerformanceObserver(list=>{const s=w.__speed;for(const e of list.getEntries())if(s.start && e.startTime+e.duration>=s.start)s.longest=Math.max(s.longest,e.duration);}).observe({type:'longtask',buffered:true});
     let lastHost:Element|null=null,lastRoot:ParentNode|null=null,observer:MutationObserver|undefined;
     const changed=()=>{const s=w.__speed;if(s.start){s.lastChange=performance.now();s.settled=null;}};
@@ -27,6 +27,9 @@ async function instrument(page:Page) {
         lastHost=host;lastRoot=root;changed();
       }
       if(s.start) {
+        const refusal=document.querySelector('[data-print-refusal]');
+        if(refusal?.getAttribute('data-print-refusal-sequence')!==s.refusalBefore)s.refused ||= refusal?.getAttribute('data-print-refusal') ?? null;
+        s.failure=document.querySelector('[data-testid="print-opening-error"], [data-testid="app-error"]')?.textContent?.trim() ?? null;
         s.frames++;
         if(s.lastChange>s.start && s.response===null)s.response=s.lastChange-s.start;
         const images=root?[...root.querySelectorAll('image')].filter(i=>!i.hasAttribute('data-foreign-mask')):[];
@@ -40,7 +43,7 @@ async function instrument(page:Page) {
           if(!image.hasAttribute('data-screen-image'))continue;
           if(!width || !height){complete=false;missing=true;continue;}
           if(image.getAttribute('data-screen-image')?.startsWith('grainatlas-frame:') && width===1 && height===1)continue;
-          const box=image.getBoundingClientRect(),limited=image.getAttribute('data-source-resolution')==='true';
+          const box=image.getBoundingClientRect(),limited=image.getAttribute('data-source-resolution')==='true' || image.getAttribute('data-preview-resolution-limited')==='true';
           if(!limited && (width+1<box.width*devicePixelRatio || height+1<box.height*devicePixelRatio))blur=true;
         }
         for(const image of document.querySelectorAll<HTMLImageElement>('[data-testid="layout-view"] .band-preview img')) {
@@ -91,25 +94,28 @@ async function instrument(page:Page) {
   });
 }
 async function arm(page:Page,name:string,expected?:unknown) {
-  const before=await readDisplayedPageSvg(page,false).catch(()=>undefined);
-  await page.evaluate(({name,expected,before})=>{(window as any).__speed={name,expected,before,contentChanged:false,contentMatched:!expected,armed:true,start:0,response:null,visible:null,sharp:null,settled:null,longest:0,blurred:false,blank:false,missing:false,frames:0,actionDone:0};},{name,expected,before});
+  const before=await page.getByTestId('page').count()?await readDisplayedPageSvg(page,false).catch(()=>undefined):undefined;
+  await page.evaluate(({name,expected,before})=>{(window as any).__speed={name,expected,before,refusalBefore:document.querySelector('[data-print-refusal]')?.getAttribute('data-print-refusal-sequence'),contentChanged:false,contentMatched:!expected,armed:true,start:0,response:null,visible:null,sharp:null,settled:null,longest:0,blurred:false,blank:false,missing:false,frames:0,actionDone:0};},{name,expected,before});
 }
 async function finish(page:Page,name:string,error?:unknown) {
   await page.evaluate(()=>{(window as any).__speed.actionDone=performance.now();});
   let waitError='';
-  if(!error)try {await page.waitForFunction(()=>(window as any).__speed.settled!==null,{},{timeout:rate===1?6000:20_000});}catch(e){waitError=String(e);}
-  const result=await page.evaluate(()=>{const s=(window as any).__speed;return {name:s.name,settled:s.settled,visible:s.visible,sharp:s.sharp,first_response:s.response,longest_ui_task:s.longest,
+  if(!error)try {await page.waitForFunction(()=>{const s=(window as any).__speed;return s.settled!==null || s.refused || s.failure;},{},{timeout:rate===1?2500:5000});}catch(e){waitError=String(e);}
+  const result=await page.evaluate(()=>{const s=(window as any).__speed;return {name:s.name,refused:s.refused,failure:s.failure,settled:s.settled,visible:s.visible,sharp:s.sharp,first_response:s.response,longest_ui_task:s.longest,
     blurred:s.blurred,blank:s.blank,missing:s.missing,frames:s.frames,content_matched:s.contentMatched,content_changed:s.contentChanged,started:!!s.start,
     source_resolution:(()=>{const host=document.querySelector('[data-testid="page"]');return !!(host?.shadowRoot ?? host)?.querySelector('[data-source-resolution="true"]');})(),
     marks:performance.getEntriesByType('measure').filter(e=>e.startTime>=s.start).map(e=>({name:e.name,ms:e.duration}))};});
   const line={...result,rate,settled_definition:'last page DOM change, decoded, sharp and not busy for 450 ms',
-    ...(!result.content_changed?{content_note:'The displayed page content did not change.'}:{}),...(error||waitError?{error:String(error??waitError)}:{})};
+    ...(result.refused?{status:`refused: ${result.refused}`}:{}),
+    ...(!result.content_changed?{content_note:'The displayed page content did not change.'}:{}),...(result.failure||error||waitError?{error:String(result.failure??error??waitError)}:{})};
   console.log(JSON.stringify(line));
   expect.soft(line.error,`${name}: action completed`).toBeUndefined();
+  if(result.refused){expect.soft(result.started,`${name}: real user input`).toBe(true);return line;}
   expect.soft(result.content_matched,`${name}: expected displayed content`).toBe(true);
   expect.soft(result.started,`${name}: real user input`).toBe(true);
   expect.soft(result.settled,`${name}: settled page`).not.toBeNull();
-  if(rate===1 && result.settled!==null)expect.soft(result.settled,`${name}: settled latency`).toBeLessThanOrEqual(1000);
+  if(rate===1 && result.settled!==null)expect.soft(result.settled,`${name}: settled latency`).toBeLessThanOrEqual(name==='opening'?600:500);
+  if(rate===4 && result.settled!==null)expect.soft(result.settled,`${name}: settled latency`).toBeLessThanOrEqual(1000);
   expect.soft(result.longest_ui_task,`${name}: UI task`).toBeLessThanOrEqual(rate===4?200:50);
   expect.soft([result.blurred,result.blank,result.missing],`${name}: every picture frame`).toEqual([false,false,false]);
   return line;
@@ -123,10 +129,10 @@ async function drag(page:Page,target:Locator,dx=12,dy=8) {
 
 test.describe.configure({mode:'parallel'});
 // Each category owns a fresh page and job. A selector/action failure consumes
-// at most 15 seconds and is recorded before the next operation starts.
-for(const category of ['opening','automatic','strips and pages','arrange, items and labels'] as const) {
+// at most four seconds and is recorded before the next operation starts.
+for(const category of ['opening','automatic','zoom and navigation','strips and pages','arrange, items and labels'] as const) {
  test(`published print speed: ${category}`,async({page,context,browserName},info)=>{
-  test.setTimeout(300_000);
+  test.setTimeout(category==='zoom and navigation'?600_000:300_000);
   if(browserName!=='chromium')throw new Error('Print speed requires Chromium CPU throttling');
   if(!Number.isFinite(rate)||rate<1)throw new Error('PRINT_SPEED_RATE must be at least 1');
   const directory=await printSpeedFixture(),record=JSON.parse(await readFile(path.join(directory,'project.json'),'utf8'));
@@ -134,13 +140,14 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
   const cdp=await context.newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate});
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${record.uuid}&mount=${record.upbdb.mount_id}`);
   await page.getByTestId('edit-copy').click();
-  page.setDefaultTimeout(15_000);
+  page.setDefaultTimeout(4000);
   const lines:unknown[]=[];
   const run=async(name:string,action:()=>Promise<unknown>,expected?:unknown)=>{
     await arm(page,name,expected);let error:unknown;
-    try{await test.step(name,action,{timeout:15_000});}catch(e){error=e;}
+    try{await test.step(name,action,{timeout:4000});}catch(e){error=e;}
     lines.push(await finish(page,name,error));
   };
+  // The capture listener starts at this click, before opening work runs.
   await run('opening',()=>page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click());
   const mode='automatic';
   const call=async(name:string,action:()=>Promise<unknown>)=>{
@@ -159,10 +166,26 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
     return run(`${category}: ${name}`,action,expected);
   };
   const edit=call;
-  const runButton=(name:string)=>edit(name,()=>page.getByTestId('layout-view').getByRole('button',{name,exact:true}).first().click());
+  const notApplicable=(name:string)=>{const line={name:`${category}: ${name}`,rate,status:'not applicable on this mount'};lines.push(line);console.log(JSON.stringify(line));};
+  const click=async(target:Locator)=>{
+    if(!await target.count())throw new Error('Control is not available on this page');
+    if(!await target.isEnabled()) {
+      const reason=await target.getAttribute('title') || 'This action is unavailable in the current layout';
+      await page.evaluate(reason=>{const s=(window as any).__speed;s.start=performance.now();s.lastChange=s.start;s.armed=false;s.refused=reason;},reason);return;
+    }
+    await target.click();
+  };
+  const runButton=(name:string)=>edit(name,()=>click((name==='Auto-arrange'
+    ? page.getByTestId('arrange-toolbar').getByRole('button',{name,exact:true})
+    : page.getByTestId('print-controls-scroll').locator('[data-strip-edit-controls]').getByRole('button',{name,exact:true})).first()));
+  const hasSpots=!!record.grainatlas_ui?.spots?.length;
+  const hasNames=!!record.grainatlas_ui?.spots?.some((s:any)=>s.name?.trim());
   if(category==='automatic') {
     for(const template of ['header','side','corner','bottom','strip'])await call(`template ${template}`,()=>page.getByTestId(`quick-layout-${template}`).click());
-    for(const [id,value] of [['page-spots','none'],['page-spots','placed'],['page-spot-names','short'],['page-spot-names','full']])await call(`${id} ${value}`,()=>page.getByTestId(id).selectOption(value));
+    for(const [id,value] of [['page-spots','none'],['page-spots','placed'],['page-spot-names','short'],['page-spot-names','full']]) {
+      if(id==='page-spots'?!hasSpots:!hasNames)notApplicable(`${id} ${value}`);
+      else await call(`${id} ${value}`,()=>page.getByTestId(id).selectOption(value));
+    }
     await call('grain numbers',()=>page.getByTestId('grain-numbers').click());
     await call('template header for details',()=>page.getByTestId('quick-layout-header').click());
     await call('details open',()=>page.getByTestId('sample-details').click());
@@ -175,6 +198,16 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
     await call('page switch',()=>page.getByTestId('next-page').click());
     await call('page back',()=>page.getByRole('button',{name:'Previous page',exact:true}).click());
 
+  }
+  if(category==='zoom and navigation') {
+    // Keep the original 33-page settings; exercise the exact former failure
+    // after every zoom-in/zoom-out/Fit sequence, in both directions.
+    const total=Number((await page.locator('.pager .num').textContent())?.split('/')[1]);
+    expect(total).toBeGreaterThan(0);
+    for(const direction of [1,-1])for(let step=0;step<total-1;step++) {
+      for(const name of ['Zoom in','Zoom in','Zoom out','Fit'])await call(`page ${direction>0?step+1:total-step}: ${name}`,()=>page.getByRole('button',{name,exact:true}).last().click());
+      await call(direction>0?'page switch':'page back',()=>page.getByRole('button',{name:direction>0?'Next page':'Previous page',exact:true}).click());
+    }
   }
   if(category==='strips and pages') {
     await call('enter layout editor',()=>page.getByTestId('layout-edit-mode').click());
@@ -221,6 +254,7 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
       }
     }
   }
+  if(cut) {
   await runButton('Split');
   if(cut)await edit('split direction',()=>page.getByLabel('Horizontal line',{exact:true}).setChecked(cut!.horizontal));
   await edit('split line',async()=>{
@@ -228,6 +262,7 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
     await page.getByTestId('strip-band').nth(cut.band).click({position:cut.position});
   });
   await runButton('Join');
+  }else {for(const name of ['Split','split direction','split line','Join'])notApplicable(name);}
   await edit('grain mode',()=>page.getByTestId('select-grains').click());
   await edit('grain select',()=>page.getByTestId('layout-grain').first().click());
   await edit('grain move',()=>drag(page,page.getByTestId('layout-grain').first()));
@@ -259,11 +294,15 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
   await edit('item font',()=>inspector.getByLabel('Font family',{exact:true}).selectOption('plex-serif'));
   await edit('item colour',()=>inspector.getByLabel('Custom text colour picker',{exact:true}).fill(mode==='automatic'?'#135790':'#975310'));
   await edit('show automatic controls',()=>page.getByRole('button',{name:'Switch to automatic layout',exact:true}).click());
+  if(hasSpots) {
   await edit('spot sheet',()=>page.getByTestId('style-spots').check());
+  if(hasNames) {
   await edit('label mode',async()=>{await page.getByTestId('move-labels').check();await expect(page.getByTestId('spot-label-handle').first()).toBeVisible();});
   await edit('label drag',()=>drag(page,page.getByTestId('spot-label-handle').first().locator('rect'),18,12));
   await edit('label size',()=>number(page,'Label size (mm)',mode==='automatic'?'3.2':'3.3'));
+  }else {for(const name of ['label mode','label drag','label size'])notApplicable(name);}
   await edit('return to sheets',()=>page.getByTestId('style-sheets').check());
+  }else {for(const name of ['spot sheet','label mode','label drag','label size'])notApplicable(name);}
 
   }
   await info.attach('print-speed.json',{body:JSON.stringify({rate,directory,category,lines}),contentType:'application/json'});

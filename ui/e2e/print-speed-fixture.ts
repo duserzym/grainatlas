@@ -1,14 +1,15 @@
 import {readFile,writeFile,mkdir,rm} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {printSpeedMount,printSpeedPixels} from '../src/lib/print-speed-mount';
+import {printSpeedMount,printSpeedPixels} from '../src/lib/print-speed-mount.ts';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 /** Generate a real, lossless published bundle before timing starts. No server,
  * browser canvas, real image, or checked-in fixture is needed to generate it. */
 export async function printSpeedFixture():Promise<string> {
   if(process.env.PRINT_SPEED_PROJECT)return path.resolve(process.env.PRINT_SPEED_PROJECT);
-  const directory=path.join(root,'target/print-speed-bundle-v2');
+  const directory=path.join(root,'target/print-speed-bundle-v3');
   try {await readFile(path.join(directory,'complete'));return directory;}catch{}
   // Four independent tests can start together. Only the lock owner writes the
   // invented bundle; other workers wait for its completed publication.
@@ -28,6 +29,7 @@ export async function printSpeedFixture():Promise<string> {
   wasm.initSync({module:await readFile(path.join(root,'ui/src/lib/core/pkg/grainatlas_bg.wasm'))});
   const project=printSpeedMount(JSON.parse(wasm.default_params())),session=new wasm.Session(project.name);
   try {
+    for(const area of project.areas)for(const tile of area.tiles)tile.sha256=createHash('sha256').update(tile.file).digest('hex');
     session.load_project(JSON.stringify(project));
     for(const area of project.areas) {
       const {w,h}=area.mosaic!;

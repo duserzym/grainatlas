@@ -2,6 +2,7 @@ import {describe,it,expect,vi} from 'vitest';
 const fonts=vi.hoisted(()=>vi.fn(async()=>{}));
 vi.mock('./page-items/adapter',()=>({loadFonts:fonts}));
 import {PrintScreen,clearPrintPictureHistory,SCREEN_PAGE_BUDGET} from './print-screen';
+import {releasePicture,pictureResidentBytes,PRINT_PICTURE_BUDGET} from './print-picture';
 import type {Core} from './core/core';
 function fixture() {
   const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1cAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
@@ -10,6 +11,16 @@ function fixture() {
   return {printTask,core:{printTask} as unknown as Core};
 }
 describe('visible print images',()=>{
+  it('prepares pictures during font installation and publishes only after both finish',async()=>{
+    let installed!:()=>void;
+    fonts.mockImplementationOnce(()=>new Promise<void>(resolve=>installed=resolve));
+    const {core,printTask}=fixture(),screen=new PrintScreen(core,1),updated=vi.fn();
+    const pending=screen.show('grainatlas-band:0',0,33,updated);
+    await vi.waitFor(()=>expect(screen.image('grainatlas-band:0')).toMatch(/^blob:/));
+    expect(printTask.mock.calls.map(c=>c[1])).toEqual(['screen','sharp']);
+    expect(updated).not.toHaveBeenCalled();installed();await pending;
+    expect(updated).toHaveBeenCalledOnce();screen.release();
+  });
   it('shares band blobs and requests no full-quality work',async()=>{
     const {core,printTask}=fixture(),screen=new PrintScreen(core,1),updated=vi.fn();
     await screen.show('grainatlas-band:0 grainatlas-band:0',0,33,updated);
@@ -294,5 +305,82 @@ it('source-resolution metadata is published with the decoded foreground pair',as
   const screen=new PrintScreen(core,1,()=>{},result,'invented source limit',null,crops);
   try {
     await screen.complete(result.pages[0]);expect(screen.sourceResolution('grainatlas-band:0')).toBe(true);expect(screen.atSourceResolution(0)).toBe(true);
+  }finally{screen.release();clearPrintPictureHistory();}
+});
+
+function sizedPair(width:number,height:number) {
+  const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1cAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
+  const v=new DataView(png.buffer);v.setUint32(16,width);v.setUint32(20,height);
+  const bytes=new Uint8Array(4+png.length*2);new DataView(bytes.buffer).setUint32(0,png.length,true);bytes.set(png,4);bytes.set(png,4+png.length);return bytes;
+}
+function memoryMount() {
+  const pages=Array.from({length:33},(_,i)=>`<svg data-print-deferred-sheet="${i+1}"/>`);
+  const printTask=vi.fn(async(_job:number,action:string,page=0)=>{
+    if(action==='screen')return new TextEncoder().encode(JSON.stringify({svg:`<svg>grainatlas-band:${page} grainatlas-frame:${page}</svg>`}));
+    const pixels=action==='sharp'?1600:Number(action.split(':')[1]);return sizedPair(pixels,Math.ceil(pixels/2));
+  });
+  const result={pages,plan:{paper_mm:[297,210],um_per_mm:1,params:{},strips:pages.map((_,i)=>({area:`invented-${i}`,sample:'Invented',bands:[{mosaic_rect_um:[0,0,297,148.5]}]}))}} as any;
+  return {pages,result,printTask,core:{printTask} as unknown as Core};
+}
+it('33 pages survive repeated zoom in/out/Fit and navigation in both directions with next-zoom and neighbour speculation',async()=>{
+  clearPrintPictureHistory();const f=memoryMount(),screen=new PrintScreen(f.core,1,()=>{},f.result,'Invented memory stress');
+  let held:NonNullable<ReturnType<PrintScreen['retain']>>[]=[];
+  try {
+    for(let pass=0;pass<2;pass++)for(const page of [...Array.from({length:33},(_,i)=>i),...Array.from({length:33},(_,i)=>32-i)]) {
+      const svg=await screen.complete(f.pages[page]);held.forEach(releasePicture);held=[];
+      expect(screen.sharpReady(page)).toBe(true);
+      for(const kind of ['band','frame']){const p=screen.retain(`grainatlas-${kind}:${page}`);expect(p).toBeDefined();held.push(p!);}
+      await screen.warmZoom(f.pages[page],3200,new AbortController().signal);
+      for(const pixels of [3200,6400,3200,1600]) {
+        await screen.ready(f.pages[page],pixels);
+        expect(screen.resolved(f.pages[page],pixels)).toBe(svg);
+        expect(screen.image(`grainatlas-band:${page}`)).toMatch(/^blob:/);
+        expect(pictureResidentBytes()).toBeLessThanOrEqual(PRINT_PICTURE_BUDGET);
+      }
+      const neighbour=page===32?31:page+1;
+      if(screen.canPrefetch)await screen.warm(f.pages[neighbour],1600,new AbortController().signal);
+      expect(screen.error).toBe('');
+    }
+  }finally{held.forEach(releasePicture);screen.release();clearPrintPictureHistory();}
+  expect(pictureResidentBytes()).toBe(0);
+});
+it('foreground pressure reclaims staged pictures from another retained screen before reducing the visible page',async()=>{
+  clearPrintPictureHistory();const f=memoryMount(),idle=new PrintScreen(f.core,1,()=>{},f.result,'Invented idle'),visible=new PrintScreen(f.core,2,()=>{},f.result,'Invented visible');
+  try {
+    await idle.complete(f.pages[0]);await idle.warmZoom(f.pages[0],3200,new AbortController().signal);
+    expect(idle.zoomReady(f.pages[0])).toBe(true);
+    await visible.complete(f.pages[1],3200);await visible.complete(f.pages[2],3200);
+    expect(visible.dimensions('grainatlas-band:2')).toEqual([3200,1600]);
+    expect(idle.zoomReady(f.pages[0])).toBe(false);expect(visible.memoryLimited(2)).toBe(false);
+    expect(pictureResidentBytes()).toBeLessThanOrEqual(PRINT_PICTURE_BUDGET);
+  }finally{idle.release();visible.release();clearPrintPictureHistory();}
+  expect(pictureResidentBytes()).toBe(0);
+});
+it('a single over-budget page completes at a fitting density and reports the preview limit without repeated jobs',async()=>{
+  clearPrintPictureHistory();const f=memoryMount(),screen=new PrintScreen(f.core,1,()=>{},f.result);
+  try {
+    await screen.complete(f.pages[0],12800);
+    expect(screen.resolved(f.pages[0],12800)).toBeDefined();expect(screen.sharpReady(0)).toBe(true);
+    expect(screen.memoryLimited(0)).toBe(true);expect(screen.memoryResolution('grainatlas-band:0')).toBe(true);
+    expect(screen.error).toBe('');expect(pictureResidentBytes()).toBeLessThanOrEqual(PRINT_PICTURE_BUDGET);
+    const calls=f.printTask.mock.calls.length;await screen.ready(f.pages[0],12800);expect(f.printTask.mock.calls).toHaveLength(calls);
+  }finally{screen.release();clearPrintPictureHistory();}
+  expect(pictureResidentBytes()).toBe(0);
+});
+it('a page that fits decoded memory is kept at the requested density even when conservative prefetch estimates are larger',async()=>{
+  clearPrintPictureHistory();const f=memoryMount();
+  f.result.plan.strips.forEach((s:any)=>s.bands[0].mosaic_rect_um=[0,0,297,297]);
+  const original=f.printTask.getMockImplementation()!;
+  f.printTask.mockImplementation(async(job,action,page)=>action==='screen'?original(job,action,page):sizedPair(Number(action.split(':')[1])||1600,Number(action.split(':')[1])||1600));
+  const screen=new PrintScreen(f.core,1,()=>{},f.result);
+  try {
+    // 81.92 MB for the pair fits the 96 MiB cap; its conservative speculation
+    // estimate exceeds it. A foreground page must not be downgraded for that.
+    await screen.complete(f.pages[0],3200);
+    expect(screen.dimensions('grainatlas-band:0')).toEqual([3200,3200]);
+    expect(screen.memoryLimited(0)).toBe(false);
+    const before=f.printTask.mock.calls.length;
+    await screen.warmZoom(f.pages[0],3200,new AbortController().signal);
+    expect(f.printTask.mock.calls).toHaveLength(before);
   }finally{screen.release();clearPrintPictureHistory();}
 });

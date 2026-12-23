@@ -32,7 +32,7 @@ test('entering Edit layout reuses measured pages and measures defaults only on t
  const calls=[],source={paper_mm:[210,297],params:{template:'strip'},sheet_bodies:Array(7).fill({}),strips:[]};
  const rendered=Array.from({length:7},(_,i)=>({sheet:i+1,key:`page:${i+1}`,items:[],svg:'<svg/>',warnings:[]}));
  const load=new Function('app','source','rendered','itemPages','readItems','emptyItems','calls',`
- let page=3,raw=undefined,plan=source,result={items:rendered,plan:{params:{}}},sequence=0,measurementSequence=0,gesture=undefined,disposed=false,fontsReady=false,measured,livePage,draft={},previewPage=null,drag=null,note='';
+ let page=3,raw=undefined,plan=source,result={items:rendered,plan:{params:{}}},sequence=0,measurementSequence=0,liveBase,gesture=undefined,disposed=false,fontsReady=false,measured,livePage,draft={},previewPage=null,drag=null,note='';
  const snapshot=x=>structuredClone(x),untrack=fn=>fn(),loadFonts=async()=>{},measurePage=async(_core,_plan,_raw,sheet)=>{calls.push(sheet);return rendered[sheet-1];};
  const $effect=fn=>fn();${effect}
  return {get measured(){return measured;},get livePage(){return livePage;},get note(){return note;}};
@@ -74,4 +74,20 @@ test('layout switches and named off-band notice precede the sample-list insertio
  for(const id of ['page-spots','page-spot-names','grain-numbers','off-band-spots'])assert.ok(sidebar.indexOf(`data-testid="${id}"`)<sidebar.indexOf('bind:this={editorControls}'));
  assert.equal((layout.match(/data-testid="off-band-spots"/g)??[]).length,1);
  assert.match(sidebar,/<QuickLayouts compact=\{editMode && \(editor.arrange \|\| compactEditing\)\}/);
+});
+
+test('item-only replies and copied spot-page containers reuse live defaults; geometry, display changes and failed measurements invalidate them',async()=>{
+ const effect=js(section(editor,'  $effect(() => {\n    const p = page,','  onMount(').replaceAll('$state.snapshot','snapshot'));
+ const create=new Function('itemPages','readItems','emptyItems',`
+ let page=0,raw=undefined,plan={paper_mm:[297,210],params:{template:'strip'},strips:[],sheet_bodies:[],item_context:{areas:[],grains:{},spot_pages:[{sheet:1}]}},result={items:[{sheet:1,key:'invented',items:[]}],plan:{params:{}}},measurementSequence=0,liveBase,fontsReady=true,disposed=false,measured,livePage,draft={},previewPage=null,drag=null,note='',effect;
+ let calls=0,fail=false;const app={core:Promise.resolve({})},gesture=undefined,snapshot=x=>structuredClone(x),untrack=f=>f(),loadFonts=async()=>{},measurePage=async()=>{calls++;if(fail){fail=false;throw Error('Invented defaults failure');}return result.items[0];};
+ const $effect=fn=>effect=fn;${effect}
+ return {refresh(){effect();},item(){plan={...plan,params:{...plan.params,print_items:{all:{invented:{color:'red'}}}},item_context:{...plan.item_context,spot_pages:plan.item_context.spot_pages.slice()}};},geometry(){plan={...plan,strips:plan.strips.slice()};},display(){plan={...plan,params:{...plan.params,spot_names:'short'}};},fail(){fail=true;},get calls(){return calls;},get note(){return note;}};
+ `)(itemPages,readItems,emptyItems);
+ create.refresh();await flush();assert.equal(create.calls,1);
+ create.item();create.refresh();await flush();assert.equal(create.calls,1,'no second engine job after changing only items');
+ create.geometry();create.refresh();await flush();assert.equal(create.calls,2);
+ create.display();create.refresh();await flush();assert.equal(create.calls,3);
+ create.fail();create.geometry();create.refresh();await flush();assert.match(create.note,/Invented defaults failure/);
+ create.refresh();await flush();assert.equal(create.calls,5,'retry does not reuse a rejected measurement');
 });

@@ -19,8 +19,8 @@ export function installPublishedPrintSource(app: AppState): () => void {
   };
   const grains=new Map<string,{rows:Grain[];edits:string;value:Grain[]}>();
   const requireArea=async (id:string,_reason:string,signal:AbortSignal)=>{
-    check();await requirePublishedAreas(app,[id],signal);check();
-    const core=await session;
+    check();const core=await session,release=core.requirePrintArea?.(id);
+    try {await requirePublishedAreas(app,[id],signal);check();}finally{release?.();}
     const resident=loadedPrintCrops(core,app.stitched[id].mosaic.tile_size);
     return {crop: (request:PrintCropRequest,signal:AbortSignal)=>resident.crop(source.request(id,request.rect_um,request.needed_um_per_px),signal)};
   };
@@ -115,7 +115,10 @@ export async function preparePublishedPrintTones(app:AppState,signal?:AbortSigna
   if(!app.remote || !app.project)return;
   const stored=storedBundleTones(app.project);
   const ids=Object.keys(stored).filter(id=>!publishedAreaReady(app,id) && stored[id].on_sha256!==app.remote!.atlas.areas.find(a=>a.id===id)?.mosaic_sha256);
-  if(ids.length)await requirePublishedAreas(app,ids,signal);
+  if(ids.length) {
+    const core=await app.core,releases=ids.map(id=>core.requirePrintArea?.(id));
+    try {await requirePublishedAreas(app,ids,signal);}finally{releases.forEach(release=>release?.());}
+  }
 }
 /** Shared by idle and foreground pages; never share picture history across
  * projects, geometry, processing, orientation or display tone revisions. */
