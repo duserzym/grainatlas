@@ -134,8 +134,12 @@ fn candidates_preserve_the_displayed_job_and_cancelled_or_changed_sources_are_re
     assert!(session.print_task(second, "quality", 0).is_err());
     let third = make(&session);
     session
-        .load_bundle_area("a", support::W, support::H, pixels)
+        .load_bundle_area("a", support::W, support::H, pixels.clone())
         .unwrap();
+    session.print_task(third, "quality", 0).unwrap();
+    let mut changed = pixels;
+    changed[0] ^= 1;
+    session.load_bundle_area("a", support::W, support::H, changed).unwrap();
     assert!(
         session
             .print_task(third, "quality", 0)

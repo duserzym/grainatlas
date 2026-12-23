@@ -29,6 +29,7 @@
   $effect(() => {
     const source=pages[page],index=page,layout=plan,owner=screen ?? screenPage(urls[page])?.screen;
     if(!source)return;
+    return untrack(()=>{
     const slot={};let cancelled=false,releasePending=()=>{};
     const install=(svg:string)=>{
       // Decoded replacements waiting for pointerup are live frame references,
@@ -54,6 +55,7 @@
     if(!owner){if(!/grainatlas-(band|frame):|data-print-deferred-sheet=/.test(source))install(source);return cleanup;}
     void owner.complete(source).then(svg=>{if(!cancelled)install(svg);}).catch(error=>{if(!cancelled)owner.fail(error);});
     return cleanup;
+    });
   });
   const pageReady=$derived(prepared?.source===pages[page] && prepared?.plan===plan);
   const pageCurrent=$derived(prepared?.page===page);

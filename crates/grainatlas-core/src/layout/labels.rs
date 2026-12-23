@@ -569,6 +569,7 @@ type GeometryMap<K,V> = HashMap<K,V,std::hash::BuildHasherDefault<GeometryHash>>
 #[derive(Default)]
 struct Grid {
     cells: GeometryMap<(i32, i32), Vec<usize>>,
+    ranges: Vec<Option<[i32;4]>>,
 }
 impl Grid {
     fn keys(r: Rect) -> impl Iterator<Item = (i32, i32)> {
@@ -579,11 +580,14 @@ impl Grid {
         (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
     }
     fn insert(&mut self, id: usize, r: Rect) {
+        if self.ranges.len() <= id { self.ranges.resize(id + 1, None); }
+        self.ranges[id] = Some([(r[0]/CELL).floor() as i32,(r[1]/CELL).floor() as i32,(r[2]/CELL).floor() as i32,(r[3]/CELL).floor() as i32]);
         for k in Self::keys(r) {
             self.cells.entry(k).or_default().push(id);
         }
     }
     fn remove(&mut self, id: usize, r: Rect) {
+        if let Some(range)=self.ranges.get_mut(id) { *range=None; }
         for k in Self::keys(r) {
             if let Some(v) = self.cells.get_mut(&k) {
                 v.retain(|x| *x != id);
@@ -591,14 +595,39 @@ impl Grid {
         }
     }
     fn query(&self, r: Rect) -> Vec<usize> {
+        let q = [(r[0]/CELL).floor() as i32,(r[1]/CELL).floor() as i32,(r[2]/CELL).floor() as i32,(r[3]/CELL).floor() as i32];
+        if q[2] < q[0] || q[3] < q[1] { return Vec::new(); }
+        let cells = ((i64::from(q[2])-i64::from(q[0])+1) as u64)
+            .saturating_mul((i64::from(q[3])-i64::from(q[1])+1) as u64);
+        // Long leaders cross many cells. Scan their exact integer cell bounds
+        // when that costs less than hashing those cells and deduplicating ids.
+        if cells > self.ranges.len() as u64 / 2 {
+            return self.ranges.iter().enumerate().filter_map(|(id,range)|range.filter(|b|q[0]<=b[2] && q[2]>=b[0] && q[1]<=b[3] && q[3]>=b[1]).map(|_|id)).collect();
+        }
+        let mut bits = [0u64; 64];
+        let mut used = 0;
         let mut ids = Vec::new();
         for k in Self::keys(r) {
             if let Some(v) = self.cells.get(&k) {
-                ids.extend(v);
+                for &id in v {
+                    if id < bits.len() * 64 {
+                        bits[id / 64] |= 1u64 << (id % 64);
+                        used = used.max(id / 64 + 1);
+                    } else { ids.push(id); }
+                }
             }
         }
         ids.sort_unstable();
         ids.dedup();
+        let large = ids;
+        let mut ids = Vec::new();
+        for (word, mut mask) in bits[..used].iter().copied().enumerate() {
+            while mask != 0 {
+                ids.push(word * 64 + mask.trailing_zeros() as usize);
+                mask &= mask - 1;
+            }
+        }
+        ids.extend(large);
         ids
     }
 }
@@ -671,6 +700,7 @@ impl PolygonIndex {
 struct Search<'a> {
     page: &'a Page,
     grain_shapes: Vec<PolygonIndex>,
+    nearby: RefCell<GeometryMap<usize,Vec<usize>>>,
     markers: Grid,
     fixed: Grid,
     grains: Grid,
@@ -879,15 +909,11 @@ impl Search<'_> {
         }
         for index in self.grains.query(c.bounds()) {
             let poly = &self.page.grains[index];
-            if polygon_rect(poly, c.rect) {
+            let shape = &self.grain_shapes[index];
+            if shape.rect(c.rect, poly) {
                 cost += 12.0;
             }
-            if c.path.windows(2).any(|s| {
-                poly.iter()
-                    .zip(poly.iter().cycle().skip(1))
-                    .take(poly.len())
-                    .any(|(a, b)| segments(s[0], s[1], *a, *b))
-            }) {
+            if c.path.windows(2).any(|s| shape.crosses(s[0], s[1], poly)) {
                 cost += 2.0;
             }
         }
@@ -905,10 +931,9 @@ impl Search<'_> {
             cost -= 0.2;
         }
         // Nearby direction consistency is a preference, never a hard condition.
-        for j in self
-            .markers
-            .query(expand(self.page.anchors[i].marker.bounds(), 12.0))
-        {
+        let mut nearby = self.nearby.borrow_mut();
+        let neighbours = nearby.entry(i).or_insert_with(||self.markers.query(expand(self.page.anchors[i].marker.bounds(), 12.0)));
+        for &j in neighbours.iter() {
             if j != i && self.current[j].as_ref().is_some_and(|b| b.dir != c.dir) {
                 cost += 0.04;
             }
@@ -1709,36 +1734,27 @@ impl Search<'_> {
                                 .all(|j| !self.page.anchors[j].marker.hits_box(room))
                         });
                     }
-                    edges.sort_by(|a, b| {
-                        distance(p, centre_of(*a))
-                            .total_cmp(&distance(p, centre_of(*b)))
-                            .then_with(|| {
-                                a.iter()
-                                    .zip(b)
-                                    .find_map(|(a, b)| {
-                                        let order = a.total_cmp(b);
-                                        (order != std::cmp::Ordering::Equal).then_some(order)
-                                    })
-                                    .unwrap_or(std::cmp::Ordering::Equal)
-                            })
+                    edges.sort_by_cached_key(|rect| {
+                        (cost_key(distance(p, centre_of(*rect))), rect.map(cost_key))
                     });
                     edges.dedup();
                     // Nearest-only route trials can all use the same blocked
                     // exit. Keep nearby slots and a spatially varied remainder
                     // within the existing 32-route budget.
                     let mut trials: Vec<_> = edges.drain(..edges.len().min(16)).collect();
+                    // The nearest existing trial changes only when a trial is
+                    // added. Retain the exact running minima rather than repeat
+                    // every hypot for every remaining slot at every iteration.
+                    let mut nearest:Vec<_>=edges.iter().map(|edge|trials.iter()
+                        .map(|r|distance(centre_of(*r),centre_of(*edge)))
+                        .fold(f64::INFINITY,f64::min)).collect();
                     while trials.len() < 32 && !edges.is_empty() {
-                        let at = (0..edges.len())
-                            .max_by_key(|&j| {
-                                cost_key(
-                                    trials
-                                        .iter()
-                                        .map(|r| distance(centre_of(*r), centre_of(edges[j])))
-                                        .fold(f64::INFINITY, f64::min),
-                                )
-                            })
-                            .unwrap();
-                        trials.push(edges.remove(at));
+                        let at=(0..edges.len()).max_by_key(|&j|cost_key(nearest[j])).unwrap();
+                        let next=edges.remove(at);nearest.remove(at);
+                        for (edge,score) in edges.iter().zip(&mut nearest) {
+                            *score=score.min(distance(centre_of(next),centre_of(*edge)));
+                        }
+                        trials.push(next);
                     }
                     for rect in trials {
                         let c = self.route(
@@ -2672,20 +2688,14 @@ impl Search<'_> {
             if !self.bad(i) {
                 continue;
             }
-            let mut far = candidates(self.page, &self.page.anchors[i], sizes[i]);
+            // Bare-plate feasibility cannot change until a candidate is accepted.
+            // Reject those plates before scoring/sorting their long leaders.
+            // Stable sorting retains the exact order of all feasible candidates.
+            let mut far: Vec<_> = candidates(self.page, &self.page.anchors[i], sizes[i])
+                .into_iter().filter(|c| self.conflicts(i, &Candidate {path: vec![], ..c.clone()}) == 0).collect();
             far.sort_by_cached_key(|c| cost_key(self.soft_score(i, c)));
             let mut attempts = 0;
             for c in far {
-                if self.conflicts(
-                    i,
-                    &Candidate {
-                        path: vec![],
-                        ..c.clone()
-                    },
-                ) > 0
-                {
-                    continue;
-                }
                 attempts += 1;
                 if attempts > if movable.len() < 8 { 16 } else { 8 } {
                     break;
@@ -2960,11 +2970,8 @@ impl Search<'_> {
                 waypoints.extend(corners(expand(l.rect, LEADER_CLEARANCE)));
             }
         }
-        waypoints.sort_by(|&a, &b| {
-            (distance(centre, a) + distance(a, target))
-                .total_cmp(&(distance(centre, b) + distance(b, target)))
-                .then(a[0].total_cmp(&b[0]))
-                .then(a[1].total_cmp(&b[1]))
+        waypoints.sort_by_cached_key(|&point| {
+            (cost_key(distance(centre, point) + distance(point, target)), point.map(cost_key))
         });
         waypoints.dedup();
         waypoints.truncate(48);
@@ -3674,6 +3681,7 @@ fn new_search(page: &Page) -> Search<'_> {
     let mut search = Search {
         page,
         grain_shapes:page.grains.iter().map(|p|PolygonIndex::new(p)).collect(),
+        nearby: RefCell::new(GeometryMap::default()),
         markers: Grid::default(),
         fixed: Grid::default(),
         grains: Grid::default(),
@@ -4637,6 +4645,27 @@ pub fn decorations(svg: &str, page: &mut Page) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grid_queries_preserve_sorted_cell_membership_across_both_paths() {
+        let mut grid = Grid::default();
+        let mut seed = 0x50a71e_u64;
+        let mut next = || {seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % 1000) as f64 / 10.0 - 30.0};
+        for i in 0..160 {
+            let x = next(); let y = next();
+            grid.insert(if i == 159 {5000} else {i}, [x,y,x+8.0,y+12.0]);
+        }
+        for i in 0..320 {
+            let x = next(); let y = next(); let size = if i % 2 == 0 {0.1} else {100.0};
+            let rect = [x,y,x+size,y+size];
+            let mut expected: Vec<_> = Grid::keys(rect).filter_map(|key| grid.cells.get(&key)).flatten().copied().collect();
+            expected.sort_unstable(); expected.dedup();
+            assert_eq!(grid.query(rect), expected);
+        }
+        grid.insert(6000, [0.0,0.0,1.0,1.0]);
+        grid.remove(6000, [0.0,0.0,1.0,1.0]);
+        assert!(!grid.query([-100.0,-100.0,100.0,100.0]).contains(&6000));
+    }
+
     use std::time::Instant;
     #[test]
     fn indexed_rectangles_and_lazy_background_order_match_the_full_predicates() {
@@ -4714,6 +4743,7 @@ mod tests {
         let mut search = Search {
             page,
             grain_shapes:page.grains.iter().map(|p|PolygonIndex::new(p)).collect(),
+        nearby: RefCell::new(GeometryMap::default()),
             markers: Grid::default(),
             fixed: Grid::default(),
             grains: Grid::default(),

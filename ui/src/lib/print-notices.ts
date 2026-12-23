@@ -1,10 +1,12 @@
+import {isCancellation} from './cancellation';
 import type { PrintScreen } from './print-screen';
 
 /** One label-only page per idle boundary, after the first sharp sheet. Input
  * cancels queued work; a foreground operation never queues behind the mount. */
 export function idlePrintNotices(screen: PrintScreen, total: number): () => void {
   let closed=false, active=false, idle:number|undefined, timer:ReturnType<typeof setTimeout>;
-  const cancel=()=>{clearTimeout(timer);if(idle!==undefined)window.cancelIdleCallback(idle);idle=undefined;};
+  let controller=new AbortController();
+  const cancel=()=>{controller.abort();controller=new AbortController();clearTimeout(timer);if(idle!==undefined)window.cancelIdleCallback(idle);idle=undefined;};
   const schedule=()=>{
     cancel();
     if(closed || active || screen.noticesComplete(total))return;
@@ -15,9 +17,9 @@ export function idlePrintNotices(screen: PrintScreen, total: number): () => void
   };
   const run=async()=>{
     if(closed || active)return;
-    active=true;
-    try {await screen.nextNotice(total);}
-    catch(error){if(!closed)screen.fail(error);return;}
+    active=true;const signal=controller.signal;
+    try {await screen.nextNotice(total,signal);}
+    catch(error){if(!closed && !signal.aborted && !isCancellation(error)){screen.fail(error);return;}}
     finally {active=false;}
     schedule();
   };

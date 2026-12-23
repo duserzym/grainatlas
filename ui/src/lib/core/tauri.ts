@@ -76,8 +76,8 @@ export class TauriCore implements Core {
   private workQueue=new CoreWorkQueue();
   prioritizePrint() {return this.workQueue.reserveForeground();}
   requirePrintArea(area:string) {return this.workQueue.allowDependency(`area:${area}`);}
-  private call<T = unknown>(cmd: string, args: InvokeArgs = {}, idle = (cmd === 'load_bundle_area' || cmd === 'ownership' || cmd === 'print_band_image')): Promise<T> {
-    return this.workQueue.run(()=>tauriInvoke<T>(cmd, STATELESS.has(cmd) ? args : { ...(args as Record<string, unknown>), tab: this.tab }),idle,cmd==='load_bundle_area'?`area:${(args as {areaId:string}).areaId}`:undefined);
+  private call<T = unknown>(cmd: string, args: InvokeArgs = {}, idle = (cmd === 'load_bundle_area' || cmd === 'ownership' || cmd === 'print_band_image'),signal?:AbortSignal): Promise<T> {
+    return this.workQueue.run(()=>tauriInvoke<T>(cmd, STATELESS.has(cmd) ? args : { ...(args as Record<string, unknown>), tab: this.tab }),idle,cmd==='load_bundle_area'?`area:${(args as {areaId:string}).areaId}`:undefined,signal);
   }
 
   async openFiles(_name: string, _files: PackageFile[]): Promise<OpenResult> {
@@ -236,19 +236,19 @@ export class TauriCore implements Core {
     return bytes(await this.call<ArrayBuffer>('export_png', { areaId, tone: JSON.stringify(tone) }));
   }
   async layout(params: LayoutParams, grains: Record<string, Grain[]>, spots: Spot[], labels: Label[], tone: Record<string, ToneParams>): Promise<LayoutResult> {
-    return JSON.parse(await this.call<string>('layout', { params: JSON.stringify(params), grains: this.grainJson.map(grains), spots: JSON.stringify(spots), labels: JSON.stringify(labels), tone: JSON.stringify(tone) }));
+    return this.printJobs.remember(JSON.parse(await this.call<string>('layout', { params: JSON.stringify(params), grains: this.grainJson.map(grains), spots: JSON.stringify(spots), labels: JSON.stringify(labels), tone: JSON.stringify(tone) })) as LayoutResult,()=>this.layout(params,grains,spots,labels,tone));
   }
   async register(pairs: [[number, number], [number, number]][]) {
     return JSON.parse(await this.call<string>('register', { pairs: JSON.stringify(pairs) }));
   }
   async printPages(job: number): Promise<string[]> {
-    return this.printJobs.task(job,'full',async(id,action,page)=>{
-      if(action==='full')return (await this.printResult<{pages:string[]}>('print_task',{job:id,action,page})).pages;
-      await this.call<ArrayBuffer>('print_task',{job:id,action,page});return [];
+    return this.printJobs.task(job,'full',async(id,action,page,signal)=>{
+      if(action==='full')return (await this.printResult<{pages:string[]}>('print_task',{job:id,action,page},signal)).pages;
+      await this.call<ArrayBuffer>('print_task',{job:id,action,page},false,signal);return [];
     });
   }
-  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness, idle = false): Promise<Uint8Array> {
-    return this.printJobs.task(job,action,async(id,op,requestedPage)=>bytes(await this.call<ArrayBuffer>('print_task', { job:id, action:op, page:requestedPage, ...(paper ? { paper: JSON.stringify(paper) } : {}) },idle || op==='notices' || op==='strip_notice')),page);
+  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness, idle = false, signal?:AbortSignal): Promise<Uint8Array> {
+    return this.printJobs.task(job,action,async(id,op,requestedPage,taskSignal,foreground)=>bytes(await this.call<ArrayBuffer>('print_task', { job:id, action:op, page:requestedPage, ...(paper ? { paper: JSON.stringify(paper) } : {}) },!foreground && op!=='accept' && (idle || op==='notices' || op==='strip_notice'),taskSignal)),page,signal);
   }
   async paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]> {
     return this.printResult('paper_output', { pages: JSON.stringify(pages), settings: JSON.stringify(settings) });
@@ -296,9 +296,9 @@ export class TauriCore implements Core {
   private printParser: Worker | null = null;
   private printSequence = 0;
   private printReplies = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-  private async printResult<T>(command: string, args: InvokeArgs): Promise<T> {
+  private async printResult<T>(command: string, args: InvokeArgs,signal?:AbortSignal): Promise<T> {
     if (this.printClosed) throw new Error('Project closed');
-    const body = await this.call<ArrayBuffer>(command, args);
+    const body = await this.call<ArrayBuffer>(command, args,false,signal);
     if (this.printClosed) throw new Error('Project closed');
     return this.printMessage<T>({body},[body]);
   }
@@ -334,7 +334,7 @@ export class TauriCore implements Core {
   async printCropPixels(plan: import('../print-crops').PrintCropPlan,pixels:Uint8Array):Promise<RawImage> {return img(await tauriInvoke<ArrayBuffer>('print_crop_pixels',cropPayload(plan,pixels)))!;}
   async printCropPictures(image:RawImage,rect:SheetRect,grains:Grain[]):Promise<Uint8Array> {return bytes(await tauriInvoke<ArrayBuffer>('print_crop_pictures',cropPayload({w:image.w,h:image.h,rect,grains},image.data)));}
   async printWhole(params: WholeParams, tone: Record<string, ToneParams>): Promise<WholeResult> {
-    return this.printResult('print_whole', { params: JSON.stringify(params), tone: JSON.stringify(tone) });
+    return this.printJobs.remember(await this.printResult<WholeResult>('print_whole', { params: JSON.stringify(params), tone: JSON.stringify(tone) }),()=>this.printWhole(params,tone));
   }
 
   async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number, idle=false): Promise<import('../page-items/types').ItemPage | null> { const run=()=>nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args,idle), plan, data, sheet); return plan?run():this.printJobs.items(data,run,id=>this.printTask(id,'accept')); }

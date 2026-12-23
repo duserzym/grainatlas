@@ -18,7 +18,8 @@
   import TextToolbar from './TextToolbar.svelte';
   import FieldMenu from './FieldMenu.svelte';
   import InlineText from './InlineText.svelte';
-  let { plan, result, page, controls, gesture, onbackground = () => { }, onbandpreview = () => { }, bandSelection = [], selectBands, oncommit, grainMode = false, snapping = true, busy = false }: {
+  let { frameReady=true, plan, result, page, controls, gesture, onbackground = () => { }, onbandpreview = () => { }, bandSelection = [], selectBands, oncommit, grainMode = false, snapping = true, busy = false }: {
+      frameReady?:boolean;
       gesture?:PrintGesture;
       plan: SheetPlan;
       result: SheetResult;
@@ -63,8 +64,10 @@
   const layers = $derived(renderedPage ? separatePage(result.pages[page], renderedPage) : measured ? separatePage(result.pages[page], measured) : null);
   let releaseBackground=()=>{};
   $effect(() => {
+    if(!frameReady)return;
     const notify=onbackground,source=result.pages[page];
-    notify(layers?.separated ? layers.background : null, source);
+    const background=layers?.separated ? layers.background : source;
+    untrack(()=>notify(background,source));
     releaseBackground=()=>notify(null,source);
   });
   const basePage = $derived(livePage);

@@ -352,7 +352,7 @@ impl Session {
             } else {serde_json::to_string(&value).map_err(invalid)?};
             if incremental {frame_cache.published=id;}
             if job.active.is_none() { *self.sheet_images.last.lock().unwrap() = Some(last_sheet); }
-            job.insert(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value, fallback: None, pdf: None });
+            job.insert(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),(o.mosaic_json.w,o.mosaic_json.h,o.mosaic_json.sha256.clone()))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value, fallback: None, pdf: None });
             Ok(json)
         } else { *self.sheet_images.last.lock().unwrap() = Some(last_sheet); serde_json::to_string(&value).map_err(invalid) }
     }
@@ -360,7 +360,7 @@ impl Session {
     fn fallback_job(&self, request: FullRequest, mut result: serde_json::Value) -> Result<String> {
         let id = self.sheet_images.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         result["job_id"] = id.into();
-        self.sheet_images.job.lock().unwrap().insert(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: BTreeMap::new(), plan: None, grains: Default::default(), tone: BTreeMap::new(), full: BTreeMap::new(), result: result.clone(), fallback: Some(request), pdf: None });
+        self.sheet_images.job.lock().unwrap().insert(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),(o.mosaic_json.w,o.mosaic_json.h,o.mosaic_json.sha256.clone()))).collect(), styles: BTreeMap::new(), plan: None, grains: Default::default(), tone: BTreeMap::new(), full: BTreeMap::new(), result: result.clone(), fallback: Some(request), pdf: None });
         serde_json::to_string(&result).map_err(invalid)
     }
     pub fn layout_preview(&self, params: &str, grains: &str, spots: &str, labels: &str, tone: &str) -> Result<String> {
@@ -442,7 +442,14 @@ impl Session {
         }
         let job = guard.jobs.get_mut(&id).ok_or_else(|| invalid("print job replaced; make sheets again"))?;
         if action == "pdf_abort" { job.pdf = None; return Ok(b"{}".to_vec()); }
-        if !job.sources.iter().all(|(id, source)| self.outputs.get(id).is_some_and(|o| source.ptr_eq(&std::sync::Arc::downgrade(&o.base)))) { return Err(invalid("print source changed; make sheets again")); }
+        if !job.sources.iter().all(|(id, source)| self.outputs.get(id).is_some_and(|o| source.0==o.mosaic_json.w && source.1==o.mosaic_json.h && source.2==o.mosaic_json.sha256)) { return Err(invalid("print source changed; make sheets again")); }
+        // A metadata-only job binds each source when its pixels first arrive.
+        // Subsequent reloads must preserve that content identity.
+        for (id, output) in &self.outputs {
+            if !job.sources.iter().any(|(source, _)| source == id) {
+                job.sources.push((id.clone(), (output.mosaic_json.w, output.mosaic_json.h, output.mosaic_json.sha256.clone())));
+            }
+        }
         if action == "notices" || action == "screen" {
             let project = self.project.as_ref().ok_or_else(|| invalid("no project"))?;
             let plan=job.plan.as_ref().ok_or_else(||invalid("this print job has no bands"))?;
@@ -472,7 +479,7 @@ impl Session {
                 // replace its item layer after label placement; no registration,
                 // masks or project-wide audit is needed for this screen reply.
                 let cached=job.result["pages"][page].as_str().zip(job.result["items"][page]["svg"].as_str())
-                    .filter(|(svg,_)|!svg.contains("data-print-deferred-sheet="));
+                    .filter(|(svg,_)|!job.ready && !svg.contains("data-print-deferred-sheet="));
                 let labelled=cached.and_then(|(svg,items)|sheets::labelled_frame(svg,items,plan,page).ok());
                 let (svg,items,reports)=if let Some((svg,items))=labelled {
                     let reports=plan.item_context.as_ref().and_then(|c|(!c.spot_pages.is_empty()).then(||c.spot_pages.iter().map(|p|p.report.clone()).collect::<Vec<_>>()));
@@ -772,7 +779,7 @@ struct PrintJob {
     id: usize,
     next: usize,
     ready: bool,
-    sources: Vec<(String, std::sync::Weak<Vec<u8>>)>,
+    sources: Vec<(String, (usize, usize, String))>,
     styles: BTreeMap<String,String>,
     plan: Option<sheets::SheetPlan>,
     grains: std::sync::Arc<BTreeMap<String, Vec<Grain>>>,

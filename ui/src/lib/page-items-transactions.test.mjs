@@ -14,6 +14,7 @@ const section = (start, end) => {
 };
 const harness = `
 import {tick} from '${import.meta.resolve('svelte')}';
+import {isCancellation} from '${new URL('./cancellation.ts',import.meta.url).href}';
 import {LatestPrintValue} from '${new URL('./print-latest.ts',import.meta.url).href}';
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { withItems } from '${new URL('./page-items/adapter.ts',import.meta.url).href}';

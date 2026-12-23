@@ -18,7 +18,7 @@ class CloneCheckingWorker {
     requests.push(structuredClone(payload));
     if (payload.op === 'init') return;
     const value = payload.op === 'paperOutput' ? payload.args?.pages ?? ['<svg>synthetic calibration</svg>']
-      : new Uint8Array([37, 80, 68, 70]);
+      : payload.op==='printSheets' ? {job_id:1,pages:['<svg/>']} : new Uint8Array([37, 80, 68, 70]);
     queueMicrotask(() => this.onmessage?.({ data: { id: payload.id, ok: true, value } }));
   }
   terminate() {}
@@ -39,6 +39,7 @@ for (const path of ['browser print', 'Windows print and retry', 'staged PDF', 'f
     const core = new WasmCore();
     try {
       if (path === 'staged PDF') {
+        await core.printSheets({} as any, {}, {});
         const quality = new PrintQuality(core, 1, 1); quality.ready = true;
         await quality.pdf(() => {}, () => false, state.settings);
         expect(requests.find(r => r.op === 'printTask')?.args?.paper).toEqual({ enabled: true, gamma: 1.25 });

@@ -17,7 +17,7 @@ export function idlePrintNeighbours(screen:PrintScreen,pages:string[],page:numbe
         idle=undefined;if(closed)return;
         active=true;const signal=controller.signal;
         try {if(zoom)await screen.warmZoom(pages[next],density,signal);else await screen.warm(pages[next],1600,signal);}
-        catch(error){if(!closed && !isCancellation(error))screen.fail(error);}
+        catch(error){if(!closed && !signal.aborted && !isCancellation(error))screen.fail(error);}
         finally {active=false;schedule();}
       };
       if('requestIdleCallback' in window)idle=window.requestIdleCallback(deadline=>{idle=undefined;if(deadline.timeRemaining()<8){schedule();return;}void run();});

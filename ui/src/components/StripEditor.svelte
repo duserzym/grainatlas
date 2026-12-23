@@ -1,4 +1,7 @@
 <script lang="ts">
+  import {isCancellation} from '../lib/cancellation';
+  import {followBandPictures} from '../lib/print-band-picture';
+  import {releasePicture} from '../lib/print-picture';
   import type {PrintScreen} from '../lib/print-screen';
   import type {PrintPageFrame} from '../lib/print-page-frame';
   import {LatestPrintValue} from '../lib/print-latest';
@@ -53,10 +56,22 @@
   const canUndo = $derived.by(() => { void revision; return app.canUndo; });
   const canRedo = $derived.by(() => { void revision; return app.canRedo; });
   const pairs = $derived.by(() => { void revision; return splitPairs(base, history.edits); });
+  const heldPictures=new Map<string,import('../lib/print-picture').PrintPicture>();
+  let activeBandKeys=new Set<string>();
+  function prunePictures(){
+    const next={...images};
+    for(const [key,url] of Object.entries(next))if(!activeBandKeys.has(key)){
+      delete next[key];cache.delete(key);bandPictures.delete(url);
+      const picture=heldPictures.get(key);
+      if(picture){heldPictures.delete(key);releasePicture(picture);}else URL.revokeObjectURL(url);
+    }
+    images=next;
+  }
   const bounds = $derived.by(() => {
     const rects: Record<string, SheetRect> = {};
-    for (const [area, summary] of Object.entries(app.stitched)) {
-      const m = summary.mosaic;
+    for (const rec of app.project?.areas ?? []) {
+      const area=rec.id,m=app.stitched[area]?.mosaic ?? rec.mosaic;
+      if(!m)continue;
       const size:[number,number]=[m.w*m.um_per_px,m.h*m.um_per_px];
       const image=imageTransform(areaImageEdits(app.project,area),size);
       const b=pointBounds([[0,0],[size[0],0],size,[0,size[1]]].map(p=>applyAffine(image,p as [number,number])));
@@ -76,22 +91,54 @@
   $effect(() => {
     if (!enabled || editorState.arrange) return;
     const bands = result.plan.strips.filter(s => !s.hidden && s.sheet === page).flatMap(s => s.bands);
+    activeBandKeys=new Set(bands.map(bandImageKey));
     const tones = $state.snapshot(app.tone) as Record<string, ToneParams>;
     for (const band of bands) {
       const key = bandImageKey(band);
       if (cache.has(key)) continue;
       const rect = $state.snapshot(band.mosaic_rect_um) as SheetRect;
-      const promise = app.core.then(core => core.printBandImage(band.key.area, rect, tones)).then(async bytes => {
-        const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
-        try {const image=new Image();image.src=url;await image.decode();if(!disposed)bandPictures.set(url,image);} catch(error) {URL.revokeObjectURL(url);throw error;}
-        if (disposed) URL.revokeObjectURL(url); else images = { ...images, [key]: url };
+      const owner=screen,svg=result.pages[page];
+      const all=result.plan.strips.filter(s=>!s.hidden).flatMap(s=>s.bands);
+      const index=all.indexOf(band);
+      const promise = (owner && index>=0 ? untrack(()=>owner.complete(svg)).then(()=>{
+        if(disposed || !activeBandKeys.has(key))throw new DOMException('Print editor closed','AbortError');
+        const picture=owner.retain(`grainatlas-band:${index}`);
+        if(!picture)throw new Error('The sharp strip picture is missing. Try the preview again.');
+        const held=heldPictures.get(key);
+        if(held?.url===picture.url)releasePicture(picture);
+        else {heldPictures.set(key,picture);if(held)void tick().then(()=>releasePicture(held));}
+        return {url:picture.url,shared:true};
+      }) : app.core.then(core => core.printBandImage(band.key.area, rect, tones)).then(bytes=>({url:URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' })),shared:false}))).then(async ({url,shared}) => {
+        try {const image=bandPictures.get(url) ?? new Image();if(!image.src){image.src=url;await image.decode();}if(!disposed && activeBandKeys.has(key))bandPictures.set(url,image);} catch(error) {if(!shared)URL.revokeObjectURL(url);throw error;}
+        if(disposed || !activeBandKeys.has(key)){
+          if(shared){const held=heldPictures.get(key);if(held){heldPictures.delete(key);releasePicture(held);}}else URL.revokeObjectURL(url);
+          cache.delete(key);return url;
+        }
+        if(shared && heldPictures.get(key)?.url!==url)return url;
+        images = { ...images, [key]: url };
+        void tick().then(()=>{if(!disposed)prunePictures();});
         return url;
       });
       cache.set(key, promise);
-      promise.catch(e => { cache.delete(key); if (!disposed) app.error = String(e); });
+      promise.catch(e => { cache.delete(key); if (!disposed && !(e instanceof DOMException && e.name==='AbortError')) app.error = String(e); });
     }
   });
-  onDestroy(() => { disposed = true;bandPictures.clear(); onpending(false); for (const url of Object.values(images)) URL.revokeObjectURL(url); });
+  $effect(()=>{
+    if(!enabled || editorState.arrange)return;
+    const owner=screen,all=result.plan.strips.filter(s=>!s.hidden).flatMap(s=>s.bands.map(b=>({band:b,sheet:s.sheet}))),index=page;
+    if(!owner)return;
+    const keys=new Map(all.flatMap((entry,i)=>entry.sheet===index?[[i,bandImageKey(entry.band)] as const]:[]));
+    return untrack(()=>followBandPictures(owner,keys,key=>heldPictures.get(key)?.url,key=>{
+      const old=images[key];if(old)bandPictures.delete(old);
+      images={...images};
+    },(key,picture,image)=>{
+      if(disposed || !activeBandKeys.has(key)){releasePicture(picture);return;}
+      const old=heldPictures.get(key);heldPictures.set(key,picture);
+      bandPictures.set(picture.url,image);images={...images,[key]:picture.url};
+      void tick().then(()=>{if(old){if(old.url!==picture.url)bandPictures.delete(old.url);releasePicture(old);}if(!disposed)prunePictures();});
+    },error=>{if(!disposed && !isCancellation(error))app.error=String(error);}));
+  });
+  onDestroy(() => { disposed = true;bandPictures.clear(); onpending(false); for (const url of Object.values(images))if(![...heldPictures.values()].some(p=>p.url===url)) URL.revokeObjectURL(url);heldPictures.forEach(releasePicture);heldPictures.clear(); });
 
   export function setPageDesign(data:PrintItems):Promise<void> {
     if(app.readOnly || unsupportedDesign)return Promise.resolve();
@@ -137,7 +184,7 @@
   function enqueue(task: () => Promise<void>) {
     refusal='';queued++;
     updatePending();
-    queue = queue.then(() => disposed ? undefined : task()).catch(e => { announce(String(e)); app.error = String(e); }).finally(async () => { await tick(); queued--; updatePending(); });
+    queue = queue.then(() => disposed ? undefined : task()).catch(e => { if(!disposed && !isCancellation(e)){announce(String(e)); app.error = String(e);} }).finally(async () => { await tick(); queued--; updatePending(); });
   }
   function edit(e: LayoutAction | (() => Promise<LayoutAction | null>), destination?: number, group = '', nudgeDelta?: [number, number]) {
     if (app.readOnly) return;
@@ -253,10 +300,8 @@
         app.checkpoint();app.project.print_items=data;app.dirty=true;
       }
       if(disposed)return;
-      const unchanged=r.items?.find(p=>p.sheet===page+1)?.svg===result.items?.find(p=>p.sheet===page+1)?.svg;
       history.load(edits);onresult(r);onchange();revision++;
-      if(unchanged)refuse('The item settings were saved; this page looks the same.');
-      else announce('Page design updated');
+      announce('Page design updated');
     });
     return queue;
   }

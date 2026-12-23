@@ -31,7 +31,7 @@
   export function pageItemStatus() { return itemEditor?.status() ?? ''; }
   let itemEditor = $state<ReturnType<typeof PageItemsEditor>>();
   let itemBandPreview=$state<{keys:StripKey[];delta:[number,number];boxes?:Record<string,Box>}>({keys:[],delta:[0,0]});
-  let itemBackground=$state<{source:string;url:string;owner?:PrintScreen|null}|null>(null);
+  let itemBackground=$state<{page:number;source:string;url:string;owner?:PrintScreen|null}|null>(null);
   let pageReady=$state(false);
   let arrangeReady=$state(false);
   let displayedPage=$state('');
@@ -48,9 +48,11 @@
     const owner=screen ?? screenPage(urls[page])?.screen;
     if(itemBackground?.source===source && svg===lastBackground && itemBackground.owner===owner)return;
     lastBackground=svg;const old=itemBackground?.url;
-    itemBackground=svg?{source,owner,url:createScreenPage(svg,owner)}:null;
+    itemBackground=svg?{page,source,owner,url:createScreenPage(svg,owner)}:null;
     if(old)void tick().then(()=>revokeScreenPage(old));
   }
+  const hasItemEditor=$derived(!!plan.params.template && (plan.params.planner_version ?? 0)>=3 && !!itemResult && !!itemControls && !!commitItems && !split);
+  const labelledFrameReady=$derived.by(()=>{requestedResult;return !screen || !!screen.page(page);});
   let lastBackground:string|null=null;
   onDestroy(()=>{if(itemBackground)revokeScreenPage(itemBackground.url);});
   let fittedViewport = $state<string | null>(null);
@@ -273,7 +275,7 @@
       <div class="drop-feedback"><DropMarker kind={drag.slot?.sheet !== page ? 'sheet' : drag.target ? 'band' : 'row'} refused={drag.refused} /></div>
     {/if}
     <PanZoom layoutKey={viewportKey} onfit={fitted} bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={plan.paper_mm.join(',')} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: releasePage, oncancel: cancel, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => pageCurrent && (itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]')) }}>
-      <PrintPage {viewportReady} frame={pageFrame} {gesture} onready={v=>pageReady=v} ondisplay={v=>displayedPage=v} class="page" src={itemBackground && itemBackground.source===pages[page]?itemBackground.url:urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
+      <PrintPage {viewportReady} frame={pageFrame} {gesture} onready={v=>pageReady=v} ondisplay={v=>displayedPage=v} class="page" src={hasItemEditor ? itemBackground?.page===page ? itemBackground.url : '' : urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
       {#if drag?.moved && !drag.selectedGrains && !split && drag.strip.bands.every(b=>pictures.has(images[bandImageKey(b)]))}
         {@const old = stripBlock(drag.strip)}
         <div class="erase" style={rectStyle(old)}></div>
@@ -354,8 +356,8 @@
           <line class="split" x1={axis === 'x' ? br[0] + at : br[0]} x2={axis === 'x' ? br[0] + at : br[2]} y1={axis === 'y' ? br[1] + at : br[1]} y2={axis === 'y' ? br[1] + at : br[3]} />
         {/if}
       </svg>
-      {#if plan.params.template && (plan.params.planner_version ?? 0) >= 3 && itemResult && itemControls && commitItems && !split}
-        <PageItemsEditor bind:this={itemEditor} {gesture} grainMode={selectionMode === 'grains'} onbackground={background} onbandpreview={(keys,delta,boxes)=>itemBandPreview={keys,delta,boxes}} plan={plan} result={itemResult} {page} controls={itemControls} bandSelection={selections} selectBands={setBands} oncommit={commitItems} snapping={snap} busy={itemBusy || !pageCurrent}/>
+      {#if hasItemEditor && itemResult && itemControls && commitItems}
+        <PageItemsEditor frameReady={labelledFrameReady} bind:this={itemEditor} {gesture} grainMode={selectionMode === 'grains'} onbackground={background} onbandpreview={(keys,delta,boxes)=>itemBandPreview={keys,delta,boxes}} plan={plan} result={itemResult} {page} controls={itemControls} bandSelection={selections} selectBands={setBands} oncommit={commitItems} snapping={snap} busy={itemBusy || !pageCurrent}/>
       {/if}
       <svg class="overlay" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} viewBox={`0 0 ${plan.paper_mm[0]} ${plan.paper_mm[1]}`} aria-label="Band handles">
         {#each strips.filter(s => activeKeys().some(k => sameKey(k, s.key))) as s (keyId(s.key))}

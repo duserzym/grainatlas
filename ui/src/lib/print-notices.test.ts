@@ -30,3 +30,14 @@ it('makes a failed notice task visible and does not spin on the error',async()=>
     expect(screen.nextNotice).toHaveBeenCalledOnce();expect(screen.fail).toHaveBeenCalledWith(expect.objectContaining({message:'Invented notice failure'}));close();
   }finally{vi.unstubAllGlobals();vi.useRealTimers();}
 });
+it('an active idle notice aborted by input swallows its late error and resumes without another input',async()=>{
+ vi.useFakeTimers();const doc=new EventTarget();vi.stubGlobal('document',doc);vi.stubGlobal('window',{});
+ let done=false;
+ const screen={noticesComplete:()=>done,nextNotice:vi.fn().mockImplementationOnce((_total:number,signal:AbortSignal)=>new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('invalid: print job replaced; make sheets again'))))).mockImplementation(async()=>{done=true;}),fail:vi.fn()} as unknown as PrintScreen;
+ const close=idlePrintNotices(screen,2);
+ try{
+  await vi.advanceTimersByTimeAsync(100);expect(screen.nextNotice).toHaveBeenCalledOnce();
+  const signal=vi.mocked(screen.nextNotice).mock.calls[0][1]!;doc.dispatchEvent(new Event('pointerdown'));expect(signal.aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(300);expect(screen.nextNotice).toHaveBeenCalledTimes(2);expect(screen.fail).not.toHaveBeenCalled();expect(done).toBe(true);
+ }finally{close();vi.unstubAllGlobals();vi.useRealTimers();}
+});

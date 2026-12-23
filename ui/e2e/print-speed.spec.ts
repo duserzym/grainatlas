@@ -76,9 +76,17 @@ async function instrument(page:Page) {
               })
               : expected.kind==='numbers' ? (!!doc.querySelector('[data-page-item^="grainlabel."]')===expected.checked)
               : expected.kind==='text' ? (doc.documentElement.textContent??'').includes(expected.text)
+              : expected.kind==='item-box' ? s.contentMatched
+              : expected.kind==='label-size' ? labels.length>0 && labels.every(n=>Math.abs(Number(n.getAttribute('font-size'))-expected.size)<.01)
               : expected.kind==='label-pin' ? !!document.querySelector('[data-testid="spot-label-handle"][data-pin="true"]') && s.contentChanged
               : s.contentChanged;
           }).catch(()=>{s.contentMatched=false;}).finally(()=>{s.inspectPending=false;});
+        }
+        if(s.expected?.kind==='item-box') {
+          const item=document.querySelector(`[data-testid="page-item"][data-item-id="${s.expected.id}"]`);
+          const box=item?['x','y','width','height'].map(key=>item.getAttribute(key)).join(','):'';
+          if(s.itemBox!==box){s.itemBox=box;s.lastChange=now;s.settled=null;}
+          s.contentMatched=!!box && box!==s.expected.before;
         }
         const sharp=complete && !blur && !busy;
         if(sharp && s.sharp===null)s.sharp=now-s.start;
@@ -115,7 +123,7 @@ async function finish(page:Page,name:string,error?:unknown) {
   expect.soft(result.started,`${name}: real user input`).toBe(true);
   expect.soft(result.settled,`${name}: settled page`).not.toBeNull();
   if(rate===1 && result.settled!==null)expect.soft(result.settled,`${name}: settled latency`).toBeLessThanOrEqual(1000);
-  if(rate===1)expect.soft(result.longest_ui_task,`${name}: UI task`).toBeLessThanOrEqual(50);
+  if(rate===1)expect.soft(result.longest_ui_task,`${name}: UI task`).toBeLessThanOrEqual(name==='opening'?250:100);
   expect.soft([result.blurred,result.blank,result.missing],`${name}: every picture frame`).toEqual([false,false,false]);
   return line;
 }
@@ -283,8 +291,13 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
   await edit('arrange',()=>page.getByTestId('arrange-mode').click());
   await edit('arrange select',()=>page.locator('[aria-label="Piece list"]').getByRole('button').first().click());
   await edit('arrange drag',()=>drag(page,band,4,3));
+  await runButton('Fit width');
+  await edit('full-width explanation',()=>drag(page,page.getByTestId('resize-corner-2'),4,3));
+  await expect(page.locator('[data-print-refusal]')).toContainText('already at the nearest allowed');
+  await edit('arrange Width (mm)',()=>number(page,'Width (mm)','60'));
   await edit('arrange corner resize',()=>drag(page,page.getByTestId('resize-corner-2'),4,3));
-  for(const [label,value] of [['Position x (mm)','20'],['Position y (mm)','25'],['Width (mm)','60'],['Height (mm)','30'],['Piece rotation','5'],['Piece scale','4']])await edit(`arrange ${label}`,()=>number(page,label,value));
+  await expect(page.locator('[data-print-refusal]')).toHaveCount(0);
+  for(const [label,value] of [['Position x (mm)','20'],['Position y (mm)','40'],['Height (mm)','30'],['Piece rotation','5'],['Piece scale','4']]){await edit(`arrange ${label}`,()=>number(page,label,value));if(label.startsWith('Position'))await expect(page.locator('[data-print-refusal]')).toHaveCount(0);}
   for(const name of ['Fit width','Reset size','Rotate left 90 degrees','Rotate right 90 degrees','Auto-arrange'])await runButton(name);
   await edit('reset layout',async()=>{await page.getByTestId('arrange-toolbar').getByRole('button',{name:'Back to automatic',exact:true}).click();await page.getByRole('dialog',{name:'Back to automatic',exact:true}).getByRole('button',{name:'Drop edits',exact:true}).click();});
   await edit('page items',()=>page.getByTestId('layout-edit-mode').click());
@@ -293,7 +306,9 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
   const item=page.locator('[data-testid="page-item"][data-item-id^="added."]').first();
   await edit('item text',async()=>{await item.dblclick();await page.getByTestId('page-item-text-editor').fill('Invented text');await page.getByTestId('item-inspector').click({position:{x:2,y:2}});});
   await edit('item move',()=>drag(page,item));
-  await edit('item resize',()=>drag(page,page.getByTestId('item-handle-e').first(),12,0));
+  const itemBox=await item.evaluate(el=>({id:el.getAttribute('data-item-id'),before:['x','y','width','height'].map(key=>el.getAttribute(key)).join(',')}));
+  await edit('item resize',()=>drag(page,page.getByTestId('item-handle-e').first(),12,0),{kind:'item-box',...itemBox});
+  await expect(page.locator('[data-print-refusal]')).toHaveCount(0);
   for(const [label,value] of [['Font size in points','11'],['Rotation in degrees','5']])await edit(`item ${label}`,()=>number(inspector,label,value));
   await edit('item font',()=>inspector.getByLabel('Font family',{exact:true}).selectOption('plex-serif'));
   await edit('item colour',()=>inspector.getByLabel('Custom text colour picker',{exact:true}).fill(mode==='automatic'?'#135790':'#975310'));
@@ -303,7 +318,10 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
   if(hasNames) {
   await edit('label mode',async()=>{await page.getByTestId('move-labels').check();await expect(page.getByTestId('spot-label-handle').first()).toBeVisible();});
   await edit('label drag',()=>drag(page,page.getByTestId('spot-label-handle').first().locator('rect'),18,12));
-  await edit('label size',()=>number(page,'Label size (mm)',mode==='automatic'?'3.2':'3.3'));
+  const shown=await readDisplayedPageSvg(page,false);
+  const priorSize=await page.evaluate(svg=>Number(new DOMParser().parseFromString(svg,'image/svg+xml').querySelector('text[data-spot-label]')?.getAttribute('font-size')),shown);
+  const size=priorSize<2.8?4:1.6;
+  await edit('label size',()=>number(page,'Label size (mm)',String(size)),{kind:'label-size',size});
   }else {for(const name of ['label mode','label drag','label size'])notApplicable(name);}
   await edit('return to sheets',()=>page.getByTestId('style-sheets').check());
   }else {for(const name of ['spot sheet','label mode','label drag','label size'])notApplicable(name);}

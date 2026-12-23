@@ -283,7 +283,9 @@
   // Each mode has its own controls, so opening one starts at its first control.
   $effect(() => { void editMode; void editor.arrange; if (sideScroll) sideScroll.scrollTop = 0; });
   const editorAreaIds=$derived([...new Set(sheets?.plan.strips.filter(s=>!s.hidden && s.sheet===pageIdx).map(s=>s.area) ?? [])]);
-  const editorPixelsReady=$derived(editorAreaIds.every(id=>publishedAreaReady(app,id)));
+  // Editing needs geometry and the sharp visible tile crops, not every full
+  // area buffer. PrintPage owns the decoded-pixel gate for the visible page.
+  const editorPixelsReady=$derived(editorAreaIds.every(id=>!!(app.stitched[id]?.mosaic ?? app.project?.areas.find(a=>a.id===id)?.mosaic)));
   $effect(()=>{
     if(!editMode || !app.remote || editorPixelsReady)return;
     const ids=editorAreaIds;

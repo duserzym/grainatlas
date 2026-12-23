@@ -1,3 +1,4 @@
+import {isCancellation} from './cancellation';
 /** One small raster at a time. Newly visible pages jump ahead of idle pages;
  * an old generation may finish, but can never publish into the new one. */
 export class PrintThumbnails {
@@ -37,7 +38,7 @@ export class PrintThumbnails {
           const url=await this.render(index);
           if(this.closed){this.discard(url);return;}
           this.done.add(index);this.publish(index,url);
-        } catch(error) {if(!this.closed)this.failed(index,error);}
+        } catch(error) {if(!this.closed && !isCancellation(error))this.failed(index,error);}
       }
     } finally {this.running=false;}
   }

@@ -21,7 +21,10 @@
   let mountedMarkup='',mountedScreen:PrintScreen|undefined;
   onDestroy(()=>releaseMounted());
   $effect(() => {
-    if (!host || !src) return;
+    if (!host) return;
+    const inputs={host,src,alt,entry,frame,gesture};
+    return untrack(()=>{
+    const {host,src,alt,entry,frame,gesture}=inputs;
     // Core-generated, escaped markup. A shadow root isolates SVG ids and styles
     // between page thumbnails and allows shared blob image references.
     const root = host.shadowRoot ?? host.attachShadow({mode:'open'});
@@ -34,6 +37,7 @@
       const retained=untrack(()=>frame?.mount(root));
       if(retained){releaseMounted();releaseMounted=retained.release;shownLabel=retained.label;}
     }
+    if(!src)return;
     const committed=()=>{shownSrc=requestedSrc;shownLabel=requestedLabel;ready=true;};
     let cancelled=false;
     const sharp=!!alt;
@@ -115,6 +119,7 @@
     const releaseZoom=sharp?preparePrintZoom(host,entry.screen,entry.svg):()=>{};
     window.addEventListener('print-viewport',sharpen);
     return ()=>{cancelled=true;releaseZoom();gate?.forget(slot);releaseStaged();observer.disconnect();window.removeEventListener('print-viewport',sharpen);};
+    });
   });
 </script>
 <div {...{alt:label}} bind:this={host} data-print-ready={settled} aria-busy={!settled} class={className} role={alt ? 'img' : undefined} aria-label={label || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>

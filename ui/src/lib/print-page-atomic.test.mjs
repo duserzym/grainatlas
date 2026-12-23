@@ -83,7 +83,7 @@ test('an old editor cleanup cannot clear the new page background',async()=>{
   const component=readFileSync(new URL('../components/StripPage.svelte',import.meta.url),'utf8'),script=component.slice(component.indexOf('>')+1,component.indexOf('</script>'));
   const ast=ts.createSourceFile('StripPage.ts',script,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),method=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='background').getText(ast);
   let number=0;
-  const model=new Function('createScreenPage',ts.transpileModule(`let itemBackground=null,lastBackground=null;let screen={};const tick=()=>Promise.resolve(),revokeScreenPage=()=>{};${method};return {background,set owner(value){screen=value;},get value(){return itemBackground;}};`,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText)(()=>`page:${++number}`);
+  const model=new Function('createScreenPage',ts.transpileModule(`let page=0,itemBackground=null,lastBackground=null;let screen={};const tick=()=>Promise.resolve(),revokeScreenPage=()=>{};${method};return {background,set owner(value){screen=value;},get value(){return itemBackground;}};`,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText)(()=>`page:${++number}`);
   model.background(svg(1),'first');model.background(svg(2),'second');const before=model.value;
   model.background(null,'first');assert.equal(model.value,before);
   model.owner={};model.background(svg(2),'second');assert.notEqual(model.value.url,before.url,'identical markup must bind to the replacement job, not a released screen');

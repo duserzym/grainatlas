@@ -86,7 +86,7 @@ export class WasmCore implements Core {
   private workQueue=new CoreWorkQueue();
   prioritizePrint() {return this.workQueue.reserveForeground();}
   requirePrintArea(area:string) {return this.workQueue.allowDependency(`area:${area}`);}
-  private async call<T>(op: string, args: unknown = {}, onProgress?: (p: Progress) => void, transfer: Transferable[] = [], idle = (op === 'loadBundleArea' || op === 'ownership' || op === 'printBandImage')): Promise<T> {
+  private async call<T>(op: string, args: unknown = {}, onProgress?: (p: Progress) => void, transfer: Transferable[] = [], idle = (op === 'loadBundleArea' || op === 'ownership' || op === 'printBandImage'), signal?:AbortSignal): Promise<T> {
     const worker = this.worker;
     await this.workerReady;
     if (this.disposed || worker !== this.worker) throw new Error('cancelled');
@@ -101,7 +101,7 @@ export class WasmCore implements Core {
         payload.commit(); print.commit();
       }
       catch (error) { this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
-    }),idle,op==='loadBundleArea'?`area:${(args as {areaId:string}).areaId}`:undefined);
+    }),idle,op==='loadBundleArea'?`area:${(args as {areaId:string}).areaId}`:undefined,signal);
   }
 
   private async ready() {
@@ -420,7 +420,7 @@ export class WasmCore implements Core {
 
   async layout(params: LayoutParams, grains: Record<string, Grain[]>, spots: Spot[], labels: Label[], tone: Record<string, ToneParams>): Promise<LayoutResult> {
     await this.ready();
-    return this.call('layout', { params, grains, spots, labels, tone });
+    return this.printJobs.remember(await this.call<LayoutResult>('layout', { params, grains, spots, labels, tone }),()=>this.layout(params,grains,spots,labels,tone));
   }
 
   async register(pairs: [[number, number], [number, number]][]) {
@@ -429,15 +429,15 @@ export class WasmCore implements Core {
 
   async printPages(job: number): Promise<string[]> {
     await this.ready();
-    return this.printJobs.task(job,'full',async(id,action,page)=>{
-      if(action==='full')return this.call<string[]>('printPages',{job:id});
-      await this.call('printTask',{job:id,action,page});return [];
+    return this.printJobs.task(job,'full',async(id,action,page,signal)=>{
+      if(action==='full')return this.call<string[]>('printPages',{job:id},undefined,[],false,signal);
+      await this.call('printTask',{job:id,action,page},undefined,[],false,signal);return [];
     });
   }
-  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness, idle = false): Promise<Uint8Array> {
+  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness, idle = false, signal?:AbortSignal): Promise<Uint8Array> {
     // Snapshot the flat settings before awaiting or posting reactive UI state.
     const args = { job, action, page, paper: paper ? { enabled: paper.enabled, gamma: paper.gamma } : undefined };
-    await this.ready(); return this.printJobs.task(job,action,(id,op,requestedPage)=>this.call('printTask', {...args,job:id,action:op,page:requestedPage}, undefined, [], idle || op==='notices' || op==='strip_notice'),page);
+    await this.ready(); return this.printJobs.task(job,action,(id,op,requestedPage,taskSignal,foreground)=>this.call('printTask', {...args,job:id,action:op,page:requestedPage}, undefined, [], !foreground && op!=='accept' && (idle || op==='notices' || op==='strip_notice'),taskSignal),page,signal);
   }
   async paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]> {
     // Page strings are immutable; copy their reactive container and settings.
@@ -506,7 +506,7 @@ export class WasmCore implements Core {
   async printCropPictures(image:RawImage,rect:SheetRect,grains:Grain[]):Promise<Uint8Array> {await this.ready();return this.call('printCropPictures',{image,rect,grains});}
   async printWhole(params: WholeParams, tone: Record<string, ToneParams>): Promise<WholeResult> {
     await this.ready();
-    return this.call('printWhole', { params, tone });
+    return this.printJobs.remember(await this.call<WholeResult>('printWhole', { params, tone }),()=>this.printWhole(params,tone));
   }
 
   async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number, idle=false): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); const run=()=>this.call<import('../page-items/types').ItemPage | null>('printPageItems', { plan, data, sheet },undefined,[],idle); return plan?run():this.printJobs.items(data,run,id=>this.printTask(id,'accept')); }

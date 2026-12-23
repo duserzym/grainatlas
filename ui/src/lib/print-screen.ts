@@ -87,18 +87,19 @@ export class PrintScreen {
     if(value.spot_page && JSON.stringify(this.noticeSpots.get(page))!==JSON.stringify(value.spot_page))this.noticeSpots.set(page,value.spot_page);
     this.notify();
   }
-  async nextNotice(total:number) {
+  async nextNotice(total:number,signal:AbortSignal=this.controller.signal) {
     const page=Array.from({length:total},(_,i)=>i).find(i=>!this.noticePages.has(i));
     if(this.disposed)return;
+    const requestSignal=AbortSignal.any([signal,this.controller.signal]);requestSignal.throwIfAborted();
     if(page!==undefined) {
-      const bytes=await this.core.printTask(this.job,'notices',page);
+      const bytes=await this.core.printTask(this.job,'notices',page,undefined,true,requestSignal);
       if(!this.disposed)this.recordNotice(page,JSON.parse(new TextDecoder().decode(bytes)));
     } else if(this.stripped) {
       const band=this.bandPlans.findIndex((_,i)=>!this.stripNotices.has(i));
       if(band<0)return;
-      await this.crops?.requireArea?.(this.bandPlans[band].area,'Checking print background needs full-resolution images',this.controller.signal);
+      await this.crops?.requireArea?.(this.bandPlans[band].area,'Checking print background needs full-resolution images',requestSignal);
       if(this.disposed)return;
-      const bytes=await this.core.printTask(this.job,'strip_notice',band);
+      const bytes=await this.core.printTask(this.job,'strip_notice',band,undefined,true,requestSignal);
       if(!this.disposed){this.stripNotices.set(band,JSON.parse(new TextDecoder().decode(bytes)));this.notify();}
     }
   }
@@ -196,10 +197,11 @@ export class PrintScreen {
     if(!this.disposed && this.stage!==next){this.stage=next;this.notify();}
   }
   updateItems(result: SheetResult) {
+    result.pages.forEach((svg,index)=>this.pageIndices.set(svg,index));
     for(const [index,cached] of [...this.sheets]) {
       const page=result.items?.find(p=>p.sheet===index+1);
       if(!page || !cached.items)continue;
-      if(page.svg===cached.items.svg)continue;
+      if(page===cached.items || (page.svg===cached.items.svg && JSON.stringify(page)===JSON.stringify(cached.items)))continue;
       const inner=(svg:string)=>svg.replace(/^\s*<svg\b[^>]*>/,'').replace(/<\/svg>\s*$/,'');
       this.cacheSheet(index,{...cached,svg:cached.svg.replace(inner(cached.items.svg),inner(page.svg)),items:page});
     }
@@ -254,14 +256,14 @@ export class PrintScreen {
     const getPictures=async()=>{
       requestSignal.throwIfAborted();
       const bandPlan=this.bandPlans[band];
-      if(!this.crops || !bandPlan)return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band,undefined,pixels<1600 || !!signal);
+      if(!this.crops || !bandPlan)return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band,undefined,pixels<1600 || !!signal,requestSignal);
       const request=this.crops.request(bandPlan.area,bandPlan.rect,bandPlan.k/pixels);
       sourceLimited=request.needed_um_per_px<=request.source_um_per_px;
       const enhanced=this.enhanced;
       if(enhanced) {
         await this.crops.requireArea?.(bandPlan.area,'Print enhancement needs full-resolution images',requestSignal);
         requestSignal.throwIfAborted();
-        return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band,undefined,pixels<1600 || !!signal);
+        return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band,undefined,pixels<1600 || !!signal,requestSignal);
       }
       const image=await this.crops.provider.crop(request,requestSignal);
       requestSignal.throwIfAborted();
@@ -385,10 +387,11 @@ export class PrintScreen {
     }).then(value=>this.ready(value.svg,pixels,accept,signal).then(()=>{check();return value;}));
     const task=(async()=>{
       check();
+      const requestSignal=signal?AbortSignal.any([signal,this.controller.signal]):this.controller.signal;
       // Fetch/crop/decode pictures while the browser installs fonts. The page
       // is only published when both are ready, without serial browser waits.
       const frame=(async()=>{
-        const bytes=await this.core.printTask(this.job,'screen',page,undefined,pixels<1600 || !!signal);check();
+        const bytes=await this.core.printTask(this.job,'screen',page,undefined,pixels<1600 || !!signal,requestSignal);check();
         const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
         if(value.svg.includes('data-print-deferred-sheet='))throw new Error(`Print sheet ${page+1} has no labelled frame. The previous sheet is still shown.`);
         await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch && accept(),signal);check();

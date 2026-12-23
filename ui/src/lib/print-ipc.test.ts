@@ -20,6 +20,8 @@ it('sends the same paper output settings to native encoding and final PDF assemb
   invoke.mockResolvedValueOnce(new TextEncoder().encode('["paper"]').buffer);
   expect(await core.paperOutput(['screen'], settings)).toEqual(['paper']);
   expect(invoke).toHaveBeenLastCalledWith('paper_output', expect.objectContaining({ pages: '["screen"]', settings: JSON.stringify(settings) }));
+  invoke.mockResolvedValueOnce(new TextEncoder().encode('{"job_id":1,"pages":[]}').buffer);
+  await core.printSheets({} as SheetParams, {}, {});
   invoke.mockResolvedValueOnce(new Uint8Array().buffer);
   await core.printTask(1, 'pdf_begin', 0, settings);
   expect(invoke).toHaveBeenLastCalledWith('print_task', expect.objectContaining({ job: 1, action: 'pdf_begin', paper: JSON.stringify(settings) }));

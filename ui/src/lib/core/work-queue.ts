@@ -20,13 +20,25 @@ export class CoreWorkQueue {
   private foreground:{start:()=>void;key?:string}[]=[];
   private background:{start:()=>void;key?:string}[]=[];
   private timer:ReturnType<typeof setTimeout>|undefined;
-  run<T>(work:()=>Promise<T>,idle=false,key?:string):Promise<T> {
+  run<T>(work:()=>Promise<T>,idle=false,key?:string,signal?:AbortSignal):Promise<T> {
     return new Promise<T>((resolve,reject)=>{
-      const start=()=>{
-        this.active=true;
-        void Promise.resolve().then(work).then(resolve,reject).finally(()=>{this.active=false;this.pump();});
+      const abort=()=>{
+        this.foreground=this.foreground.filter(v=>v!==entry);
+        this.background=this.background.filter(v=>v!==entry);
+        reject(new DOMException('Print work cancelled','AbortError'));this.pump();
       };
-      (idle && !(key && this.admitted.has(key))?this.background:this.foreground).push({start,key});this.pump();
+      const start=()=>{
+        signal?.removeEventListener('abort',abort);
+        if(signal?.aborted){abort();return;}
+        this.active=true;
+        void Promise.resolve().then(work).then(value=>{
+          if(signal?.aborted)reject(new DOMException('Print work cancelled','AbortError'));else resolve(value);
+        },error=>reject(signal?.aborted?new DOMException('Print work cancelled','AbortError'):error)).finally(()=>{this.active=false;this.pump();});
+      };
+      const entry={start,key};
+      if(signal?.aborted){abort();return;}
+      signal?.addEventListener('abort',abort,{once:true});
+      (idle && !(key && this.admitted.has(key))?this.background:this.foreground).push(entry);this.pump();
     });
   }
   private pump() {

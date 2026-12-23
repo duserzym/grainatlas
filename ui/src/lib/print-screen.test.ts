@@ -117,12 +117,12 @@ it('keeps small visited pages and evicts by bytes, including edited page content
     const count=printTask.mock.calls.length;
     await screen.show('page 0',0,7,()=>{});expect(printTask).toHaveBeenCalledTimes(count);
     const text='x'.repeat(900_000);
-    screen.updateItems({items:Array.from({length:7},(_,page)=>({sheet:page+1,svg:text}))} as any);
+    screen.updateItems({pages:[],items:Array.from({length:7},(_,page)=>({sheet:page+1,svg:text}))} as any);
     expect(screen.retainedBytes).toBeLessThanOrEqual(SCREEN_PAGE_BUDGET);
     expect(screen.page(6)?.items?.svg.length).toBe(text.length);
     expect(screen.page(1)).toBeUndefined();
     const before=screen.page(6);
-    expect(()=>screen.updateItems({items:[{sheet:7,svg:'x'.repeat(SCREEN_PAGE_BUDGET)}]} as any)).toThrow('memory limit');
+    expect(()=>screen.updateItems({pages:[],items:[{sheet:7,svg:'x'.repeat(SCREEN_PAGE_BUDGET)}]} as any)).toThrow('memory limit');
     expect(screen.page(6)).toBe(before);
   } finally {screen.release();}
 });
@@ -281,7 +281,7 @@ it('33 unrelated screen replies preserve the displayed page, plan and item ident
   try {
     await screen.complete(result.pages[0]);const displayed=screen.display(result,0),sheet=screen.page(0);
     for(let i=1;i<33;i++){await screen.complete(result.pages[i],160);expect(screen.display(result,0)).toBe(displayed);}
-    screen.updateItems({items:[{...sheet!.items}]} as any);
+    screen.updateItems({pages:[],items:[{...sheet!.items}]} as any);
     expect(screen.page(0)).toBe(sheet);expect(screen.display(result,0)).toBe(displayed);
     expect(displayed.pages[32]).toBe(result.pages[32]);expect(result.pages[0]).toContain('deferred');
   }finally{screen.release();}
@@ -383,4 +383,19 @@ it('a page that fits decoded memory is kept at the requested density even when c
     await screen.warmZoom(f.pages[0],3200,new AbortController().signal);
     expect(f.printTask.mock.calls).toHaveLength(before);
   }finally{screen.release();clearPrintPictureHistory();}
+});
+
+it('a short-text resize updates the displayed selection box even when its painted SVG is identical',async()=>{
+ const item={sheet:1,key:'invented',svg:'<svg><text>Invented</text></svg>',items:[{id:'added.1',w:30,h:10}]};
+ const svg='<svg><text>Invented</text></svg>',source={pages:['initial'],items:[item],plan:{params:{},strips:[]}} as any;
+ const printTask=vi.fn(async()=>new TextEncoder().encode(JSON.stringify({svg,items:item})));
+ const screen=new PrintScreen({printTask} as unknown as Core,1,()=>{},source);
+ try{
+  await screen.complete('initial');const before=screen.page(0)!;
+  const resized={...item,items:[{...item.items[0],w:42}]};
+  screen.updateItems({...source,items:[resized]});
+  expect(screen.page(0)?.svg).toBe(before.svg);expect(screen.page(0)?.items?.items[0].w).toBe(42);
+  expect(screen.display({...source,items:[resized]},0).items?.[0].items[0].w).toBe(42);
+  expect(printTask).toHaveBeenCalledOnce();
+ }finally{screen.release();}
 });

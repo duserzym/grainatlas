@@ -72,3 +72,12 @@ test('restoration overlays items throughout a replay envelope without mutating i
  const value=restoredPrintItems(input,items);assert.equal(value.params.print_items,items);assert.equal(value.base_plan.params.print_items,items);assert.equal(JSON.stringify(input),before);
  assert.equal(restoredPrintItems(input,undefined),input);assert.equal(restoredPrintItems([],items).length,0);
 });
+
+test('a failed restoration is bounded and the next action starts a fresh restoration',async()=>{
+ const jobs=new PrintJobs();let restores=0,alive=false;
+ const restore=async()=>{if(++restores===1)throw Error('Invented restore failure');alive=true;return jobs.remember({job_id:2,pages:[]},restore);};
+ jobs.remember({job_id:1,pages:[]},restore);
+ const call=async(id,action)=>{if(!alive || id===1)throw Error('invalid: print job replaced; make sheets again');return new Uint8Array([7]);};
+ await assert.rejects(jobs.task(1,'screen',call),/could not be restored/);
+ assert.deepEqual(await jobs.task(1,'summary',call),new Uint8Array([7]));assert.equal(restores,2);
+});
