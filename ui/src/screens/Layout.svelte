@@ -113,6 +113,7 @@
   let renderedGeometry = $state('');
   let displayTimer: ReturnType<typeof setTimeout> | undefined;
   let displayRequest = 0;
+  let displayFailure = $state('');
   const displayKey = () => JSON.stringify([style, app.project?.sample_metadata, style === 'spots' ? app.printLabels : null, isSheetsStyle(style) ? revision(app.spots) : 0]);
   const geometryKey = (c = controls()) => fingerprint(sheetGeometryControls(c), false);
   function savePin(label: SpotLabelReport['labels'][number], origin: [number, number] | null) {
@@ -132,12 +133,13 @@
     app.persistPrintLabels();
   }
   async function refreshLabels() {
-    if (destroyed || app.busy || pending || !result || !isSheetsStyle(style)) return;
+    if (destroyed || app.busy || editorPending || refreshPending || !result || !isSheetsStyle(style)) return;
     if (sheetMode === 'whole') { await generateSheets(); return; }
     if (!automaticPlan || geometryKey() !== renderedGeometry) return;
     const token = ++displayRequest, key = displayKey(), c = controls();
     const generationKey = fingerprint(c);
-    pending = true;
+    displayFailure = '';
+    refreshPending = true;
     try {
       const base = spotDisplay(automaticPlan, style === 'spots' || !!automaticPlan.params.template && sheet.spots !== 'none', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
       const core = await app.core;
@@ -150,17 +152,17 @@
       const design=readItems(rawDesign);
       base.params={...base.params,spots:sheet.spots,spot_names:sheet.spot_names,grain_labels:sheet.grain_labels,print_items:rawDesign,...(design?.template?{template:design.template}:{})};
       if (style === 'spots') { delete base.params.template; delete base.params.print_items; base.params.planner_version = 2; base.params.grain_labels = true; }
-      const stored = readPrintEdits($state.snapshot(app.project?.print_sheets));
-      const input = history.count ? makePrintEdits(base, $state.snapshot(history.edits), $state.snapshot(sheets?.plan ?? base), stored?.anchors, stored?.version === 3) : [];
+      const stored = readPrintEdits(app.project?.print_sheets);
+      const input = history.count ? makePrintEdits(base, $state.snapshot(history.edits), sheets?.plan ?? base, stored?.anchors, stored?.version === 3) : [];
       const r = await core.printPlanRender(base, input, app.grains, $state.snapshot(publishedPrintTones(app)), pageIdx);
       if (destroyed || token !== displayRequest || key !== displayKey()) { if(r.job_id) await core.printTask(r.job_id,'cancel').catch(()=>{}); return; }
       automaticPlan = base; showSheets(r,core); madeControls = c; madeWith = generationKey; renderedDisplay = key;
-    } catch (error) { app.error = String(error); }
-    finally { if (!destroyed) pending = false; }
+    } catch (error) { displayFailure = key; app.error = String(error); }
+    finally { await tick(); if (!destroyed) refreshPending = false; }
   }
   $effect(() => {
     const key = displayKey();
-    if (!result || !isSheetsStyle(style) || !renderedDisplay || renderedDisplay === key || app.busy || pending || geometryKey() !== renderedGeometry) return;
+    if (!result || !isSheetsStyle(style) || !renderedDisplay || renderedDisplay === key || displayFailure === key || app.busy || editorPending || refreshPending || settingsPending || geometryKey() !== renderedGeometry) return;
     clearTimeout(displayTimer); displayTimer = setTimeout(() => void refreshLabels(), 80);
     return () => clearTimeout(displayTimer);
   });
@@ -207,7 +209,7 @@
   let grid = $state(true);
   let wholeArea = $state(app.areaId ?? app.project?.areas[0]?.id ?? '');
   let whole = $state.raw<WholeResult | null>(null);
-  const savedPrint = readPrintEdits(structuredClone($state.snapshot(app.project?.print_sheets)));
+  const savedPrint = readPrintEdits(app.project?.print_sheets);
   const unreadablePrint = $derived(app.project?.print_sheets !== undefined && !readPrintEdits(app.project.print_sheets));
   const defaultDesign = readItems($state.snapshot(app.project?.print_items));
   let itemDefaultTemplate = $state(readDefault(appStorage)?.template);
@@ -229,24 +231,30 @@
   async function changeTemplate(value:TemplateId) {
     if (!app.project || app.readOnly || pending) return;
     if (app.project.print_items !== undefined && !readItems(app.project.print_items)) { app.error = 'This page design uses an unsupported version and is kept unchanged.'; return; }
-    const next={ ...(readItems($state.snapshot(app.project.print_items)) ?? defaultDesign ?? emptyItems()), template:value };
-    if (stripEditor) await stripEditor.setPageDesign(next);
-    else { app.checkpoint(); app.project.print_items=next; app.dirty=true; app.persist(); }
-    sheet.template=value;
-    sheet.planner_version=3;
-    if (result) await generateSheets();
+    settingsPending = true;
+    try {
+      const next={ ...(readItems($state.snapshot(app.project.print_items)) ?? defaultDesign ?? emptyItems()), template:value };
+      if (stripEditor) await stripEditor.setPageDesign(next);
+      else { app.checkpoint(); app.project.print_items=next; app.dirty=true; app.persist(); }
+      sheet.template=value;
+      sheet.planner_version=3;
+      if (result) await generateSheets();
+    } finally { await tick(); settingsPending = false; }
   }
   async function changePrintDisplay() {
     if (!app.project || app.readOnly || unreadablePrint) return;
-    const value={spots:sheet.spots,spot_names:sheet.spot_names,grain_labels:sheet.grain_labels};
-    if (stripEditor) await stripEditor.setPrintDisplay(value);
-    else {
-      const stored = readPrintEdits($state.snapshot(app.project.print_sheets));
-      app.checkpoint();
-      app.project.print_sheets = {...(stored ?? {version:3, um_per_mm:0, edits:[]}), params:{...(stored?.params ?? $state.snapshot(sheet)), ...value}};
-      app.dirty=true; app.persist();
-    }
-    if (result) await refreshLabels();
+    settingsPending = true;
+    try {
+      const value={spots:sheet.spots,spot_names:sheet.spot_names,grain_labels:sheet.grain_labels};
+      if (stripEditor) await stripEditor.setPrintDisplay(value);
+      else {
+        const stored = readPrintEdits(app.project.print_sheets);
+        app.checkpoint();
+        app.project.print_sheets = Object.freeze({... (stored ?? {version:3, um_per_mm:0, edits:[]}), params:{...(stored?.params ?? $state.snapshot(sheet)), ...value}});
+        app.dirty=true; app.persist();
+      }
+      if (result) await refreshLabels();
+    } finally { await tick(); settingsPending = false; }
   }
   function saveItemDefault() {
     if (app.readOnly) return;
@@ -291,7 +299,14 @@
   let fittedViewport = $state('');
   const viewportReady = $derived(fittedViewport === viewportKey && (printMode === 'automatic' || stripEditing));
   function fitted(key: string) { if (key === viewportKey && (printMode === 'automatic' || stripEditing)) fittedViewport = key; }
-  let pending = $state(false);
+  let editorPending = $state(false);
+  let refreshPending = $state(false);
+  let settingsPending = $state(false);
+  // This becomes true in the input turn, including the debounce interval and
+  // superseded replies. An older request cannot make newer labels look ready.
+  const displayPending = $derived(!!result && isSheetsStyle(style) && !!renderedDisplay && renderedDisplay !== displayKey() && geometryKey() === renderedGeometry);
+  const displayReadyPending = $derived(!!result && !stripEditing && !pageReady);
+  const pending = $derived(editorPending || refreshPending || settingsPending || displayPending || displayReadyPending);
   let savedDrops = $state<DroppedEdit[]>([]);
   let refusedDrops = $state<DroppedEdit[]>([]);
   const droppedEdits = $derived(refusedDrops.length ? refusedDrops : savedDrops.length ? savedDrops : sheets?.dropped ?? []);
@@ -445,7 +460,7 @@
     void tick().then(() => { for (const url of old) url && revokeScreenPage(url); });
   }
   // Only materialise page handles for visited pages.
-  const displaySheets = $derived.by(() => { screenRevision; return sheets && screen ? screen.display(sheets) : sheets; });
+  const displaySheets = $derived.by(() => { screenRevision; return sheets && screen ? screen.display(sheets,pageIdx) : sheets; });
   // Frame pages and visited screen pages are held by PrintScreen; result is immutable.
   $effect(() => {
     screenRevision;
@@ -511,6 +526,8 @@
     return ()=>{cancelled=true;};
   });
   $effect(() => screen?.subscribe(()=>screenRevision++));
+  $effect(() => screen?.subscribeImages(()=>screenRevision++));
+  const atSourceResolution=$derived.by(()=>{screenRevision;return screen?.atSourceResolution(pageIdx) ?? false;});
   const noticesPaused=$derived(!!screenState?.stopped || !!screenState?.error);
   const sharpPageReady=$derived.by(()=>{screenRevision;return !!screen?.sharpReady(pageIdx);});
   $effect(()=>{
@@ -716,7 +733,7 @@
         const tones = $state.snapshot(publishedPrintTones(app)) as Record<string, ToneParams>;
         const previousPlan = automaticPlan;
         const stored = app.project?.print_sheets !== undefined
-          ? readPrintEdits($state.snapshot(app.project.print_sheets))
+          ? readPrintEdits(app.project.print_sheets)
           : history.count && previousPlan ? { params: $state.snapshot(previousPlan.params), um_per_mm: previousPlan.um_per_mm, edits: $state.snapshot(history.edits) } : null;
         const generationControls = controls();
         const generationKey = fingerprint(generationControls);
@@ -776,7 +793,6 @@
           savedDrops = replayed.dropped ?? [];
           refusedDrops = [];
           automaticPlan = warmed?.base ?? r.plan;
-          pending = false;
           showSheets({ ...replayed, dropped: [] },core);
           if(replayed.job_id) jobs.delete(replayed.job_id);
         } else {
@@ -967,7 +983,7 @@
       <div class="seg" role="group" aria-label="Print arrangement">
         <button aria-label="Switch to automatic layout" aria-pressed={!editMode} disabled={!sheets} onclick={()=>{modeTouched=true;editMode=false;editor.arrange=false;compactEditing=false;}}>Automatic</button>
         <button data-testid="layout-edit-mode" aria-pressed={editMode && !editor.arrange} disabled={app.readOnly || !sheets} onclick={()=>{modeTouched=true;editor.arrange=!!sheets?.plan.strips.some(s=>s.transform && s.section_um_per_mm == null && (s.transform.scale !== 1 || s.transform.rotation_deg !== 0));compactEditing=true;editMode=true;moveLabels=false;}}>Edit layout</button>
-        <button data-testid="arrange-mode" aria-pressed={!!editor.arrange} disabled={app.readOnly || !sheets} onclick={()=>{modeTouched=true;editor.arrange=true;compactEditing=false;editMode=true;moveLabels=false;stripEditor?.enterArrange();}}>Arrange</button>
+        <button data-testid="arrange-mode" aria-pressed={!!editor.arrange} disabled={app.readOnly || !sheets} onclick={()=>{modeTouched=true;editor.arrange=true;compactEditing=false;editMode=true;moveLabels=false;}}>Arrange</button>
       </div>
       {#if !editor.arrange && !compactEditing}<label class="check"><input type="checkbox" bind:checked={editMode} onchange={() => { modeTouched=true;if (editMode) moveLabels = false; }} disabled={app.readOnly || !sheets} data-testid="edit-strips" /> Edit strips</label>{/if}
     {/if}
@@ -1217,7 +1233,7 @@
     <div class="preview-paper">
     {#if sheets && automaticPlan && editorControls && isSheetsStyle(style) && sheetMode === 'grains'}
 
-        <StripEditor {viewportKey} onfit={fitted} {pageFrame} {screen} placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
+        <StripEditor {viewportKey} onfit={fitted} {pageFrame} {screen} placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => editorPending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
 
     {/if}
     {#if result && visibleUrl && !stripEditing}
@@ -1239,6 +1255,7 @@
         <button class="icon" title="Fit (double-click)" aria-label="Fit" onclick={() => panzoom?.fitAll()}>Fit</button>
       </div>
     {/if}
+    {#if atSourceResolution}<div class="preview-notice floating quiet" style:top="auto" style:bottom="0" data-testid="print-source-resolution" data-source-resolution="true">At source resolution</div>{/if}
     </div>
   </section>
 </div>

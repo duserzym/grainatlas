@@ -27,12 +27,21 @@ test('shared screen thumbnails are decorative; named pages keep their accessible
 const {bindScreenImages}=await import('./print-screen-images.ts');
 test('the real Arrange mount effect binds its inline SVG to the page image source',()=>{
  const source=readFileSync(new URL('../components/ArrangePage.svelte',import.meta.url),'utf8');
- const effect=[...source.matchAll(/\$effect\(\(\) => \{([\s\S]*?)\n  \}\);/g)].find(m=>m[1].includes('bindScreenImages(paper'))[1];
+ const effect=[...source.matchAll(/\$effect\(\(\) => \{([\s\S]*?)\n  \}\);/g)].find(m=>m[1].includes('bindScreenImages(root'))[1];
  const attrs=new Map([['href','grainatlas-band:2']]);
  const image={getAttribute:k=>attrs.get(k)??null,getAttributeNS:()=>null,setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),setAttributeNS:(_n,k,v)=>attrs.set(k,v)};
- const paper={querySelectorAll:()=>[image]},screen={image:()=> 'blob:picture',subscribeImages:()=>()=>{}};
- new Function('paper','screenPage','bindScreenImages',`const svg={},shown=[],prepared={owner:screenPage().screen};${effect}`)(paper,()=>({screen}),bindScreenImages);
+ const make=()=>{const attrs=new Map([['href','grainatlas-band:2']]);return {attrs,localName:'image',querySelector:()=>null,getAttribute:k=>attrs.get(k)??null,getAttributeNS:()=>null,setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),setAttributeNS:(_n,k,v)=>attrs.set(k,v)};};
+ let images=[image],written,disconnected=false,subscriptions=0;
+ const paper={querySelectorAll:()=>images},screen={image:()=> 'blob:picture',subscribeImages:()=>{subscriptions++;return()=>{subscriptions--;};}};
+ class MutationObserver {constructor(fn){written=fn;}observe(){}disconnect(){disconnected=true;}}
+ const FakeElement=class {static [Symbol.hasInstance](node){return !!node?.localName;}};
+ const cleanup=new Function('paper','screenPage','bindScreenImages','MutationObserver','Element',`const svg={},shown=[],preparedOwner=screenPage().screen;${effect}`)(paper,()=>({screen}),bindScreenImages,MutationObserver,FakeElement);
  assert.equal(attrs.get('href'),'blob:picture');
+ // A later write of the pieces (the first nudge) brings new image elements.
+ const later=make();images=[later];written([{addedNodes:[later]}]);
+ assert.equal(later.attrs.get('href'),'blob:picture','new images get their pictures before the next frame');
+ assert.equal(subscriptions,1,'the earlier subscription is released');
+ cleanup();assert.equal(disconnected,true);assert.equal(subscriptions,0);
 });
 
 test('a thumbnail handoff keeps the old sharp main host; legacy SVG replacement waits for decode',async()=>{

@@ -558,7 +558,10 @@ test('successive saves accept reactive anchors and retain every v1/v2/v3 action'
     const app = proxy({ project: { uuid: 'synthetic' }, readOnly: false, dirty: false });
     storePrintEdits(app, p, edits.slice(0, 1));
     const before = JSON.parse(JSON.stringify(app.project.print_sheets));
-    assert.throws(() => structuredClone(app.project.print_sheets.anchors[0]), { name: 'DataCloneError' });
+    assert.deepEqual(structuredClone(app.project.print_sheets.anchors[0]),before.anchors[0],'saved anchors stay raw and cloneable');
+    // Legacy/reactive callers are still accepted at the next save boundary.
+    app.project.print_sheets={...before};
+    assert.throws(()=>structuredClone(app.project.print_sheets.anchors[0]),{name:'DataCloneError'});
     storePrintEdits(app, p, edits);
     const saved = JSON.parse(JSON.stringify(app.project.print_sheets));
     assert.deepEqual(readPrintEdits(saved).edits, edits);

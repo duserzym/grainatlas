@@ -1,3 +1,6 @@
+import {WorkerPrintInputs,WorkerPrintResults} from './print-transport';
+const printInputs=new WorkerPrintInputs();
+const printResults = new WorkerPrintResults();
 import { ImmutableGrainJson, WorkerGrains } from './transport';
 // Web Worker hosting the wasm core. Messages: {id, op, args}; replies:
 // {id, ok, value} or {id, ok: false, error}; progress: {id, progress}.
@@ -143,7 +146,7 @@ self.onmessage = async (e: MessageEvent) => {
     await ready;
     const h = ops[op];
     if (!h) throw new Error(`unknown op ${op}`);
-    let value = await h(grainTransport.receive(op, args, e.data.grainKeys, e.data.grainOutlines), id);
+    let value = await h(printInputs.receive(op,grainTransport.receive(op, args, e.data.grainKeys, e.data.grainOutlines),e.data.printReuse), id);
     // Copy out of wasm memory so the buffer can be transferred.
     if (value instanceof Uint8Array) value = value.slice();
     else if (value instanceof Uint32Array) value = value.slice();
@@ -151,8 +154,9 @@ self.onmessage = async (e: MessageEvent) => {
       const v = value as { data: Uint8Array };
       value = { ...v, data: v.data.slice() };
     }
-    post({ id, ok: true, value }, transferables(value));
+    post({ id, ok: true, value:printResults.prepare(value) }, transferables(value));
   } catch (err) {
+    printResults.clear();
     post({ id, ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 };

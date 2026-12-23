@@ -43,6 +43,7 @@
   let inline = $state<ReturnType<typeof InlineText>>();
   let inspector: HTMLDivElement;
   let disposed = false, sequence = 0, measurementSequence = 0;
+  let fontsReady = false;
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let previewPage = $state.raw<ItemPage | null>(null);
   const raw = $derived(app.project?.print_items);
@@ -121,12 +122,19 @@
     const rendered = itemPages(result).find(item => item.sheet === p + 1);
     const matches = JSON.stringify(result.plan.params.print_items) === JSON.stringify(r);
     untrack(() => {
+      const install=(next:ItemPage)=>{if(disposed || token!==measurementSequence)return;measured=next;if(!drag){draft={};previewPage=null;}};
+      // A renderer reply already contains the matching measured layer. Install
+      // it in this update rather than waiting behind font/default measurements.
+      const immediate=fontsReady && rendered && matches;
+      if(immediate){if(gate)gate.defer(slot,()=>install(rendered));else install(rendered);}
       void app.core.then(async core => {
         await loadFonts(core as ItemsCore);
-        const next = rendered && matches ? rendered : await measurePage(core as ItemsCore, source, r, p + 1);
-        if (disposed || token !== measurementSequence) return;
-        const install=()=>{if(disposed || token!==measurementSequence)return;measured=next;if(!drag){draft={};previewPage=null;}};
-        if(gate)gate.defer(slot,install);else install();
+        fontsReady = true;
+        if(!immediate){
+          const next = rendered && matches ? rendered : await measurePage(core as ItemsCore, source, r, p + 1);
+          if (disposed || token !== measurementSequence) return;
+          if(gate)gate.defer(slot,()=>install(next));else install(next);
+        }
         const live = await measurePage(core as ItemsCore, source, emptyItems(readItems(r)?.template ?? source.params.template), p + 1);
         if (!disposed && token === measurementSequence) livePage = live;
       }).catch(error => { if (!disposed && token === measurementSequence) note = String(error); });
@@ -630,8 +638,12 @@
               number
           ];
           let next = data;
-          for (const i of chosen.filter(movable))
+          const moved:Record<string,Partial<PageItem>>={};
+          for (const i of chosen.filter(movable)) {
               next = patchItems(next, [i.id], { x: i.x + delta[0], y: i.y + delta[1] }, key, scope);
+              moved[i.id]={x:i.x+delta[0],y:i.y+delta[1]};
+          }
+          draft={...draft,...moved};
           save(next, moveBandSelection(plan, bandSelection, delta));
       }
   }

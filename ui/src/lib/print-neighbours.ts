@@ -8,13 +8,14 @@ export function idlePrintNeighbours(screen:PrintScreen,pages:string[],page:numbe
   const cancel=()=>{clearTimeout(timer);if(idle!==undefined)window.cancelIdleCallback(idle);idle=undefined;controller.abort(new DOMException('Print prefetch cancelled','AbortError'));};
   const schedule=()=>{
     if(closed || active || screen.error || screen.stopped || !screen.canPrefetch)return;
-    const next=[page+1,page-1].find(i=>i>=0 && i<pages.length && !screen.resolved(pages[i]));
+    const zoom=!screen.zoomReady(pages[page],3200);
+    const next=zoom ? page : [page+1,page-1].find(i=>i>=0 && i<pages.length && !screen.resolved(pages[i]));
     if(next===undefined)return;
     timer=setTimeout(()=>{
       const run=async()=>{
         idle=undefined;if(closed)return;
         active=true;const signal=controller.signal;
-        try {await screen.warm(pages[next],1600,signal);}
+        try {if(zoom)await screen.warmZoom(pages[next],3200,signal);else await screen.warm(pages[next],1600,signal);}
         catch(error){if(!closed && !isCancellation(error))screen.fail(error);}
         finally {active=false;schedule();}
       };

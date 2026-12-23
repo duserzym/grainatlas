@@ -24,9 +24,10 @@ test('real 1050-grain / 350-spot releases do no polygon, recipe or tone scan wor
   assert.ok(h.counts.recipeCopies > 0);
   const old = h.app.undoStack[0].print_sheets;
   const copied = h.counts.recipeCopies;
-  h.app.project.print_sheets.params.planner_version = 2;
+  h.app.project.print_sheets = Object.freeze({...h.app.project.print_sheets, params:{...h.app.project.print_sheets.params,planner_version:2}});
   h.app.checkpoint();
-  assert.ok(h.counts.recipeCopies > copied, 'a nested recipe edit invalidates its snapshot');
+  assert.equal(h.counts.recipeCopies,copied,'an immutable replacement needs no deep checkpoint copy');
+  assert.equal(h.app.undoStack.at(-1).print_sheets,h.app.project.print_sheets,'history shares the new immutable recipe');
   assert.equal(old.params.planner_version, 3, 'earlier Undo entries retain their isolated recipe');
   assert.equal(h.app.undoStack.at(-1).print_sheets.params.planner_version, 2);
 });

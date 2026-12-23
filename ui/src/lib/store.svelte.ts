@@ -182,7 +182,21 @@ class AppState {
   pkg = $state<PackageInfo | null>(null);
   /** Loose images waiting for a scale (the scale dialog is open while set). */
   pendingLoose = $state<{ name: string; images: ImageEntry[]; spec: LooseSpec | null } | null>(null);
-  project = $state<Project | null>(null);
+  private _project = $state<Project | null>(null);
+  get project(): Project | null { return this._project; }
+  set project(value: Project | null) {
+    // Large row collections and print recipes are immutable. Keep their raw
+    // children while the small project/UI metadata remains reactive.
+    if (!value) { this._project = null; return; }
+    const ui:Record<string,unknown>|undefined=value.grainatlas_ui ? {...value.grainatlas_ui as Record<string,unknown>} : undefined;
+    // Only immutable row collections bypass proxying. Mutable legacy UI metadata
+    // (tone, bundle bindings) retains its ordinary reactive shell.
+    if(ui)for(const key of ['grains','spots','labels'])if(Object.hasOwn(ui,key))Object.defineProperty(ui,key,{value:ui[key],writable:false,configurable:true,enumerable:true});
+    this._project = { ...value,
+      ...(ui ? {grainatlas_ui:ui} : {}),
+      ...(value.print_sheets && typeof value.print_sheets === 'object' ? {print_sheets:Object.freeze(Array.isArray(value.print_sheets)?value.print_sheets.slice():{...value.print_sheets})} : {}),
+    };
+  }
   /** What this tab opened (file handles or paths): set before the first await, so the tab is
    * taken while it opens; a project file for the same pixels can reopen them in another tab. */
   packageSource = $state.raw<{ name: string; files: PackageFile[] } | { paths: string[] } | null>(null);
@@ -590,12 +604,14 @@ class AppState {
   // Base plans can contain thousands of polygons. Checkpoints share an immutable
   // snapshot until the recipe itself changes; spot edits must not walk it again.
   private printItemsSnapshot = $derived($state.snapshot(this.project?.print_items));
-  private printSheetsSnapshot = $derived($state.snapshot(this.project?.print_sheets));
+  private printSheetsSnapshot = $derived.by(()=>{const value=this.project?.print_sheets;return value && Object.isFrozen(value) ? value : $state.snapshot(value);});
   private snap(): Snapshot {
     return { spots: this.spots, labels: this.labels, grains: this.grains, tone: $state.snapshot(this.tone) as Record<string, ToneParams>, toneState: $state.snapshot(this.toneState), processing: Object.fromEntries(Object.entries($state.snapshot(this.params)).map(([id,p])=>[id,{photometric:p.photometric,blend:p.blend}])), image_edits: $state.snapshot(this.project?.image_edits), print_sheets: this.printSheetsSnapshot, print_items: this.printItemsSnapshot };
   }
   /** Transient transaction generation; never saved in a project. */
   historyRevision = 0;
+  private historyRestored = new Set<() => void>();
+  onHistoryRestore(listener: () => void) { this.historyRestored.add(listener); return () => { this.historyRestored.delete(listener); }; }
   /** Call before every edit. */
   checkpoint() {
     this.historyRevision++;
@@ -635,6 +651,7 @@ class AppState {
     this.restore(s);
     this.canUndo = this.undoStack.length > 0;
     this.canRedo = true;
+    for (const listener of this.historyRestored) listener();
     this.persist();
   }
   redo() {
@@ -645,6 +662,7 @@ class AppState {
     this.restore(s);
     this.canUndo = true;
     this.canRedo = this.redoStack.length > 0;
+    for (const listener of this.historyRestored) listener();
     this.persist();
   }
 
@@ -681,7 +699,10 @@ class AppState {
     // below, so never walk it while snapshotting the small mutable core record.
     const record = { ...this.project };
     if ('grainatlas_ui' in record) record.grainatlas_ui = null;
+    const recipe = record.print_sheets;
+    if ('print_sheets' in record) record.print_sheets = undefined;
     const p = $state.snapshot(record) as Project;
+    if ('print_sheets' in record) p.print_sheets = recipe && !Object.isFrozen(recipe) ? $state.snapshot(recipe) : recipe;
     // Segmentation controls are UI-held until the next run; save edits immediately too.
     for (const a of p.areas) {
       if(this.tone[a.id] && (!this.remote || this.bundle?.[a.id] || this.publishedAreas[a.id])) a.params.tone=$state.snapshot(this.tone[a.id]);
@@ -804,14 +825,14 @@ class AppState {
     this.checkLabelsError = null;
     this.mountLabelsCount = null;
     this.checksRan = false;
-    const ui = $state.snapshot(p['grainatlas_ui']) as { grains?: Record<string, Grain[]>; spots?: Spot[]; labels?: Label[]; tone?: Record<string, ToneParams>; overlays?: Record<string, Overlay>; stitch_settings?: Record<string, AreaParams['stitch']>; stitch_sources?: Record<string, StitchSource> } | undefined;
+    const ui = p['grainatlas_ui'] as { grains?: Record<string, Grain[]>; spots?: Spot[]; labels?: Label[]; tone?: Record<string, ToneParams>; overlays?: Record<string, Overlay>; stitch_settings?: Record<string, AreaParams['stitch']>; stitch_sources?: Record<string, StitchSource> } | undefined;
     this.printLabels = readLabelOptions(ui);
     if (ui?.overlays) this.overlays = ui.overlays;
     if (ui?.grains) this.grains = grainMapWithoutBlankArtifacts(ui.grains);
     if (ui?.spots) this.spots = ui.spots;
     this.diameter = nextSpotDiameter(this.spots, this.areaId, this.settings.default_diameter_um);
     if (ui?.labels) this.labels = ui.labels;
-    this.tone = ui?.tone ?? {};
+    this.tone = $state.snapshot(ui?.tone ?? {});
     this.toneState = readProjectTone(p);
     if (this.toneState.default) for (const a of p.areas) {
       if (!this.toneState.own.includes(a.id)) this.tone[a.id] = { ...a.params.tone, ...displayTone($state.snapshot(this.toneState.default)) };

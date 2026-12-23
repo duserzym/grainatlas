@@ -1,5 +1,6 @@
 <script lang="ts">
   import PrintPage from './PrintPage.svelte';
+  import {automaticPieceMarkup} from '../lib/arrange-page-parts';
   import type {PrintPageFrame} from '../lib/print-page-frame';
   import type {PrintScreen} from '../lib/print-screen';
   import {onDestroy,tick,untrack} from 'svelte';
@@ -12,8 +13,8 @@
   import type { PiecePlacement, SheetPlan, SheetStrip, StripEdit, StripKey } from '../lib/core/types';
   import { sameKey, contains, intersects, keyId, firstFreePlace } from '../lib/strip-edit';
   import { align, chosen, clampGroup, distribute, groupMove, groupRect, groupScale, pieceLabels, pieceMatrix, pieceRect, placed, snapGroup, type Guide, type Point } from '../lib/arrange';
-  let { viewportKey = '', onfit = (_key: string) => {}, pageFrame, screen, plan, pages, urls, page=$bindable(0), selections, select, edit, snap, setSnap, undo, redo, canUndo, canRedo, automatic }: {
-    viewportKey?:string; onfit?:(key:string)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null;
+  let { viewportKey = '', onfit = (_key: string) => {}, onready = (_ready: boolean) => {}, pageFrame, screen, plan, pages, urls, page=$bindable(0), selections, select, edit, snap, setSnap, undo, redo, canUndo, canRedo, automatic }: {
+    viewportKey?:string; onfit?:(key:string)=>void; onready?:(ready:boolean)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null;
     plan:SheetPlan; pages:string[]; urls:string[]; page?:number; selections:StripKey[]; select:(keys:StripKey[])=>void;
     edit:(e:StripEdit,destination?:number)=>void; snap:boolean; setSnap:(v:boolean)=>void;
     undo:()=>void;redo:()=>void;canUndo:boolean;canRedo:boolean;automatic:()=>void;
@@ -54,14 +55,35 @@
   });
   const pageReady=$derived(prepared?.source===pages[page] && prepared?.plan===plan);
   const pageCurrent=$derived(prepared?.page===page);
+  const preparedOwner=$derived(prepared?.owner);
+  const preparedSource=$derived(prepared?.source);
   $effect(() => {
     // Rebind after page/transform markup changes; pixel arrivals never rebuild it.
     svg;
-    const owner = prepared?.owner;
-    if (paper && owner) return bindScreenImages(paper,owner);
+    const owner = preparedOwner;
+    if (!paper || !owner) return;
+    const root=paper;
+    let unbind=bindScreenImages(root,owner);
+    // The pieces can be written again after this effect ran. New image elements
+    // get their pictures in the same task, so no frame is painted without them.
+    const written=new MutationObserver(records=>{
+      if(!records.some(r=>[...r.addedNodes].some(n=>n instanceof Element && (n.localName==='image' || n.querySelector('image')))))return;
+      const previous=unbind;unbind=bindScreenImages(root,owner);previous();
+    });
+    written.observe(root,{childList:true,subtree:true});
+    return ()=>{written.disconnect();unbind();};
+  });
+  $effect(()=>{
+    const owner=preparedOwner,source=preparedSource,node=paper;
+    if(!owner || !source || !node)return;
+    let cancelled=false;
+    const sharpen=()=>{const rect=node.getBoundingClientRect();void owner.ready(source,Math.max(1600,Math.ceil(Math.max(rect.width,rect.height)*devicePixelRatio)),()=>!cancelled).catch(error=>owner.fail(error));};
+    window.addEventListener('print-viewport',sharpen);sharpen();
+    return ()=>{cancelled=true;window.removeEventListener('print-viewport',sharpen);};
   });
   let fittedViewport = $state<string | null>(null);
   const viewportReady = $derived(fittedViewport === viewportKey);
+  $effect(() => { const ready = pageReady && viewportReady; untrack(() => onready(ready)); });
   function fitted(key: string) { fittedViewport = key; onfit(key); }
   const PX=6;
   let view:ReturnType<typeof PanZoom>;
@@ -78,8 +100,9 @@
   const shown=$derived.by(()=>{const ps=new Map((pageCurrent?preview:[]).map(p=>[keyId(p.strip),p]));return displayedStrips.map(s=>{const p=ps.get(keyId(s.key));return p?placed(s,p):s;});});
   const group=$derived(groupRect(shown.filter(s=>selections.some(k=>sameKey(k,s.key)))));
   // Keep the renderer's exact imagery, labels, reference circles and geometry.
+  const preparedSvg=$derived(prepared ? automaticPieceMarkup(prepared.svg,prepared.plan) : '<svg/>');
   const svg=$derived.by(()=>{
-    const doc=new DOMParser().parseFromString(prepared?.svg??'<svg/>','image/svg+xml');
+    const doc=new DOMParser().parseFromString(preparedSvg,'image/svg+xml');
     const pieces:Record<string,string>={};
     for(const g of doc.querySelectorAll('g[data-piece]')) { pieces[g.getAttribute('data-piece')!]=g.innerHTML; g.remove(); }
     return {header:doc.documentElement.innerHTML,pieces};

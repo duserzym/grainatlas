@@ -25,7 +25,7 @@ export function printFingerprint(inputs: {
 }): string {
   return printKey([inputs.identity, inputs.controls, inputs.areas, inputs.tone,
     Object.keys(inputs.grains).sort().map(id => [id, revision(inputs.grains[id])]),
-    revision(inputs.spots), revision(inputs.labels), inputs.edits, inputs.image_edits]);
+    revision(inputs.spots), revision(inputs.labels), Array.isArray(inputs.edits) ? inputs.edits.map(value => value && typeof value === 'object' ? revision(value) : value) : inputs.edits, inputs.image_edits]);
 }
 
 /** A taken entry belongs to the mounted screen; only idle results consume this budget. */

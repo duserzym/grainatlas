@@ -1,3 +1,4 @@
+import {PrintInputTransport,PrintResults} from './print-transport';
 // Core implementation over the wasm worker. Cancelling terminates the worker
 // (wasm cannot be interrupted from outside without shared memory), starts a
 // fresh one, hands the package files over again and re-renders the saved placements that were
@@ -6,6 +7,7 @@
 import type { Core, PackageFile, RawImage } from './core';
 import type { AreaParams, EditOp, AreaRegistration, BundleOptions, Fiducial, Grain, LaserAdapterInfo, LaserFit, Published, LayoutParams, LayoutResult, LooseSpec, MosaicJson, OpenResult, Ownership, PackageInfo, Progress, Project, SegmentParams, OutlinePad, WholeParams, WholeResult, SheetParams, SheetResult, SheetPlan, StripEdit, PrintEdits, SheetRect, Spot, Label, StitchSummary, ToneParams } from './types';
 
+import {CoreWorkQueue} from './work-queue';
 import { PrintFrameMerge } from '../print-cache';
 import { transportSnapshot, GrainTransport } from './transport';
 
@@ -28,6 +30,8 @@ export class WasmCore implements Core {
   private printFrames = new PrintFrameMerge();
   private worker!: Worker;
   private grainTransport = new GrainTransport();
+  private printInputs = new PrintInputTransport();
+  private printResults = new PrintResults();
   private workerReady!: Promise<void>;
   private disposed = false;
   private lutWorker: Worker | null = null;
@@ -48,6 +52,8 @@ export class WasmCore implements Core {
 
   private spawn() {
     this.grainTransport.clear();
+    this.printInputs.clear();
+    this.printResults.clear();
     this.printFrames.clear();
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     const worker = this.worker;
@@ -66,7 +72,7 @@ export class WasmCore implements Core {
         return;
       }
       this.pending.delete(m.id);
-      if (m.ok) p.resolve(m.value);
+      if (m.ok) {try{p.resolve(this.printResults.receive(m.value));}catch(error){p.reject(error instanceof Error?error:new Error(String(error)));}}
       else p.reject(new Error(m.error));
     };
     this.worker.onerror = (e) => {
@@ -75,20 +81,23 @@ export class WasmCore implements Core {
     };
   }
 
-  private async call<T>(op: string, args: unknown = {}, onProgress?: (p: Progress) => void, transfer: Transferable[] = []): Promise<T> {
+  private workQueue=new CoreWorkQueue();
+  private async call<T>(op: string, args: unknown = {}, onProgress?: (p: Progress) => void, transfer: Transferable[] = [], idle = op === 'loadBundleArea'): Promise<T> {
     const worker = this.worker;
     await this.workerReady;
     if (this.disposed || worker !== this.worker) throw new Error('cancelled');
     const id = ++this.seq;
-    return new Promise<T>((resolve, reject) => {
+    return this.workQueue.run(() => new Promise<T>((resolve, reject) => {
+      if(this.disposed || worker!==this.worker){reject(new Error('cancelled'));return;}
       this.pending.set(id, { resolve, reject, onProgress });
       try {
-        const payload = this.grainTransport.prepare(op, args);
-        this.worker.postMessage({ id, op, args: payload.args, ...(payload.grainKeys ? { grainKeys: payload.grainKeys, grainOutlines: payload.grainOutlines } : {}) }, [...transfer, ...payload.transfers]);
-        payload.commit();
+        const print = this.printInputs.prepare(op,args);
+        const payload = this.grainTransport.prepare(op, print.args);
+        this.worker.postMessage({ id, op, args: payload.args, ...(print.reuse ? {printReuse:print.reuse} : {}), ...(payload.grainKeys ? { grainKeys: payload.grainKeys, grainOutlines: payload.grainOutlines } : {}) }, [...transfer, ...payload.transfers]);
+        payload.commit(); print.commit();
       }
       catch (error) { this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
-    });
+    }),idle);
   }
 
   private async ready() {
@@ -102,6 +111,7 @@ export class WasmCore implements Core {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.printResults.clear();this.printInputs.clear();this.grainTransport.clear();this.printFrames.clear();
     this.worker.terminate();
     this.lutWorker?.terminate();
     for (const p of this.lutPending.values()) p.reject(new Error('cancelled'));
@@ -414,10 +424,10 @@ export class WasmCore implements Core {
   }
 
   async printPages(job: number): Promise<string[]> { await this.ready(); return this.call('printPages', { job }); }
-  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness): Promise<Uint8Array> {
+  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness, idle = false): Promise<Uint8Array> {
     // Snapshot the flat settings before awaiting or posting reactive UI state.
     const args = { job, action, page, paper: paper ? { enabled: paper.enabled, gamma: paper.gamma } : undefined };
-    await this.ready(); return this.call('printTask', args);
+    await this.ready(); return this.call('printTask', args, undefined, [], idle || action==='notices' || action==='strip_notice');
   }
   async paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]> {
     // Page strings are immutable; copy their reactive container and settings.

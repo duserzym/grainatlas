@@ -56,3 +56,39 @@ test('real wasm: odd visits, two exports and a returned screen equal a direct qu
     assert.ok(JSON.parse(expected.registration).spot_labels.some(p=>p.labels.length));
   } finally {screen.release();for(const s of sessions)s.free();}
 });
+
+test('real wasm: shared v3 recipe and reused transport keep print, registration, export and PDF bytes',async()=>{
+  const {makePrintEdits,collectAnchors}=await import('./strip-edit.ts');
+  const {PrintInputTransport,WorkerPrintInputs,WorkerPrintResults,PrintResults}=await import('./core/print-transport.ts');
+  const {GrainTransport,WorkerGrains}=await import('./core/transport.ts');
+  const fixture=printBrowserFixture(),record=fixture.project,ui=record.grainatlas_ui;
+  const session=new Session('Invented recipe parity');session.load_project(JSON.stringify(record));
+  session.load_bundle_area(record.areas[0].id,1600,2400,fixture.pixels);
+  const params={template:'strip',planner_version:3,grain_labels:true,spots:'placed',spot_names:'full',um_per_mm:4,printed:'fixed',enhance:{denoise:false,sharpen:false}};
+  try {
+    const {plan}=JSON.parse(session.print_sheets_open(JSON.stringify(params),JSON.stringify(ui.grains),'{}',''));
+    const edits=[{op:'lock',target:{strips:[plan.strips[0].key]},locked:true}];
+    const recipe=makePrintEdits(plan,edits,plan,[],true);
+    const reference=JSON.parse(JSON.stringify({version:3,params:plan.params,um_per_mm:plan.um_per_mm,edits,anchors:collectAnchors([plan,plan]),base_plan:plan}));
+    const sender=new PrintInputTransport(),receiver=new WorkerPrintInputs(),grains=new GrainTransport(),worker=new WorkerGrains();
+    const output=new WorkerPrintResults(),received=new PrintResults();
+    const capture=input=>{
+      const raw=JSON.parse(session.print_plan_render(JSON.stringify(input.plan),JSON.stringify(input.edits),JSON.stringify(input.grains),JSON.stringify(input.tone)));
+      const r=received.receive(structuredClone(output.prepare(raw)));assert.equal(JSON.stringify(r),JSON.stringify(raw));
+      for(let page=0;page<r.pages.length;page++)session.print_task(r.job_id,'quality',page);
+      const full=session.print_task(r.job_id,'full',0).slice(),summary=session.print_task(r.job_id,'summary',0).slice();
+      session.print_task(r.job_id,'pdf_begin',0);
+      for(const action of ['pdf_prepare','pdf_page'])for(let page=0;page<r.pages.length;page++)session.print_task(r.job_id,action,page);
+      const pdf=session.print_task(r.job_id,'pdf_finish',0).slice();
+      // Full output includes all SVGs, statistics and registration, not UI handles.
+      return {full,summary,pdf};
+    };
+    const expected=capture({plan,edits:reference,grains:ui.grains,tone:{}});
+    for(let i=0;i<2;i++) {
+      const p=sender.prepare('printPlanRender',{plan,edits:recipe,grains:ui.grains,tone:{}}),g=grains.prepare('printPlanRender',p.args);
+      const wire=structuredClone({args:g.args,keys:g.grainKeys,outlines:g.grainOutlines,reuse:p.reuse},{transfer:g.transfers});p.commit();g.commit();
+      const input=receiver.receive('printPlanRender',worker.receive('printPlanRender',wire.args,wire.keys,wire.outlines),wire.reuse);
+      assert.deepEqual(capture(input),expected);
+    }
+  } finally {session.free();}
+});

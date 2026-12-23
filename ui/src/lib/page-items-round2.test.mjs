@@ -32,7 +32,7 @@ test('entering Edit layout reuses measured pages and measures defaults only on t
  const calls=[],source={paper_mm:[210,297],params:{template:'strip'},sheet_bodies:Array(7).fill({}),strips:[]};
  const rendered=Array.from({length:7},(_,i)=>({sheet:i+1,key:`page:${i+1}`,items:[],svg:'<svg/>',warnings:[]}));
  const load=new Function('app','source','rendered','itemPages','readItems','emptyItems','calls',`
- let page=3,raw=undefined,plan=source,result={items:rendered,plan:{params:{}}},sequence=0,measurementSequence=0,gesture=undefined,disposed=false,measured,livePage,draft={},previewPage=null,drag=null,note='';
+ let page=3,raw=undefined,plan=source,result={items:rendered,plan:{params:{}}},sequence=0,measurementSequence=0,gesture=undefined,disposed=false,fontsReady=false,measured,livePage,draft={},previewPage=null,drag=null,note='';
  const snapshot=x=>structuredClone(x),untrack=fn=>fn(),loadFonts=async()=>{},measurePage=async(_core,_plan,_raw,sheet)=>{calls.push(sheet);return rendered[sheet-1];};
  const $effect=fn=>fn();${effect}
  return {get measured(){return measured;},get livePage(){return livePage;},get note(){return note;}};
@@ -53,7 +53,7 @@ test('all thumbnail slots fill at idle with visible pages first; cancellation pr
  ${effect}return {urls,thumbnailUrls,cancel:()=>cleanup()};`);
  const make=()=>run(PrintThumbnails,async svg=>{created.push(svg);return 'blob:tiny-'+created.length;},Observer,{requestIdleCallback:fn=>idle.push(fn)},async()=>{},url=>revoked.push(url),EMPTY_PRINT_THUMBNAIL,thumbs);
  const state=make();await flush();assert.equal(created.length,0);
- observed([3,2,4].map(i=>({target:thumbs[i],isIntersecting:true})));idle.shift()();await flush();
+ observed([3,2,4].map(i=>({target:thumbs[i],isIntersecting:true})));for(let i=0;i<3;i++){idle.shift()();await flush();}
  assert.deepEqual(created,['<svg>3</svg>','<svg>2</svg>','<svg>4</svg>']);
  while(idle.length){idle.shift()();await flush();}
  assert.equal(state.thumbnailUrls.size,7);assert.equal(created.length,7);state.cancel();

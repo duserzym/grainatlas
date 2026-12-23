@@ -6,6 +6,7 @@ import { render as renderServer } from 'svelte/server';
 import ts from 'typescript';
 import '../../../scripts/perf/store-loader.mjs';
 import { syncFixture } from '../../../scripts/perf/sync-fixture.ts';
+const {flushSync}=await import(new URL('index-client.js',import.meta.resolve('svelte')).href);
 const { current } = await import('./store.svelte.ts');
 
 const { initSync, Session } = await import('./core/pkg/grainatlas.js');
@@ -28,6 +29,7 @@ const section = (text, start, end) => {
   return text.slice(at, to);
 };
 const imports = `
+import {tick} from '${import.meta.resolve('svelte')}';
 import {PrintGesture} from '${new URL('./print-gesture.ts',import.meta.url).href}';
 import {LatestPrintValue} from '${new URL('./print-latest.ts',import.meta.url).href}';
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
@@ -46,13 +48,18 @@ export function createEditor(app, base, render, lazyFrames=false) {
   const fingerprint=()=>JSON.stringify(app.project?.print_sheets??null), geometryKey=()=>'';
   const automaticPlan=base, sheets={plan:base}, compactEditing=true, editor=editorState;
   ${section(layout, '  function storeHistory()', '  function replacePages(')}
-  const onchange=storeHistory, onpending=()=>{}, onresult=r=>{result=r;sheets.plan=r.plan;}, onrestored=historyRendered;
+  const pendingEvents=[],onchange=storeHistory, onpending=value=>pendingEvents.push({value,result}), onresult=r=>{result=r;sheets.plan=r.plan;}, onrestored=historyRendered;
   const onrefused=reason=>{refusedDrops=[{index:history.count,reason}];notices.push(reason);};
   const announce=text=>{message=text;}, onautomatic=()=>{};
   app.core=Promise.resolve({printPlanRender:render});
   ${section(editor, '  let queue:', '  // App-wide undo')}
   ${section(editor, '    function key(e:', '    window.addEventListener')}
-  return { edit, undo, redo, automatic, fitBands, key, settled:()=>queue,
+  return { edit, undo, redo, automatic, fitBands, key, ready, settled:()=>queue,
+    get busy(){return busy;},get pendingEvents(){return pendingEvents;},
+    watchHistory(){return $effect.root(()=>{let stop;const onMount=fn=>stop=fn();
+      ${section(editor,'  // App-wide undo','  onMount(() => {')}
+      return ()=>stop();
+    });},
     get result(){return result;}, get edits(){return history.edits;}, get message(){return message;}, get notices(){return notices;},
     get stale(){return madeWith!==fingerprint();}, get refused(){return refusedDrops;},
     set view(v){view=v;}, set arrange(v){editorState.arrange=v;},
@@ -103,6 +110,41 @@ function setup(render = async (base, input) => {
 }
 const target = local => ({closest:selector=>local && selector.includes(local)?{}:null,matches:()=>false});
 const event = (key, extra={}) => ({ key, target:target(), preventDefault(){this.defaultPrevented=true;}, stopPropagation(){}, stopImmediatePropagation(){}, ...extra });
+
+test('strips, Arrange and Add page reserve pending before edit preparation, timers or engine admission',async()=>{
+ for(const arrange of [false,true]) {
+  const {model}=setup();model.arrange=arrange;let prepare;
+  model.edit(()=>new Promise(resolve=>prepare=resolve));
+  assert.equal(model.busy,true);assert.equal(prepare,undefined);
+  for(let i=0;i<10&&!prepare;i++)await Promise.resolve();assert.ok(prepare);
+  model.edit({op:'add_sheet',at:2});assert.equal(model.busy,true);
+  prepare({op:'move',strip:key('s1'),sheet:0,origin_mm:[15,50]});await model.settled();
+  assert.equal(model.busy,false);assert.ok(model.pendingEvents.slice(0,-1).every(e=>e.value));
+  assert.equal(model.pendingEvents.at(-1).result,model.result);
+ }
+});
+test('app-wide undo and redo reserve pending in the invoking turn, before the history effect or replay runs',async()=>{
+ let finish,paused=false,calls=0;
+ const {app,model}=setup(async(base,input)=>{calls++;if(paused)await new Promise(resolve=>finish=resolve);return {plan:copy(base),pages:['confirmed'],dropped:[]};});
+ model.edit({op:'lock',target:{strips:[key('s1')]},locked:true});await model.settled();
+ const stop=model.watchHistory();
+ try {
+  flushSync();await model.settled();
+  for(const action of ['undo','redo']) {
+   paused=true;finish=undefined;const before=calls;
+   app[action]();assert.equal(model.busy,true,'history callback precedes the Svelte effect');assert.equal(calls,before);
+   flushSync();for(let n=0;n<20&&!finish;n++)await Promise.resolve();assert.ok(finish);
+   assert.equal(model.busy,true);finish();await model.settled();assert.equal(model.busy,false);
+   assert.equal(model.pendingEvents.at(-1).result,model.result);
+  }
+ }finally{stop();}
+});
+test('a completed edit stays pending until the matching sharp editor frame is installed',async()=>{
+ const {model}=setup();model.edit({op:'move',strip:key('s1'),sheet:0,origin_mm:[15,50]});
+ model.ready(false);await model.settled();assert.equal(model.busy,true);
+ assert.equal(model.pendingEvents.some(e=>!e.value),false);
+ model.ready(true);assert.equal(model.busy,false);assert.equal(model.pendingEvents.at(-1).result,model.result);
+});
 
 test('38 successive edits keep the real transaction and save path below 250 ms with a stub pixel renderer', async t => {
   const {app,model}=setup();

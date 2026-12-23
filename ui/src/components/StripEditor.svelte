@@ -7,7 +7,7 @@
   import { withItems } from '../lib/page-items/adapter';
   import type { PrintItems } from '../lib/page-items/types';
   import { areaImageEdits, printViewGrains, imageTransform, applyAffine, pointBounds } from '../lib/image-edits';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { current } from '../lib/store.svelte';
   import type { PrintEditorState } from '../lib/print-cache';
   import type { Grain, SheetPlan, SheetRect, SheetResult, StripKey, ToneParams } from '../lib/core/types';
@@ -64,7 +64,7 @@
     return rects;
   });
   $effect(() => {
-    if (!enabled) { editorState.splitting = false; view?.cancel(); }
+    if (!enabled) { editorState.splitting = false; view?.cancel(); untrack(() => ready(true)); }
   });
   $effect(() => {
     if (selected && selected.sheet !== page) { editorState.selection = null; editorState.selections = []; grainSelection = []; editorState.splitting = false; }
@@ -80,8 +80,9 @@
       const key = bandImageKey(band);
       if (cache.has(key)) continue;
       const rect = $state.snapshot(band.mosaic_rect_um) as SheetRect;
-      const promise = app.core.then(core => core.printBandImage(band.key.area, rect, tones)).then(bytes => {
+      const promise = app.core.then(core => core.printBandImage(band.key.area, rect, tones)).then(async bytes => {
         const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+        try {const image=new Image();image.src=url;await image.decode();} catch(error) {URL.revokeObjectURL(url);throw error;}
         if (disposed) URL.revokeObjectURL(url); else images = { ...images, [key]: url };
         return url;
       });
@@ -93,7 +94,7 @@
 
   export function setPageDesign(data:PrintItems):Promise<void> {
     if(app.readOnly || unsupportedDesign)return Promise.resolve();
-    enqueue(async()=>{if(!app.project)return;app.checkpoint();app.project.print_items=data;app.dirty=true;app.persist();historySeen=app.historyRevision;revision++;});
+    enqueue(async()=>{if(!app.project)return;app.checkpoint();app.project.print_items=data;app.dirty=true;app.persist();revision++;});
     return queue;
   }
   export function setPrintDisplay(value: Pick<SheetPlan['params'], 'spots' | 'spot_names' | 'grain_labels'>): Promise<void> {
@@ -102,14 +103,14 @@
       if (!app.project) return;
       const stored=readPrintEdits(app.project.print_sheets);
       app.checkpoint();
-      app.project.print_sheets={...(stored ?? {version:3,um_per_mm:result.plan.um_per_mm,edits:[]}),params:{...(stored?.params ?? $state.snapshot(result.plan.params)),...value}};
-      app.dirty=true; app.persist(); historySeen=app.historyRevision; revision++;
+      app.project.print_sheets=Object.freeze({...(stored ?? {version:3,um_per_mm:result.plan.um_per_mm,edits:[]}),params:{...(stored?.params ?? $state.snapshot(result.plan.params)),...value}});
+      app.dirty=true; app.persist();  revision++;
     });
     return queue;
   }
   function selectMany(keys:StripKey[]) { editorState.selections=keys;editorState.selection=keys[0]??null; }
   export function enterArrange() {
-    if (!result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) edit({op:'arrange'});
+    // Entering is a view change. The first actual Arrange operation records it.
   }
   function select(key: StripKey | null) {
     editorState.selection = key; editorState.selections = key ? [key] : [];
@@ -121,14 +122,18 @@
     void task.then(r=>{if(disposed && r?.job_id) void core.printTask(r.job_id,'cancel').catch(()=>{});},()=>{});
     return task;
   }
-  let historySeen = app.historyRevision;
   let lastGroup = '';
   let lastEditTime = 0;
   let queued = 0;
+  let itemsPending = false;
+  let viewPending = false;
+  let ownHistory = false;
+  function updatePending() { busy = queued > 0 || itemsPending || viewPending; if (!disposed) onpending(busy); }
+  function ready(value: boolean) { viewPending = !value; updatePending(); }
   function enqueue(task: () => Promise<void>) {
     queued++;
-    busy = true; onpending(true);
-    queue = queue.then(() => disposed ? undefined : task()).catch(e => { announce(String(e)); app.error = String(e); }).finally(() => { queued--; busy = queued > 0; onpending(busy); });
+    updatePending();
+    queue = queue.then(() => disposed ? undefined : task()).catch(e => { announce(String(e)); app.error = String(e); }).finally(async () => { await tick(); queued--; updatePending(); });
   }
   function edit(e: LayoutAction | (() => Promise<LayoutAction | null>), destination?: number, group = '', nudgeDelta?: [number, number]) {
     if (app.readOnly || unsupportedDesign) return;
@@ -138,6 +143,7 @@
       const prepared = typeof pending === 'function' ? await pending() : pending;
       if (!prepared) return;
       const actions = Array.isArray(prepared) ? prepared : [prepared];
+      if (editorState.arrange && !actions.some(e=>e.op==='arrange') && !result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) actions.unshift({op:'arrange'});
       if (nudgeDelta) for (const op of actions) {
         if (op.op === 'move') {
           const source = result.plan.strips.find(s => sameKey(s.key, op.strip));
@@ -163,7 +169,7 @@
       lastGroup = group; lastEditTime = actionTime;
       history.load(edits);
       for (const action of actions) if (action.op === 'unplace_grains') grainSelection = grainSelection.filter(g => g.area !== action.area || !action.grains.includes(g.grain));
-      onresult(r); onchange(); historySeen = app.historyRevision; revision++;
+      onresult(r); onchange(); revision++;
       if (destination !== undefined) page = Math.max(0, Math.min(destination, r.pages.length - 1));
       const op = actions[actions.length - 1];
       const emptied = emptyPages(r.plan).filter(i => !beforeEmpty.has(i));
@@ -178,19 +184,25 @@
       return r;
     }), destination);
   }
-  function undo() { if (app.readOnly || unsupportedDesign) return; enqueue(async () => { app.undo(); await restore('Layout edit undone'); }); }
-  function redo() { if (app.readOnly || unsupportedDesign) return; enqueue(async () => { app.redo(); await restore('Layout edit redone'); }); }
+  function undo() { if (app.readOnly || unsupportedDesign) return; enqueue(() => restoreFrom('undo', 'Layout edit undone')); }
+  function redo() { if (app.readOnly || unsupportedDesign) return; enqueue(() => restoreFrom('redo', 'Layout edit redone')); }
+  function restoreFrom(action: 'undo' | 'redo', text: string) {
+    ownHistory = true;
+    try { app[action](); } finally { ownHistory = false; }
+    return restore(text);
+  }
   function automatic() {
     if (app.readOnly || unsupportedDesign) return;
     enqueue(async () => {
       const r = await replay([]); if (!r || disposed) return;
-      app.checkpoint(); history.load([]); onchange(); historySeen = app.historyRevision; lastGroup = ''; revision++;
+      app.checkpoint(); history.load([]); onchange(); lastGroup = ''; revision++;
       editorState.selections = []; editorState.selection = null; grainSelection = []; editorState.splitting = false;
       onresult(r); if (editorState.arrange) onautomatic(); announce('Automatic layout restored; this can be undone');
     });
   }
-  const latestItems=new LatestPrintValue<PrintItems>(next=>commitItemsNow(next));
+  const latestItems=new LatestPrintValue<PrintItems>(next=>commitItemsNow(next), value=>{itemsPending=value;updatePending();});
   function commitItems(next:PrintItems,actions:StripEdit[]=[]):Promise<void> {
+    if (app.readOnly || unsupportedDesign) return Promise.resolve();
     return actions.length ? commitItemsNow(next,actions) : latestItems.set($state.snapshot(next));
   }
   function commitItemsNow(next:PrintItems, actions:StripEdit[]=[]):Promise<void> {
@@ -201,7 +213,7 @@
       if (!app.project) return;
       const previous=$state.snapshot(app.project.print_items);
       const immediate=actions.length===0;
-      if(immediate){app.checkpoint();app.project.print_items=data;app.dirty=true;app.persist();historySeen=app.historyRevision;revision++;}
+      if(immediate){app.checkpoint();app.project.print_items=data;app.dirty=true;app.persist();revision++;}
       const core=await app.core;
       const stored=readPrintEdits(app.project.print_sheets);
       const render=(edits:StripEdit[],raw:unknown)=>{
@@ -233,7 +245,7 @@
         app.checkpoint();app.project.print_items=data;app.dirty=true;
       }
       if(disposed)return;
-      history.load(edits);onresult(r);onchange();historySeen=app.historyRevision;revision++;
+      history.load(edits);onresult(r);onchange();revision++;
       announce('Page design updated');
     });
     return queue;
@@ -267,17 +279,15 @@
     return (await renderJob(core, core.printPlanRender(plan, input, grains, tone, frame))) ?? null;
   }
   async function restore(text: string) {
-    historySeen = app.historyRevision; lastGroup = '';
+    lastGroup = '';
     history.load(readPrintEdits(app.project?.print_sheets)?.edits ?? []);
     const destination = historyPage(null, history.edits, page);
     const r = await replay(history.edits, destination);
     if (r && !disposed) { onresult(r); page = historyPage(r.plan, history.edits, page); onrestored(); revision++; announce(text); }
   }
   // App-wide undo also works when invoked from the shell or another screen.
-  $effect(() => {
-    const generation = app.historyRevision;
-    if (generation !== historySeen) { historySeen = generation; enqueue(() => restore('Layout history restored')); }
-  });
+  // Subscribe synchronously: a reactive effect runs after the input turn.
+  onMount(() => app.onHistoryRestore(() => { if (!ownHistory) enqueue(() => restore('Layout history restored')); }));
   onMount(() => {
     function key(e: KeyboardEvent) {
       if (!enabled || document.querySelector('dialog[open]')) return;
@@ -319,7 +329,7 @@
   {/if}
   <div class="layout-status glass" role="status" aria-live="polite" aria-atomic="true" data-testid="layout-edit-status" data-layout-edits={JSON.stringify(activeEdits)}>{view?.pageItemStatus() || message || 'Choose a grain or band. Space picks up; arrows choose a target; Enter drops; Escape cancels.'}</div>
   <StripControls {fitBands} edits={activeEdits} {grainSelection} {selectionMode} setSelectionMode={v => selectionMode = v} {announce} {busy} bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
-  <StripPage {viewportKey} {onfit} {pageFrame} {screen} itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
+  <StripPage {viewportKey} {onfit} onready={ready} {pageFrame} {screen} itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
 {/if}
 
 <style>

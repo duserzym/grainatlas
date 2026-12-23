@@ -1,4 +1,4 @@
-import { bandItemId, bandOwnsItem } from './page-items/selection.ts';
+import { bandItemId, bandOwnsItem, mapDraft } from './page-items/selection.ts';
 import { splitPairs } from './strip-edit.ts';
 import { humanizeItem } from './page-items/presentation.ts';
 import test from 'node:test';
@@ -56,6 +56,18 @@ const added={id:'added.1',kind:'text',sheet:1,x:10,y:20,w:30,h:10,z:10,edited:fa
 const key={area:'a',grains_hash:'band',split:0};
 const point=(x,y,{id='added.1',handle=null,band=false,...extra}={})=>({x:x*6,y:y*6,ev:{type:'pointerup',target:{closest:selector=>selector==='[data-page-item]'&&id?{getAttribute:()=>id,querySelector:()=>({focus(){}})}:selector==='[data-strip]'&&band?{getAttribute:()=>JSON.stringify([key.area,key.grains_hash,key.split])}:null,getAttribute:()=>handle},...extra}});
 const base=()=>({version:1,template:'strip',all:{},sheets:{},added:[{id:'added.1',kind:'text',scope:'all'}]});
+test('Shift+ArrowRight on a mount-map label moves its container and every child optimistically by exactly 5 mm',()=>{
+ const map={id:'map',kind:'map',x:10,y:10,w:60,h:40},children=['map.area.a','map.label.a','map.leader.a'].map(id=>({id,kind:'text',group:'map',x:20,y:20,w:10,h:5}));
+ const c=createEditor({...base(),added:[]},[map,...children]);
+ c.key({key:'Escape',preventDefault(){},stopPropagation(){}});
+ const childPoint=point(20,20,{id:children[1].id});c.press(childPoint);c.release(childPoint);assert.deepEqual(c.selected,['map']);
+ c.key({key:'ArrowRight',shiftKey:true,preventDefault(){},stopPropagation(){}});
+ assert.equal(c.draft.map.x,15);assert.equal(c.draft.map.y,10);assert.equal(c.commits.length,1);
+ const drafts=mapDraft([map,...children],c.draft);
+ for(const child of children){assert.equal(drafts[child.id].x-child.x,5);assert.equal(drafts[child.id].y-child.y,0);}
+ assert.equal(c.data.all.map.positions.strip.x,15);
+ for(const child of children)assert.equal(c.data.all[child.id],undefined,'only the container is saved');
+});
 test('pointer frames update only the overlay; a whole drag commits once, and Escape cancels',()=>{
  const c=createEditor(base(),[added]);c.press(point(10,20));for(let i=1;i<=30;i++)c.update(point(10+i/10,20+i/10));assert.equal(c.commits.length,0);assert.equal(c.draft['added.1'].x,13);c.release(point(13,23));assert.equal(c.commits.length,1);assert.equal(c.data.all['added.1'].positions.strip.x,13);
  c.press(point(13,23));c.update(point(30,40));c.cancel();assert.deepEqual(c.draft,{});assert.equal(c.commits.length,1);

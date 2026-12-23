@@ -23,6 +23,7 @@ function named(ast,names) {
 }
 const ast=script('../components/ArrangePage.svelte');
 const preparation=ast.statements.find(n=>ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='$effect'&&n.getText(ast).includes('owner.complete')).getText(ast);
+const readiness=ast.statements.find(n=>ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='$effect'&&n.getText(ast).includes('onready(ready)')).getText(ast);
 const logic=named(ast,['prepared','pageReady','pageCurrent','hint','guides','preview','drag','displayedStrips','selected','labels','selectionLabel','shown','group','active','cancel','pressPage','press','update','release']);
 const moduleCode=compileModule(ts.transpileModule(`
  const {PrintGesture,untrack,tick,releasePicture,arrange,strip}=globalThis.__printInteraction;
@@ -32,10 +33,12 @@ const moduleCode=compileModule(ts.transpileModule(`
  export function model(initial,screen,pageFrame){
    let plan=$state.raw(initial),page=$state(0),pages=$state.raw(['first','second']),urls=[];
    let viewportReady=$state(true);let selections=$state([]);const select=keys=>selections=keys,edits=[],edit=(...args)=>edits.push(args),snap=false,PX=6;
+   const readyEvents=[],onready=value=>readyEvents.push(value);
    const gesture=new PrintGesture();let releasePrepared=()=>{};
    ${logic}
    ${preparation}
-   return {press:pressPage,update,release,cancel,edits,get ready(){return pageReady},get current(){return pageCurrent},get prepared(){return prepared},get selections(){return selections},get label(){return selectionLabel},get active(){return active()},set fitted(v){viewportReady=v},set plan(p){plan=p},set source(s){pages=[s,'second']},set page(p){page=p}};
+   ${readiness}
+   return {press:pressPage,update,release,cancel,edits,readyEvents,get ready(){return pageReady},get current(){return pageCurrent},get prepared(){return prepared},get selections(){return selections},get label(){return selectionLabel},get active(){return active()},set fitted(v){viewportReady=v},set plan(p){plan=p},set source(s){pages=[s,'second']},set page(p){page=p}};
  }
 `,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText,{filename:'print-interaction.svelte.ts',generate:'client'}).js.code;
 globalThis.__printInteraction={PrintGesture,untrack,tick,releasePicture,arrange,strip};
@@ -54,11 +57,13 @@ test('Arrange box selection survives a same-page source/plan refresh before, dur
     await flush();assert.equal(app.current,true);assert.equal(app.ready,true);
     app.source='new labels';app.plan={...plan};await flush();
     assert.equal(app.ready,false);assert.equal(app.current,true,'same displayed page stays interactive');
+    assert.equal(app.readyEvents.at(-1),false,'engine completion cannot announce the retained old frame as ready');
     app.press(pointer(8,28,'pointerdown'));app.update(pointer(95,55));
     const shown=app.prepared;replacement.resolve('<svg><text>Sharper labels</text></svg>');await flush();
     assert.equal(app.prepared,shown,'no replacement during selection');assert.equal(app.active,true);
     app.release(pointer(95,55,'pointerup'));await flush();
     assert.equal(app.label,'2 pieces selected');assert.equal(app.selections.length,2);assert.equal(app.ready,true);
+    assert.equal(app.readyEvents.at(-1),true,'ready follows matching installation after gesture release');
     assert.notEqual(app.prepared,shown);assert.equal(app.edits.length,0,'selection is not a project edit');
   }finally{stop();}
 });
@@ -111,16 +116,19 @@ test('page-item measurement waits for the gesture and is independent of preview 
   const effect=ast.statements.find(n=>ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='$effect'&&n.getText(ast).includes('measurePage')).getText(ast);
   const code=ts.transpileModule(`
     const page=0,raw=undefined,plan={params:{}},result={plan:{params:{}}},app={core:Promise.resolve({})},$state={snapshot:x=>x},untrack=f=>f();
-    const next={key:'invented',items:[]},itemPages=()=>[next],readItems=()=>undefined,emptyItems=()=>({}),loadFonts=async()=>{},measurePage=async()=>next;
-    let sequence=0,measurementSequence=0,disposed=false,measured=null,livePage=null,drag={},draft={old:true},previewPage=null,note='',cleanup;
+    const next={key:'invented',sheet:1,items:[]},itemPages=()=>[next],readItems=()=>undefined,emptyItems=()=>({}),loadFonts=()=>fontWait??Promise.resolve(),measurePage=async()=>next;
+    let sequence=0,measurementSequence=0,disposed=false,fontsReady=warm,measured=null,livePage=null,drag={},draft={old:true},previewPage=null,note='',cleanup;
     const $effect=f=>cleanup=f();${effect}
     return {cancelPreview(){sequence++;drag=null;},get measured(){return measured},get note(){return note},dispose(){disposed=true;measurementSequence++;cleanup?.();}};
   `,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
   for(const dispose of [false,true]) {
-    const gesture=new PrintGesture();gesture.begin();const state=new Function('gesture',code)(gesture);
+    const gesture=new PrintGesture();gesture.begin();const state=new Function('gesture','warm','fontWait',code)(gesture,false);
     await flush();assert.equal(state.measured,null);state.cancelPreview();if(dispose)state.dispose();
     gesture.end();assert.equal(state.measured?.key,dispose?undefined:'invented');assert.equal(state.note,'');
   }
+  const fontWait=deferred(),warm=new Function('gesture','warm','fontWait',code)(undefined,true,fontWait.promise);
+  assert.equal(warm.measured?.key,'invented','a matching warm engine reply installs before font/default promises');
+  fontWait.resolve();await flush();warm.dispose();
 });
 
 test('Arrange swallows page input until the new viewport has fitted, even with a sharp current page',async()=>{

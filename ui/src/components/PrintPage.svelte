@@ -95,17 +95,16 @@
       if(entries.some(e=>e.isIntersecting)) {observer.disconnect();if(!sharp)void show().catch(error=>entry.screen.fail(error));}
     });
     observer.observe(host);
-    let viewportTimer:ReturnType<typeof setTimeout>;
+
     const sharpen=()=>{
       if(!sharp)return;
-      clearTimeout(viewportTimer);
-      viewportTimer=setTimeout(()=>{
+      {
         const rect=host!.getBoundingClientRect();
         void entry.screen.ready(entry.svg,Math.max(1600,Math.ceil(Math.max(rect.width,rect.height)*devicePixelRatio)),()=>!cancelled).catch(error=>entry.screen.fail(error));
-      },32);
+      }
     };
     window.addEventListener('print-viewport',sharpen);
-    return ()=>{cancelled=true;gate?.forget(slot);releaseStaged();observer.disconnect();clearTimeout(viewportTimer);window.removeEventListener('print-viewport',sharpen);};
+    return ()=>{cancelled=true;gate?.forget(slot);releaseStaged();observer.disconnect();window.removeEventListener('print-viewport',sharpen);};
   });
 </script>
 <div {...{alt:label}} bind:this={host} data-print-ready={settled} aria-busy={!settled} class={className} role={alt ? 'img' : undefined} aria-label={label || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>

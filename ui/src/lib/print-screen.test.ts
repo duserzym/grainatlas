@@ -262,3 +262,37 @@ it('input aborts the actual idle crop signal and a foreground join retries with 
     expect(screen.sharpReady(0)).toBe(true);expect(screen.error).toBe('');
   }finally{screen.release();clearPrintPictureHistory();}
 });
+
+it('33 unrelated screen replies preserve the displayed page, plan and item identities',async()=>{
+  const printTask=vi.fn(async(_job:number,_action:string,page=0)=>new TextEncoder().encode(JSON.stringify({svg:`<svg>page ${page}</svg>`,items:{sheet:page+1,svg:`<svg>items ${page}</svg>`},spot_page:{sheet:page+1,markers:[]}})));
+  const result={pages:Array.from({length:33},(_,i)=>`<svg data-print-deferred-sheet="${i+1}"/>`),items:Array.from({length:33},(_,i)=>({sheet:i+1,svg:'<svg/>'})),plan:{params:{},strips:[],item_context:{spot_pages:[]}}} as any;
+  const screen=new PrintScreen({printTask} as unknown as Core,1,()=>{},result);
+  try {
+    await screen.complete(result.pages[0]);const displayed=screen.display(result,0),sheet=screen.page(0);
+    for(let i=1;i<33;i++){await screen.complete(result.pages[i],160);expect(screen.display(result,0)).toBe(displayed);}
+    screen.updateItems({items:[{...sheet!.items}]} as any);
+    expect(screen.page(0)).toBe(sheet);expect(screen.display(result,0)).toBe(displayed);
+    expect(displayed.pages[32]).toBe(result.pages[32]);expect(result.pages[0]).toContain('deferred');
+  }finally{screen.release();}
+});
+it('next zoom decodes in idle without a visible swap, then publishes immediately on foreground demand',async()=>{
+  clearPrintPictureHistory();
+  const {core,printTask}=fixture(),result={pages:['grainatlas-band:0 grainatlas-frame:0'],plan:{params:{},strips:[],paper_mm:[100,100]}} as any;
+  const screen=new PrintScreen(core,1,()=>{},result),changed=vi.fn();screen.subscribeImages(changed);
+  try {
+    await screen.complete(result.pages[0]);const first=screen.image('grainatlas-band:0');changed.mockClear();
+    await screen.warmZoom(result.pages[0],3200,new AbortController().signal);
+    expect(screen.zoomReady(result.pages[0])).toBe(true);expect(changed).not.toHaveBeenCalled();expect(screen.image('grainatlas-band:0')).toBe(first);
+    const calls=printTask.mock.calls.length;await screen.ready(result.pages[0],3200);
+    expect(printTask.mock.calls).toHaveLength(calls);expect(changed).toHaveBeenCalledTimes(2);expect(screen.image('grainatlas-band:0')).not.toBe(first);
+  }finally{screen.release();clearPrintPictureHistory();}
+});
+it('source-resolution metadata is published with the decoded foreground pair',async()=>{
+  const {core,printTask}=fixture(),result={pages:['grainatlas-band:0'],plan:{params:{},strips:[{area:'invented',bands:[{mosaic_rect_um:[0,0,10,10]}]}],paper_mm:[100,100],um_per_mm:1}} as any;
+  const crops={request:()=>({needed_um_per_px:.1,source_um_per_px:1}),provider:{crop:async()=>({})},grains:()=>[]} as any;
+  Object.assign(core,{printCropPictures:async()=>printTask(1,'sharp',0)});
+  const screen=new PrintScreen(core,1,()=>{},result,'invented source limit',null,crops);
+  try {
+    await screen.complete(result.pages[0]);expect(screen.sourceResolution('grainatlas-band:0')).toBe(true);expect(screen.atSourceResolution(0)).toBe(true);
+  }finally{screen.release();clearPrintPictureHistory();}
+});

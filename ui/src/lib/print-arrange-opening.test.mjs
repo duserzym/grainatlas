@@ -10,13 +10,13 @@ test('opening saved Arrange with dropped transforms runs no edit, checkpoint or 
     let edits=0;
     const run=new Function('enabled','edit','version',ts.transpileModule(`
       let editorState={arrange:true,splitting:false},selected=null,page=0,result={pages:['frame'],plan:{strips:[]}},history={edits:[],version},app={historyRevision:0},historySeen=0;
-      const view=null,enqueue=()=>{throw Error('opening queued an edit');},restore=()=>{};
+      const view=null,enqueue=()=>{throw Error('opening queued an edit');},restore=()=>{},untrack=fn=>fn(),ready=value=>{if(!value)throw Error('disabled editor waited for a hidden view');};
       const $effect=fn=>fn();${effects}`,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText);
     run(enabled,()=>{edits++;},version);assert.equal(edits,0,`saved v${version} opening`);
   }
 });
 test('an editor replay that finishes after leaving releases its job',async()=>{
- const helper=source.slice(source.indexOf('  function renderJob('),source.indexOf('  let historySeen'));
+ const helper=source.slice(source.indexOf('  function renderJob('),source.indexOf('  let lastGroup'));
  const compiled=ts.transpileModule(helper,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
  const cancelled=[],core={printTask:async(id,action)=>cancelled.push([id,action])};
  const run=new Function('core',`let disposed=false;${compiled}return {render:task=>renderJob(core,task),leave:()=>disposed=true};`)(core);

@@ -30,6 +30,10 @@ export function clearPrintPictureHistory() {for(const key of historyImages.keys(
 export class PrintScreen {
   private images = new Map<string, PrintPicture>();
   private levels = new Map<number, number>();
+  private zoomImages=new Map<number,{pictures:PrintPicture[];pixels:number;limited:boolean}>();
+  private sourceLimits = new Set<number>();
+  atSourceResolution(page:number) {const svg=this.sheets.get(page)?.svg;return !!svg && bandsIn(svg).some(b=>this.sourceLimits.has(b));}
+  sourceResolution(key:string) {return this.sourceLimits.has(Number(key.split(':')[1]));}
   private identities: string[] = [];
   private pageIndices=new Map<string,number>();
   private pageRequests=new Map<number,Promise<ScreenSheet>>();
@@ -97,6 +101,7 @@ export class PrintScreen {
       historyImages.delete(this.identities[band]);historyImages.set(this.identities[band],cached);
       cached.pictures.forEach((picture,i)=>{picture.refs++;this.images.set(`grainatlas-${i?'frame':'band'}:${band}`,picture);this.bytes+=picture.bytes;});
       this.levels.set(band,cached.level);
+      const bp=this.bandPlans[band];if(bp && this.crops && this.crops.request(bp.area,bp.rect,bp.k/cached.level).source_um_per_px>=bp.k/cached.level)this.sourceLimits.add(band);
     }
     if(previous) for(let band=0;band<this.identities.length;band++) {
       if(this.levels.has(band))continue;
@@ -107,6 +112,7 @@ export class PrintScreen {
         if(picture) {picture.refs++;this.images.set(`grainatlas-${kind}:${band}`,picture);this.bytes+=picture.bytes;}
       }
       if(previous.levels.has(prior)) this.levels.set(band,previous.levels.get(prior)!);
+      if(previous.sourceLimits.has(prior))this.sourceLimits.add(band);
     }
   }
   subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -133,7 +139,19 @@ export class PrintScreen {
   }
   sharpReady(page:number) {const sheet=this.sheets.get(page);return !!sheet && bandsIn(sheet.svg).every(band=>(this.levels.get(band) ?? 0)>=1600);}
   /** An ephemeral view for editors; the original plan/registration/stats stay intact. */
-  display(result: SheetResult): SheetResult {
+  private displayed?: {result:SheetResult; page:number; sheet?:ScreenSheet; spot?:ItemSpotPage; value:SheetResult};
+  display(result: SheetResult, page?:number): SheetResult {
+    if (page !== undefined) {
+      const sheet=this.sheets.get(page),spot=this.noticeSpots.get(page),old=this.displayed;
+      if(old?.result===result && old.page===page && old.sheet===sheet && old.spot===spot)return old.value;
+      const pages=result.pages.slice(),items=result.items?.slice();
+      if(sheet){pages[page]=sheet.svg;if(items && sheet.items)items[page]=sheet.items;}
+      const spotPage=sheet?.spot_page ?? spot;
+      const plan=spotPage && result.plan.item_context ? {...result.plan,item_context:{...result.plan.item_context,
+        spot_pages:[...(result.plan.item_context.spot_pages ?? []).filter(p=>p.sheet!==spotPage.sheet),spotPage].sort((a,b)=>a.sheet-b.sheet)}} : result.plan;
+      const value={...result,pages,items,plan};
+      this.displayed={result,page,sheet,spot,value};return value;
+    }
     const spotPages = new Map((result.plan.item_context?.spot_pages ?? []).map(p=>[p.sheet,p]));
     for(const page of this.noticeSpots.values())spotPages.set(page.sheet,page);
     for(const page of this.sheets.values())if(page.spot_page)spotPages.set(page.spot_page.sheet,page.spot_page);
@@ -146,13 +164,13 @@ export class PrintScreen {
     for(const [index,cached] of [...this.sheets]) {
       const page=result.items?.find(p=>p.sheet===index+1);
       if(!page || !cached.items)continue;
-      if(page.svg===cached.items.svg){this.sheets.delete(index);this.sheetCosts.delete(index);continue;}
+      if(page.svg===cached.items.svg)continue;
       const inner=(svg:string)=>svg.replace(/^\s*<svg\b[^>]*>/,'').replace(/<\/svg>\s*$/,'');
       this.cacheSheet(index,{...cached,svg:cached.svg.replace(inner(cached.items.svg),inner(page.svg)),items:page});
     }
   }
   get residentBytes() { return this.bytes; }
-  get retainedBytes() { return this.noticeBytes + [...this.images.values()].reduce((n,p)=>n+p.bytes+p.pixels,0) + [...this.sheets.values()].reduce((n,p)=>n+JSON.stringify(p).length*2,0); }
+  get retainedBytes() { return [...this.zoomImages.values()].reduce((n,e)=>n+e.pictures.reduce((m,p)=>m+p.bytes+p.pixels,0),0) + this.noticeBytes + [...this.images.values()].reduce((n,p)=>n+p.bytes+p.pixels,0) + [...this.sheets.values()].reduce((n,p)=>n+JSON.stringify(p).length*2,0); }
   image(key: string) { const value=this.images.get(key); if (!value) return ''; this.images.delete(key); this.images.set(key,value); return value.url; }
   private publish(band: number, pictures: PrintPicture[], pixels: number) {
     // Both images have decoded. Publish the pair in one turn; never clear hrefs.
@@ -183,27 +201,34 @@ export class PrintScreen {
       this.levels.delete(band);
     }
   }
-  private band(band: number, pixels: number, accept = () => true, signal?:AbortSignal): Promise<void> {
+  private band(band: number, pixels: number, accept = () => true, signal?:AbortSignal, prepare=false): Promise<void> {
     if(pixels>1600)pixels=1600*2**Math.ceil(Math.log2(pixels/1600));
     if ((this.levels.get(band) ?? 0) >= pixels) return Promise.resolve();
+    const staged=this.zoomImages.get(band);
+    if(staged && staged.pixels>=pixels) {
+      if(!prepare){this.zoomImages.delete(band);if(staged.limited)this.sourceLimits.add(band);this.publish(band,staged.pictures,staged.pixels);}
+      return Promise.resolve();
+    }
     const key=`${pixels}:${band}`,pending=this.requests.get(key);
     if(pending)return pending.catch(error=>{
       if(!isCancellation(error) || this.disposed || !accept() || signal?.aborted)throw error;
-    }).then(()=>{if(!this.disposed && accept() && (this.levels.get(band) ?? 0)<pixels)return this.band(band,pixels,accept,signal);});
+    }).then(()=>{if(!this.disposed && accept() && (this.levels.get(band) ?? 0)<pixels)return this.band(band,pixels,accept,signal,prepare);});
     this.work.requests++;
     const epoch=this.cancelEpoch;
     const requestSignal=signal?AbortSignal.any([signal,this.controller.signal]):this.controller.signal;
+    let sourceLimited=false;
     const getPictures=async()=>{
       requestSignal.throwIfAborted();
       const bandPlan=this.bandPlans[band];
-      if(!this.crops || !bandPlan)return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band);
+      if(!this.crops || !bandPlan)return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band,undefined,pixels<1600 || !!signal);
+      const request=this.crops.request(bandPlan.area,bandPlan.rect,bandPlan.k/pixels);
+      sourceLimited=request.needed_um_per_px<=request.source_um_per_px;
       const enhanced=this.enhanced;
       if(enhanced) {
         await this.crops.requireArea?.(bandPlan.area,'Print enhancement needs full-resolution images',requestSignal);
         requestSignal.throwIfAborted();
-        return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band);
+        return this.core.printTask(this.job,pixels===640?'preview':pixels===1600?'sharp':`sharp:${pixels}`,band,undefined,pixels<1600 || !!signal);
       }
-      const request=this.crops.request(bandPlan.area,bandPlan.rect,bandPlan.k/pixels);
       const image=await this.crops.provider.crop(request,requestSignal);
       requestSignal.throwIfAborted();
       return this.core.printCropPictures(image,bandPlan.rect,this.crops.grains(bandPlan.area).map(g=>({...g,polygon_um:[]})));
@@ -223,7 +248,10 @@ export class PrintScreen {
         pictures.push(await decodePrintPicture(bytes.subarray(4+n)));
         this.work.decoded+=2;
         if(this.disposed || epoch!==this.cancelEpoch || !accept() || (this.levels.get(band) ?? 0)>pixels) {pictures.forEach(releasePicture);return;}
-        this.publish(band,pictures,pixels);
+        if(prepare) {
+          this.zoomImages.get(band)?.pictures.forEach(releasePicture);
+          this.zoomImages.set(band,{pictures,pixels,limited:sourceLimited});
+        } else {if(sourceLimited)this.sourceLimits.add(band);this.publish(band,pictures,pixels);}
       } catch(error) {pictures.forEach(releasePicture);throw error;}
     }).finally(()=>this.requests.delete(key));
     this.requests.set(key,task);return task;
@@ -254,6 +282,18 @@ export class PrintScreen {
     else await this.loadPage(svg,page,pixels,()=>!signal.aborted,signal);
     signal.throwIfAborted();
   }
+  zoomReady(svg:string,pixels=3200) {
+    const page=this.pageIndices.get(svg),frame=page===undefined?svg:this.sheets.get(page)?.svg;
+    return !!frame && bandsIn(frame).every(b=>(this.levels.get(b)??0)>=pixels || (this.zoomImages.get(b)?.pixels??0)>=pixels);
+  }
+  /** Decode the next zoom level without touching the current page's hrefs. */
+  async warmZoom(svg:string,pixels:number,signal:AbortSignal) {
+    const page=this.pageIndices.get(svg),frame=page===undefined?svg:this.sheets.get(page)?.svg;
+    if(!frame)return;
+    const bands=new Set(bandsIn(frame));
+    for(const [band,entry] of this.zoomImages)if(!bands.has(band)){entry.pictures.forEach(releasePicture);this.zoomImages.delete(band);}
+    for(const band of bands){signal.throwIfAborted();await this.band(band,pixels,()=>!signal.aborted,signal,true);}
+  }
   // Leave a third of the existing cap free for the user's next foreground page.
   get canPrefetch(){return pictureResidentBytes()<PRINT_PICTURE_BUDGET*2/3;}
   private loadPage(svg: string, page: number, pixels=1600, accept=()=>true, signal?:AbortSignal): Promise<ScreenSheet> {
@@ -269,7 +309,7 @@ export class PrintScreen {
     }).then(value=>this.ready(value.svg,pixels,accept,signal).then(()=>{check();return value;}));
     const task=(async()=>{
       check();await loadFonts(this.core);check();
-      const bytes=await this.core.printTask(this.job,'screen',page);
+      const bytes=await this.core.printTask(this.job,'screen',page,undefined,pixels<1600 || !!signal);
       check();
       const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
       // Lazy frames are present in the labelled reply, not the placeholder.
@@ -288,7 +328,7 @@ export class PrintScreen {
   /** Deferred thumbnails resolve their own frame, at thumbnail density only. */
   async pictures(svg: string) { await this.ready(svg,640); }
   stop(stopped = false) { this.token++; this.cancelEpoch++; this.stage = ''; this.stopped = stopped; this.notify(); }
-  release() { this.disposed = true; this.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError')); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.noticePages.clear(); this.noticeReports.clear(); this.noticeSpots.clear(); this.noticeCosts.clear(); this.noticeBytes=0; this.stripNotices.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
+  release() { for(const entry of this.zoomImages.values())entry.pictures.forEach(releasePicture);this.zoomImages.clear();this.displayed=undefined;this.disposed = true; this.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError')); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.noticePages.clear(); this.noticeReports.clear(); this.noticeSpots.clear(); this.noticeCosts.clear(); this.noticeBytes=0; this.stripNotices.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
   async show(svg: string, page: number, total: number, update: (value: ScreenSheet) => void) {
     const token = ++this.token;
     const current = () => !this.disposed && token === this.token;

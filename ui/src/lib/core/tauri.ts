@@ -1,4 +1,6 @@
-import {ImmutableGrainJson} from './transport';
+import {CoreWorkQueue} from './work-queue';
+import {PrintInputTransport,PrintResults} from './print-transport';
+import {GrainTransport,ImmutableGrainJson} from './transport';
 import { PrintFrameMerge } from '../print-cache';
 import { nativeItems, nativeFonts } from '../page-items/adapter';
 import { flushWrites } from '../deferred-writes';
@@ -62,6 +64,7 @@ export class TauriCore implements Core {
 
   async dispose(): Promise<void> {
     this.printClosed = true;
+    this.printResults.clear();this.printInputs.clear();this.printGrains.clear();
     this.printParser?.terminate();
     for (const reply of this.printReplies.values()) reply.reject(new Error('Project closed'));
     this.printReplies.clear();
@@ -69,8 +72,9 @@ export class TauriCore implements Core {
     await tauriInvoke('close_tab', { tab: this.tab });
   }
 
-  private call<T = unknown>(cmd: string, args: InvokeArgs = {}): Promise<T> {
-    return tauriInvoke<T>(cmd, STATELESS.has(cmd) ? args : { ...(args as Record<string, unknown>), tab: this.tab });
+  private workQueue=new CoreWorkQueue();
+  private call<T = unknown>(cmd: string, args: InvokeArgs = {}, idle = cmd === 'load_bundle_area'): Promise<T> {
+    return this.workQueue.run(()=>tauriInvoke<T>(cmd, STATELESS.has(cmd) ? args : { ...(args as Record<string, unknown>), tab: this.tab }),idle);
   }
 
   async openFiles(_name: string, _files: PackageFile[]): Promise<OpenResult> {
@@ -92,7 +96,7 @@ export class TauriCore implements Core {
     await this.call('load_project', { json });
   }
   async loadBundleArea(areaId: string, w: number, h: number, pixels: Uint8Array): Promise<MosaicJson> {
-    return JSON.parse(await tauriInvoke<string>('load_bundle_area', pixels, { headers: { 'x-tab': String(this.tab), 'x-area': encodeURIComponent(areaId), 'x-width': String(w), 'x-height': String(h) } }));
+    return this.workQueue.run(async()=>JSON.parse(await tauriInvoke<string>('load_bundle_area', pixels, { headers: { 'x-tab': String(this.tab), 'x-area': encodeURIComponent(areaId), 'x-width': String(w), 'x-height': String(h) } })),true);
   }
   async setPackageDigest(sha256: string, files: number): Promise<void> {
     await this.call('set_package_digest', { sha256, files });
@@ -235,8 +239,8 @@ export class TauriCore implements Core {
     return JSON.parse(await this.call<string>('register', { pairs: JSON.stringify(pairs) }));
   }
   async printPages(job: number): Promise<string[]> { return (await this.printResult<{ pages: string[] }>('print_task', { job, action: 'full', page: 0 })).pages; }
-  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness): Promise<Uint8Array> {
-    return bytes(await this.call<ArrayBuffer>('print_task', { job, action, page, ...(paper ? { paper: JSON.stringify(paper) } : {}) }));
+  async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness, idle = false): Promise<Uint8Array> {
+    return bytes(await this.call<ArrayBuffer>('print_task', { job, action, page, ...(paper ? { paper: JSON.stringify(paper) } : {}) },idle || action==='notices' || action==='strip_notice'));
   }
   async paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]> {
     return this.printResult('paper_output', { pages: JSON.stringify(pages), settings: JSON.stringify(settings) });
@@ -288,23 +292,33 @@ export class TauriCore implements Core {
     if (this.printClosed) throw new Error('Project closed');
     const body = await this.call<ArrayBuffer>(command, args);
     if (this.printClosed) throw new Error('Project closed');
+    return this.printMessage<T>({body},[body]);
+  }
+  private printInputs=new PrintInputTransport();
+  private printResults=new PrintResults();
+  private printGrains=new GrainTransport();
+  private printMessage<T>(message:Record<string,unknown>,transfers:Transferable[]):Promise<T> {
+    if(this.printClosed)return Promise.reject(new Error('Project closed'));
     if (!this.printParser) {
       this.printParser = new Worker(new URL('./print-json.worker.ts', import.meta.url), { type: 'module' });
       this.printParser.onmessage = ({ data }) => {
         const reply = this.printReplies.get(data.id);
         this.printReplies.delete(data.id);
-        if (data.error) reply?.reject(new Error(data.error)); else reply?.resolve(data.value);
+        if (data.error) {this.printInputs.clear();this.printGrains.clear();reply?.reject(new Error(data.error));}
+        else {try{reply?.resolve(this.printResults.receive(data.value));}catch(error){reply?.reject(error instanceof Error?error:new Error(String(error)));}}
       };
       this.printParser.onerror = () => {
         for (const reply of this.printReplies.values()) reply.reject(new Error('Print response could not be read'));
         this.printReplies.clear();
         this.printParser?.terminate(); this.printParser = null;
+        this.printInputs.clear();this.printGrains.clear();
       };
     }
     const id = ++this.printSequence;
     return new Promise<T>((resolve, reject) => {
       this.printReplies.set(id, { resolve: value => resolve(value as T), reject });
-      this.printParser!.postMessage({ id, body }, [body]);
+      try {this.printParser!.postMessage({ id, ...message }, transfers);}
+      catch(error){this.printReplies.delete(id);reject(error instanceof Error?error:new Error(String(error)));}
     });
   }
   async sheetMeta():Promise<SheetPlan['meta']> {return this.call('sheet_meta',{});}
@@ -319,7 +333,12 @@ export class TauriCore implements Core {
   async printFonts(): Promise<import('../page-items/types').FontData[]> { return nativeFonts((op,args)=>this.call<string | ArrayBuffer>(op,args)); }
   private printFrames = new PrintFrameMerge();
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, page?: number): Promise<SheetResult> {
-    return this.printFrames.accept(await this.printResult<SheetResult>('print_plan_render', { plan: JSON.stringify(plan), edits: JSON.stringify(edits), grains: this.grainJson.map(grains), tone: JSON.stringify(tone), page: page ?? null, frameBase: this.printFrames.job }));
+    const print=this.printInputs.prepare('printPlanRender',{plan,edits,grains,tone});
+    const payload=this.printGrains.prepare('printPlanRender',print.args);
+    const request=this.printMessage<Record<string,string>>({encode:true,args:payload.args,printReuse:print.reuse,grainKeys:payload.grainKeys,grainOutlines:payload.grainOutlines},payload.transfers);
+    const args=await request;
+    payload.commit();print.commit();
+    return this.printFrames.accept(await this.printResult<SheetResult>('print_plan_render', {...args,page:page ?? null,frameBase:this.printFrames.job}));
   }
   async printBandImage(areaId: string, mosaicRectUm: SheetRect, tone: Record<string, ToneParams>): Promise<Uint8Array> {
     return bytes(await this.call<ArrayBuffer>('print_band_image', { areaId, mosaicRectUm, tone: JSON.stringify(tone) }));

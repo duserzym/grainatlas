@@ -23,6 +23,14 @@ export function projectPrintRecipe(project: Project, previous?: PrintRecipe): Pr
   // previously stored them may issue an explicit reset; preserve opaque newer data.
   if (project.print_items !== undefined) delete recipe.print_items_reset;
   else if (previous?.print_items !== undefined) recipe.print_items_reset = true;
+  const sheets=recipe.print_sheets as Record<string,unknown> | null | undefined;
+  if(sheets && typeof sheets==='object' && Object.isFrozen(sheets) && sheets.base_plan) {
+    // A v3 base is an immutable engine result, shared with undo. Copy the small
+    // envelope; serialization still owns the exact JSON boundary.
+    const {base_plan,...small}=sheets;
+    const value=copyPrintJson({...recipe,print_sheets:small});
+    value.print_sheets=Object.freeze({...value.print_sheets!,base_plan});return value;
+  }
   return copyPrintJson(recipe);
 }
 

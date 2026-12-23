@@ -13,6 +13,7 @@ const section = (start, end) => {
   assert.ok(a>=0&&b>a,start);return source.slice(a,b);
 };
 const harness = `
+import {tick} from '${import.meta.resolve('svelte')}';
 import {LatestPrintValue} from '${new URL('./print-latest.ts',import.meta.url).href}';
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { withItems } from '${new URL('./page-items/adapter.ts',import.meta.url).href}';
@@ -21,7 +22,7 @@ export function createTransactions(app,base,renderer,lazyFrames=false,initialPag
  let result={plan:base,pages:['page']},disposed=false,busy=false,revision=0;
  const unsupportedDesign=false;
  const history=new StripHistory(),placement=true,editorState={arrange:false};let page=initialPage;
- const onpending=()=>{},announce=()=>{},onrefused=reason=>refusals.push(reason),refusals=[];
+ const pendingEvents=[],onpending=value=>pendingEvents.push({value,result}),announce=()=>{},onrefused=reason=>refusals.push(reason),refusals=[];
  const onresult=r=>result=r,onchange=()=>{storePrintEdits(app,base,history.edits,result.plan,true);app.persist();};
  app.core=Promise.resolve({printPlanRender:renderer,printSheets:(params)=>renderer({...base,params},[])});
  app.run=async(_label,fn)=>fn();
@@ -29,7 +30,7 @@ export function createTransactions(app,base,renderer,lazyFrames=false,initialPag
  ${section('  export function setPageDesign(', '  function selectMany(').replaceAll('export function','function')}
  ${section('  const latestItems=', '  async function replay(')}
  ${section('  async function replay(', '  async function restore(')}
- return {commitItems,setPageDesign,setPrintDisplay,replay,dispose(){disposed=true;},settled:()=>queue,get refusals(){return refusals;}};
+ return {commitItems,setPageDesign,setPrintDisplay,replay,dispose(){disposed=true;},settled:()=>queue,get pendingEvents(){return pendingEvents;},get busy(){return busy;},get result(){return result;},get refusals(){return refusals;}};
 }`;
 const js=ts.transpileModule(harness,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText;
 const compiled=compileModule(js,{filename:'page-items-transactions.svelte.ts',generate:'client'}).js.code.replaceAll("'svelte/internal/client'",JSON.stringify(import.meta.resolve('svelte/internal/client')));
@@ -43,6 +44,30 @@ function setup(renderer,plan=base(),lazyFrames=false,page=0){
  return {app,registered,editor:createTransactions(app,plan,renderer,lazyFrames,page)};
 }
 const design=()=>patchItems(emptyItems(),['title'],{runs:[{text:'Print words'}]},'a:1','all');
+test('item input reserves pending in its own turn and coalesced successors cannot expose a ready gap',async()=>{
+ const releases=[],calls=[];
+ const {editor}=setup(plan=>new Promise(resolve=>{calls.push(plan.params.print_items);releases.push(()=>resolve({plan,pages:['confirmed '+calls.length]}));}));
+ const first=editor.commitItems(design());
+ assert.equal(editor.busy,true,'pending precedes the coalescer microtask');assert.equal(calls.length,0);
+ while(!releases.length)await Promise.resolve();
+ const successors=[2,3,4].map(x=>editor.commitItems(patchItems(design(),['map'],{x},'a:1','all')));
+ assert.equal(editor.busy,true);releases.shift()();await first;
+ while(!releases.length)await Promise.resolve();
+ assert.equal(editor.busy,true,'first reply cannot release pending for its successor');
+ assert.equal(editor.pendingEvents.some(e=>!e.value),false);
+ assert.equal(calls.length,2);assert.equal(calls[1].all.map.positions.strip.x,4);
+ releases.shift()();await Promise.all(successors);
+ assert.equal(editor.busy,false);assert.equal(editor.result.pages[0],'confirmed 2');
+ assert.deepEqual(editor.pendingEvents.filter(e=>!e.value).map(e=>e.result.pages[0]),['confirmed 2']);
+});
+test('settings reserve pending before persistence queues, and an item failure stays visible and releases admission',async()=>{
+ let fail=true;const {app,editor}=setup(async plan=>{if(fail)throw Error('Invented item failure');return {plan,pages:['recovered']};});
+ const setting=editor.setPrintDisplay({spots:'none',spot_names:'short',grain_labels:true});assert.equal(editor.busy,true);await setting;assert.equal(editor.busy,false);
+ const template=editor.setPageDesign(design());assert.equal(editor.busy,true);await template;assert.equal(editor.busy,false);
+ const failed=editor.commitItems(design());assert.equal(editor.busy,true);await failed;
+ assert.equal(editor.busy,false);assert.match(app.error,/Invented item failure/);assert.deepEqual(editor.result.pages,['page']);
+ fail=false;await editor.commitItems(design());assert.deepEqual(editor.result.pages,['recovered']);
+});
 test('lazy replay and item redraw prepare the visible third page while eager calls keep their default',async()=>{
  for(const lazy of [false,true]) {
   const plan=base(),calls=[];plan.sheet_bodies=Array.from({length:3},()=>structuredClone(plan.sheet_bodies[0]));

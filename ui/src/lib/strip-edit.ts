@@ -167,7 +167,7 @@ export function retainedSheetParameters(rendered: SheetPlan, automatic: SheetPla
 /** Store only on the open project; the usual Save writes the record on both hosts. */
 export function storePrintEdits(app: { project: Project | null; readOnly: boolean; dirty: boolean }, plan: SheetPlan, edits: StripEdit[], current: SheetPlan = plan, modern = false) {
   if (!app.project || app.readOnly) return;
-  if (edits.length) app.project.print_sheets = makePrintEdits(plan, edits, current, readPrintEdits(app.project.print_sheets)?.anchors, modern);
+  if (edits.length) app.project.print_sheets = Object.freeze(makePrintEdits(plan, edits, current, readPrintEdits(app.project.print_sheets)?.anchors, modern));
   else {
     const previous = readPrintEdits(app.project.print_sheets);
     const template = !!plan.params.template;
@@ -249,7 +249,11 @@ export function makePrintEdits(plan: SheetPlan, edits: StripEdit[], current: She
   const anchors = collectAnchors([plan, current], previous).map(a => ({ ...a, grains: a.grains.filter(g => !newlyUnplaced.has(a.key.area + '/' + g)) }));
   // Print recipes are JSON. Their inputs may be reactive project values, which
   // structuredClone cannot copy (notably the anchors from the previous save).
-  return JSON.parse(JSON.stringify({ ...(version ? { version } : {}), params: plan.params, um_per_mm: plan.um_per_mm, edits, anchors, ...(version === 3 && edits.length ? { base_plan: current.edit_base ?? plan.edit_base ?? plan } : {}) }));
+  // Geometry is an immutable engine result. Share it through history and recipes;
+  // JSON normalization of the small editable envelope keeps the saved bytes exact.
+  const recipe = JSON.parse(JSON.stringify({ ...(version ? { version } : {}), params: plan.params, um_per_mm: plan.um_per_mm, edits, anchors }));
+  if (version === 3 && edits.length) recipe.base_plan = current.edit_base ?? plan.edit_base ?? plan;
+  return recipe;
 }
 
 /** Include original and newly created band identities; never write mount geometry. */

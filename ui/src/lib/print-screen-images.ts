@@ -8,7 +8,7 @@ export function bindScreenImages(root: ParentNode, screen: PrintScreen) {
   for (const image of root.querySelectorAll<SVGImageElement>('image')) {
     const key = image.getAttribute('data-screen-image') ?? image.getAttribute('href') ?? image.getAttributeNS('http://www.w3.org/1999/xlink','href') ?? '';
     if (!/^grainatlas-(band|frame):/.test(key)) continue;
-    image.setAttribute('data-screen-image',key);
+    if(image.getAttribute('data-screen-image')!==key)image.setAttribute('data-screen-image',key);
     const list=nodes.get(key) ?? []; list.push(image); nodes.set(key,list);
   }
   const held=new Map<string,PrintPicture>();
@@ -21,8 +21,10 @@ export function bindScreenImages(root: ParentNode, screen: PrintScreen) {
     for(const image of images) {
       if(image.getAttributeNS('http://www.w3.org/1999/xlink','href')!==url) image.setAttributeNS('http://www.w3.org/1999/xlink','href',url);
       const size=screen.dimensions?.(key);
-      if(size) {image.setAttribute('data-source-width',String(size[0]));image.setAttribute('data-source-height',String(size[1]));}
-      image.setAttribute('style','image-rendering:auto');
+      if(size) {for(const [attribute,value] of [['data-source-width',String(size[0])],['data-source-height',String(size[1])]])if(image.getAttribute(attribute)!==value)image.setAttribute(attribute,value);}
+      const limited=screen.sourceResolution?.(key) ? 'true' : 'false';
+      if(image.getAttribute('data-source-resolution')!==limited)image.setAttribute('data-source-resolution',limited);
+      if(image.getAttribute('style')!=='image-rendering:auto')image.setAttribute('style','image-rendering:auto');
     }
     if(old)releasePicture(old);
   };

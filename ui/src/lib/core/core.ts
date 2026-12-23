@@ -105,7 +105,7 @@ export interface Core {
   layout(params: LayoutParams, grains: Record<string, Grain[]>, spots: Spot[], labels: Label[], tone: Record<string, ToneParams>): Promise<LayoutResult>;
   pdf(pages: string[]): Promise<Uint8Array>;
   printPages(job: number): Promise<string[]>;
-  printTask(job: number, action: string, page?: number, paper?: import('../paper-brightness').PaperBrightness): Promise<Uint8Array>;
+  printTask(job: number, action: string, page?: number, paper?: import('../paper-brightness').PaperBrightness, idle?:boolean): Promise<Uint8Array>;
   paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]>;
   /** Reference-image registration: pairs of [image px, mosaic um] → affine (image px → um). */
   register(pairs: [[number, number], [number, number]][]): Promise<{ matrix: [number, number, number, number, number, number]; rms_um: number; residuals_um: number[] } | null>;

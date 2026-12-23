@@ -238,7 +238,7 @@ test('a superseded display refresh releases its reply without a stale global err
   const started=new Promise(r=>signal=r);
   const core={printPlanRender:()=>{entered=true;signal();return new Promise(r=>resolve=r);},printTask:async(id,action)=>{cancelled.push([id,action]);throw Error('print job replaced');}};
   const app={busy:null,core:Promise.resolve(core),project:{sample_metadata:{}},spots:[],printLabels:{},grains:{},tone:{},error:null};
-  const harness=new Function('app',`let destroyed=false,pending=false,result={},pageIdx=0,style='sheets',sheetMode='grains',automaticPlan={meta:{sample_metadata:{}},params:{}},renderedGeometry='',displayRequest=0,sheet={spots:'placed',spot_names:'full',grain_labels:false},history={count:0};
+  const harness=new Function('app',`let destroyed=false,editorPending=false,refreshPending=false,displayFailure='',result={},pageIdx=0,style='sheets',sheetMode='grains',automaticPlan={meta:{sample_metadata:{}},params:{}},renderedGeometry='',displayRequest=0,sheet={spots:'placed',spot_names:'full',grain_labels:false},history={count:0};const tick=async()=>{};
     const isSheetsStyle=()=>true,geometryKey=()=>'',displayKey=()=>'',controls=()=>({}),fingerprint=()=>'',spotDisplay=p=>p,readItems=()=>null,readPrintEdits=()=>null,showSheets=()=>{throw Error('installed stale reply');};
     const publishedPrintTones=state=>state.tone;const $state={snapshot:v=>v};${action}return {run:refreshLabels,leave:()=>destroyed=true};`)(app);
   const running=harness.run();await Promise.race([running,started]);assert.equal(entered,true,app.error);harness.leave();resolve({job_id:7});await running;

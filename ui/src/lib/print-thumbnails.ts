@@ -29,7 +29,7 @@ export class PrintThumbnails {
     this.running=true;
     try {
       while(this.queue.length && !this.closed) {
-        if(!this.visible.has(this.queue[0]))await this.idle();
+        await this.idle();
         if(this.closed)return;
         const index=this.queue.shift()!;
         if(this.done.has(index))continue;

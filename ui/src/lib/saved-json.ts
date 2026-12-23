@@ -39,13 +39,20 @@ function elements(value: unknown): Fragment | undefined {
   return value && typeof value === 'object' ? object(value, (k,v) => ['grains','spots','labels'].includes(k) ? list(v) : plain(v)) : plain(value);
 }
 function saved(json: Fragment): SavedJSON { return { text: json.text, quoted: '"' + json.escaped + '"' }; }
+function printRecipe(value:unknown):Fragment|undefined {
+  if(!value || typeof value!=='object' || !Object.isFrozen(value))return plain(value);
+  return object(value,(key,value)=>key==='base_plan' && value && typeof value==='object' ? row(value) : plain(value));
+}
+function printEnvelope(value:unknown):Fragment|undefined {
+  return value && typeof value==='object' ? object(value,(key,value)=>key==='print_sheets'?printRecipe(value):plain(value)) : plain(value);
+}
 export function savedProjectJSON(project: object): SavedJSON {
   return saved(object(project, (k,v) => k === 'grainatlas_ui' && v && typeof v === 'object'
     ? object(v, (key,value) => key === 'grains' ? grains(value) : key === 'spots' || key === 'labels' ? list(value) : plain(value))
-    : plain(v)));
+    : k==='print_sheets' ? printRecipe(v) : plain(v)));
 }
 export function savedDraftJSON(draft: object): SavedJSON {
-  return saved(object(draft, (k,v) => ['base','base_seen','pending','bundle_base','database_added'].includes(k) ? elements(v) : plain(v)));
+  return saved(object(draft, (k,v) => ['base','base_seen','pending','bundle_base','database_added'].includes(k) ? elements(v) : k==='print_recipe' ? printEnvelope(v) : plain(v)));
 }
 export function stringifySavedProject(project: object): string { return savedProjectJSON(project).text; }
 export function stringifySavedDraft(draft: object): string { return savedDraftJSON(draft).text; }
