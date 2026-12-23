@@ -15,7 +15,7 @@ const fn=name=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text=
 const js=s=>ts.transpileModule(s,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
 
 test('export gating rejects changed controls synchronously before any effect runs',()=>{
- const run=new Function('key',js(`const $derived=x=>x;let madeWith='old',stale=false,pending=false,itemEnginePending=false,openingState={busy:false},app={busy:null},sheets=null;const fingerprint=()=>key;${declaration('exportBlocked')}return exportBlocked;`));
+ const run=new Function('key',js(`const $derived=x=>x;const viewportReady=true;let madeWith='old',stale=false,pending=false,itemEnginePending=false,openingState={busy:false},app={busy:null},sheets=null;const fingerprint=()=>key;${declaration('exportBlocked')}return exportBlocked;`));
  assert.equal(run('old'),false);assert.equal(run('changed'),true);
 });
 test('result staleness is derived synchronously rather than published by a later effect',()=>{

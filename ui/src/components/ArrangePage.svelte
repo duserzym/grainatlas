@@ -12,8 +12,8 @@
   import type { PiecePlacement, SheetPlan, SheetStrip, StripEdit, StripKey } from '../lib/core/types';
   import { sameKey, contains, intersects, keyId, firstFreePlace } from '../lib/strip-edit';
   import { align, chosen, clampGroup, distribute, groupMove, groupRect, groupScale, pieceLabels, pieceMatrix, pieceRect, placed, snapGroup, type Guide, type Point } from '../lib/arrange';
-  let { pageFrame, screen, plan, pages, urls, page=$bindable(0), selections, select, edit, snap, setSnap, undo, redo, canUndo, canRedo, automatic }: {
-    pageFrame?:PrintPageFrame; screen?:PrintScreen|null;
+  let { viewportKey = '', onfit = (_key: string) => {}, pageFrame, screen, plan, pages, urls, page=$bindable(0), selections, select, edit, snap, setSnap, undo, redo, canUndo, canRedo, automatic }: {
+    viewportKey?:string; onfit?:(key:string)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null;
     plan:SheetPlan; pages:string[]; urls:string[]; page?:number; selections:StripKey[]; select:(keys:StripKey[])=>void;
     edit:(e:StripEdit,destination?:number)=>void; snap:boolean; setSnap:(v:boolean)=>void;
     undo:()=>void;redo:()=>void;canUndo:boolean;canRedo:boolean;automatic:()=>void;
@@ -60,6 +60,9 @@
     const owner = prepared?.owner;
     if (paper && owner) return bindScreenImages(paper,owner);
   });
+  let fittedViewport = $state<string | null>(null);
+  const viewportReady = $derived(fittedViewport === viewportKey);
+  function fitted(key: string) { fittedViewport = key; onfit(key); }
   const PX=6;
   let view:ReturnType<typeof PanZoom>;
   let scope=$state('all');
@@ -83,7 +86,7 @@
   });
   export function active(){return gesture.active;}
   export function cancel(){drag=null;preview=[];guides=[];gesture.end();}
-  function pressPage(p:ViewPoint){if(!pageCurrent)return true;gesture.begin();return press(p);}
+  function pressPage(p:ViewPoint){if(!viewportReady || !pageCurrent)return true;gesture.begin();return press(p);}
   function press(p:ViewPoint){
     hint=''; const at:Point=[p.x/PX,p.y/PX];
     const layout=prepared!.plan,index=prepared!.page;
@@ -157,9 +160,9 @@
     <nav class="thumbs" aria-label="Print pages" data-ui>{#each urls as url,i}<button data-testid="page-thumb" data-sheet={i} aria-label="Page {i+1}" aria-current={page===i?'page':undefined} onclick={()=>{page=i;select([]);}}><PrintPage src={url} alt="" class="thumbnail"/><span>{i+1}</span></button>{/each}</nav>
     <div class="paper-view">
       {#if !pageCurrent}<p class="hint glass small" role="status">Preparing Page {page+1}</p>{/if}
-      <PanZoom bind:this={view} w={plan.paper_mm[0]*PX} h={plan.paper_mm[1]*PX} fitKey={plan.paper_mm.join(',')} label="Arrange pieces" gestures={{onpress:pressPage,ondrag:update,onrelease:release,oncancel:cancel,canNudge:()=>false}}>
+      <PanZoom layoutKey={viewportKey} onfit={fitted} bind:this={view} w={plan.paper_mm[0]*PX} h={plan.paper_mm[1]*PX} fitKey={plan.paper_mm.join(',')} label="Arrange pieces" gestures={{onpress:pressPage,ondrag:update,onrelease:release,oncancel:cancel,canNudge:()=>false}}>
         {#if prepared}
-        <svg bind:this={paper} data-testid="page" data-print-ready={pageReady} aria-busy={!pageReady} width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} viewBox={`0 0 ${prepared.plan.paper_mm.join(' ')}`} xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, sans-serif" aria-label={pageReady?`Page ${page+1}`:`Page ${prepared.page+1}; preparing Page ${page+1}`}>
+        <svg bind:this={paper} data-testid="page" data-print-ready={pageReady && viewportReady} aria-busy={!pageReady || !viewportReady} width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} viewBox={`0 0 ${prepared.plan.paper_mm.join(' ')}`} xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, sans-serif" aria-label={pageReady?`Page ${page+1}`:`Page ${prepared.page+1}; preparing Page ${page+1}`}>
           {@html svg.header}
           {#each shown as s,i (keyId(s.key))}
             {@const original=displayedStrips[i]}
@@ -181,7 +184,7 @@
           {#each guides as g}<line data-testid="snap-guide" class="guide" x1={g.axis===0?g.at:0} x2={g.axis===0?g.at:plan.paper_mm[0]} y1={g.axis===1?g.at:0} y2={g.axis===1?g.at:plan.paper_mm[1]}/>{/each}
         </svg>
         {:else}
-          <PrintPage frame={pageFrame} src={urls[page]} alt="Page {page+1}" width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} data-testid="page"/>
+          <PrintPage {viewportReady} frame={pageFrame} src={urls[page]} alt="Page {page+1}" width={plan.paper_mm[0]*PX} height={plan.paper_mm[1]*PX} data-testid="page"/>
         {/if}
       </PanZoom>
       <div class="tools glass" data-ui><button aria-label="Zoom out" title="Zoom out" onclick={()=>view.zoomBy(1/1.5)}>−</button><button aria-label="Zoom in" title="Zoom in" onclick={()=>view.zoomBy(1.5)}>+</button><button onclick={()=>view.fitAll()} title="Fit" aria-label="Fit">Fit</button><span class="small">{page+1} / {urls.length}{pageReady?'':' (preparing)'}</span></div>

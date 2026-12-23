@@ -26,8 +26,8 @@
     const a=app.project?.areas.find(a=>a.id===id),m=app.stitched[id]?.mosaic??a?.mosaic;
     return [id,m?printViewGrains(gs,areaImageEdits(app.project,id),[m.w*m.um_per_px,m.h*m.um_per_px]):gs];
   })));
-  let { pageFrame, screen, placement = true, lazyFrames = true, base, result, urls, controls, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
-    pageFrame?:PrintPageFrame; screen?:PrintScreen|null; placement?: boolean; lazyFrames?: boolean; onautomatic?:()=>void; editorState: PrintEditorState;
+  let { viewportKey = '', onfit = (_key: string) => {}, pageFrame, screen, placement = true, lazyFrames = true, base, result, urls, controls, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
+    viewportKey?:string; onfit?:(key:string)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null; placement?: boolean; lazyFrames?: boolean; onautomatic?:()=>void; editorState: PrintEditorState;
     base: SheetPlan; result: SheetResult; urls: string[]; controls: HTMLElement; history: StripHistory; page?: number; enabled: boolean;
     storedDropped?: number; onresult: (r: SheetResult) => void; onpending: (v: boolean) => void; onchange: () => void;
     onrestored: () => void; onrefused: (reason: string) => void;
@@ -100,7 +100,7 @@
     if (app.readOnly || unsupportedDesign) return Promise.resolve();
     enqueue(async () => {
       if (!app.project) return;
-      const stored=readPrintEdits($state.snapshot(app.project.print_sheets));
+      const stored=readPrintEdits(app.project.print_sheets);
       app.checkpoint();
       app.project.print_sheets={...(stored ?? {version:3,um_per_mm:result.plan.um_per_mm,edits:[]}),params:{...(stored?.params ?? $state.snapshot(result.plan.params)),...value}};
       app.dirty=true; app.persist(); historySeen=app.historyRevision; revision++;
@@ -203,11 +203,11 @@
       const immediate=actions.length===0;
       if(immediate){app.checkpoint();app.project.print_items=data;app.dirty=true;app.persist();historySeen=app.historyRevision;revision++;}
       const core=await app.core;
-      const stored=readPrintEdits($state.snapshot(app.project.print_sheets));
+      const stored=readPrintEdits(app.project.print_sheets);
       const render=(edits:StripEdit[],raw:unknown)=>{
-        const input=edits.length?makePrintEdits($state.snapshot(base),edits,$state.snapshot(result.plan),stored?.anchors,placement&&!editorState.arrange):[];
-        const plan={...$state.snapshot(base), ...(base.params.template && base.params.spots !== 'none' ? {print_spots:$state.snapshot(app.spots)} : {}),params:{...$state.snapshot(base.params),print_items:raw}};
-        return renderJob(core, core.printPlanRender(withItems(plan,raw),input,$state.snapshot(app.grains),$state.snapshot(app.tone),lazyFrames ? page : undefined));
+        const input=edits.length?makePrintEdits(base,edits,result.plan,stored?.anchors,placement&&!editorState.arrange):[];
+        const plan={...base, ...(base.params.template && base.params.spots !== 'none' ? {print_spots:$state.snapshot(app.spots)} : {}),params:{...$state.snapshot(base.params),print_items:raw}};
+        return renderJob(core, core.printPlanRender(withItems(plan,raw),input,app.grains,$state.snapshot(app.tone),lazyFrames ? page : undefined));
       };
       let edits=history.edits,r:SheetResult;
       if(immediate && result.job_id && core.printPageItems && readItems(previous)?.template===data.template && readItems(previous)?.fit_grains_around_items===data.fit_grains_around_items && JSON.stringify(readItems(previous)?.zone)===JSON.stringify(data.zone)) {
@@ -240,7 +240,9 @@
   }
   async function replay(edits: StripEdit[], destination = page): Promise<SheetResult | null> {
     const core = await app.core;
-    const stored = readPrintEdits($state.snapshot(app.project?.print_sheets));
+    // Grain rows are immutable. Their transport owns the copy boundary and can
+    // reuse unchanged area arrays; snapshotting here repacks the entire mount.
+    const stored = readPrintEdits(app.project?.print_sheets);
     const raw = $state.snapshot(app.project?.print_items);
     const targetTemplate = readItems(raw)?.template ?? (stored ? stored.params.template : base.params.template ? 'strip' : undefined);
     const display = {spot_names:stored?.params.spot_names ?? 'full',spots:stored?.params.spots ?? (targetTemplate ? 'placed' : 'none'), grain_labels:stored?.params.grain_labels ?? !targetTemplate} as const;
@@ -248,15 +250,25 @@
     if (!edits.length && targetTemplate !== base.params.template) {
       // Template changes can alter the page count. The engine clamps this
       // display hint to the restored plan before materializing its frame.
-      return (await app.run('Updating page layout', () => renderJob(core, core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, $state.snapshot(app.grains), $state.snapshot(app.tone),undefined,lazyFrames ? destination : undefined)))) ?? null;
+      return (await app.run('Updating page layout', () => renderJob(core, core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, app.grains, $state.snapshot(app.tone),undefined,lazyFrames ? destination : undefined)))) ?? null;
     }
     // Send anchors as well as edits so the engine can rematch saved band identities.
-    const input = edits.length ? makePrintEdits($state.snapshot(base), edits, $state.snapshot(result.plan), stored?.anchors, placement && !editorState.arrange) : [];
-    return (await renderJob(core, core.printPlanRender({ ...$state.snapshot(base), print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items: $state.snapshot(app.project?.print_items), template: targetTemplate } } as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>,lazyFrames ? destination : undefined))) ?? null;
+    const input = edits.length ? makePrintEdits(base, edits, result.plan, stored?.anchors, placement && !editorState.arrange) : [];
+    const plan = { ...base, print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items:raw, template:targetTemplate } } as SheetPlan;
+    const grains = app.grains, tone = $state.snapshot(app.tone) as Record<string, ToneParams>;
+    const frame = lazyFrames ? destination : undefined;
+    // Capture this request before yielding: later input must not mix a new plan
+    // or tone into the recipe already prepared. Keep the sharp page and busy
+    // state while moving the transport copy into a separate Add page task.
+    if (edits.at(-1)?.op === 'add_sheet') {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (disposed) return null;
+    }
+    return (await renderJob(core, core.printPlanRender(plan, input, grains, tone, frame))) ?? null;
   }
   async function restore(text: string) {
     historySeen = app.historyRevision; lastGroup = '';
-    history.load(readPrintEdits($state.snapshot(app.project?.print_sheets))?.edits ?? []);
+    history.load(readPrintEdits(app.project?.print_sheets)?.edits ?? []);
     const destination = historyPage(null, history.edits, page);
     const r = await replay(history.edits, destination);
     if (r && !disposed) { onresult(r); page = historyPage(r.plan, history.edits, page); onrestored(); revision++; announce(text); }
@@ -307,7 +319,7 @@
   {/if}
   <div class="layout-status glass" role="status" aria-live="polite" aria-atomic="true" data-testid="layout-edit-status" data-layout-edits={JSON.stringify(activeEdits)}>{view?.pageItemStatus() || message || 'Choose a grain or band. Space picks up; arrows choose a target; Enter drops; Escape cancels.'}</div>
   <StripControls {fitBands} edits={activeEdits} {grainSelection} {selectionMode} setSelectionMode={v => selectionMode = v} {announce} {busy} bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
-  <StripPage {pageFrame} {screen} itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
+  <StripPage {viewportKey} {onfit} {pageFrame} {screen} itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
 {/if}
 
 <style>

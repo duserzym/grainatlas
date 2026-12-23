@@ -29,7 +29,7 @@ export function createTransactions(app,base,renderer,lazyFrames=false,initialPag
  ${section('  export function setPageDesign(', '  function selectMany(').replaceAll('export function','function')}
  ${section('  const latestItems=', '  async function replay(')}
  ${section('  async function replay(', '  async function restore(')}
- return {commitItems,setPageDesign,setPrintDisplay,replay,settled:()=>queue,get refusals(){return refusals;}};
+ return {commitItems,setPageDesign,setPrintDisplay,replay,dispose(){disposed=true;},settled:()=>queue,get refusals(){return refusals;}};
 }`;
 const js=ts.transpileModule(harness,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText;
 const compiled=compileModule(js,{filename:'page-items-transactions.svelte.ts',generate:'client'}).js.code.replaceAll("'svelte/internal/client'",JSON.stringify(import.meta.resolve('svelte/internal/client')));
@@ -127,4 +127,47 @@ test('replay refreshes live saved-project spots and respects a later authoritati
  app.spots=[];
  assert.deepEqual((await editor.replay([])).plan.print_spots,[]);
  assert.equal(restored.plan.params.spots,'placed');
+});
+
+
+test('calibrated mount editor replay reuses immutable grains and sends no unchanged outlines',async t=>{
+ const {printSpeedMount}=await import('./print-speed-mount.ts');
+ const {neutralTone}=await import('./bundle-tone.ts');
+ const {GrainTransport,WorkerGrains,ImmutableGrainJson}=await import('./core/transport.ts');
+ const project=printSpeedMount({tone:neutralTone()}),transport=new GrainTransport(),worker=new WorkerGrains(),native=new ImmutableGrainJson();
+ let calls=0,patches=[],firstRows;
+ const {editor,app}=setup(async(plan,edits,grains,tone)=>{
+  const start=performance.now(),payload=transport.prepare('printPlanRender',{plan,edits,grains,tone});
+  patches.push(Object.keys(payload.args.grains).length);
+  const json=native.map(grains);
+  const received=worker.receive('printPlanRender',structuredClone(payload.args),payload.grainKeys,payload.grainOutlines);
+  assert.equal(JSON.stringify(received.grains),JSON.stringify(project.grainatlas_ui.grains));
+  assert.equal(json,JSON.stringify(project.grainatlas_ui.grains));
+  payload.commit();calls++;
+  if(!firstRows)firstRows=grains;
+  else for(const id of Object.keys(grains))assert.equal(grains[id],firstRows[id],'unchanged area arrays must reach the transport by identity');
+  t.diagnostic(`replay ${calls} transport+byte verification: ${(performance.now()-start).toFixed(2)} ms`);
+  return {plan,pages:['page']};
+ });
+ app.grains=project.grainatlas_ui.grains;app.spots=project.grainatlas_ui.spots;
+ for(let n=0;n<3;n++)await editor.replay([]);
+ assert.deepEqual(patches,[6,0,0]);assert.equal(native.work.areas,6,'native encoding is reused too');
+});
+
+
+test('Add page yields after recipe preparation and cancels a closed editor before sending',async()=>{
+ for(const closed of [false,true]) {
+  const calls=[],{editor,app}=setup(async(plan,edits,grains,tone,page)=>{calls.push({plan,edits,grains,tone,page});return {plan,pages:['old','new']};},base(),true);
+  const originalGrains=app.grains,originalSpots=json(app.spots),originalTone=json(app.tone),originalItems=json(app.project.print_items??null);
+  const task=editor.replay([{op:'add_sheet',at:1}],1);
+  for(let n=0;n<8;n++)await Promise.resolve();
+  assert.equal(calls.length,0,'promise/microtask draining cannot start the transport in the recipe task');
+  if(closed)editor.dispose();
+  app.grains={};app.spots=[];app.tone={};app.project.print_items=emptyItems();
+  const result=await task;
+  assert.equal(calls.length,closed?0:1);
+  if(closed)assert.equal(result,null);
+  else {assert.equal(calls[0].page,1);assert.deepEqual(calls[0].edits.edits,[{op:'add_sheet',at:1}]);
+   assert.equal(calls[0].grains,originalGrains);assert.deepEqual(calls[0].plan.print_spots,originalSpots);assert.deepEqual(calls[0].tone,originalTone);assert.deepEqual(calls[0].plan.params.print_items??null,originalItems);}
+ }
 });

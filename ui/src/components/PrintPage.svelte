@@ -7,10 +7,10 @@
   import { bindScreenImages } from '../lib/print-screen-images';
   import { screenPage } from '../lib/print-page-urls';
   import {EMPTY_PRINT_THUMBNAIL} from '../lib/print-opening-pages';
-  let { src, width, height, alt = '', frame, gesture, ondisplay=()=>{}, onready=()=>{}, class: className = '', ...attributes }: {src: string; width?: number; height?: number; alt?: string; frame?:PrintPageFrame; gesture?:PrintGesture; ondisplay?:(label:string)=>void; onready?:(ready:boolean)=>void; class?: string; [key: string]: unknown} = $props();
+  let { viewportReady = true, src, width, height, alt = '', frame, gesture, ondisplay=()=>{}, onready=()=>{}, class: className = '', ...attributes }: {viewportReady?:boolean; src: string; width?: number; height?: number; alt?: string; frame?:PrintPageFrame; gesture?:PrintGesture; ondisplay?:(label:string)=>void; onready?:(ready:boolean)=>void; class?: string; [key: string]: unknown} = $props();
   let host = $state<HTMLDivElement>();
   let ready = $state(false),shownSrc=$state(''),shownLabel=$state('');
-  const settled=$derived(ready && shownSrc===src && shownLabel===alt);
+  const settled=$derived(viewportReady && ready && shownSrc===src && shownLabel===alt);
   $effect(()=>{onready(settled);ondisplay(shownLabel);});
   const label=$derived(!settled && shownLabel && shownLabel!==alt ? `${shownLabel}; preparing ${alt}` : alt);
   const entry = $derived(screenPage(src));

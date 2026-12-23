@@ -38,6 +38,7 @@ async function observe(page:Page) {
   });
 }
 async function settled(page:Page) {
+  await expect(page.getByTestId('layout-view')).toHaveAttribute('data-print-ready','true');
   await expect(page.getByTestId('page')).toBeVisible();
   await expect.poll(()=>page.getByTestId('page').evaluate(el=>{
     const images=[...(el.shadowRoot??el).querySelectorAll('image[data-screen-image]')];
@@ -50,7 +51,13 @@ async function settled(page:Page) {
 async function action(page:Page,name:string,run:()=>Promise<unknown>) {
   await test.step(name,async()=>{
     await page.evaluate(name=>{(window as any).__printFunction=name;},name);
-    await run();await page.waitForTimeout(180);await settled(page);
+    await run();
+    if(name==='Arrange' || name==='Edit layout') {
+      await expect(page.getByTestId('layout-view')).toHaveAttribute('data-print-mode',name==='Arrange'?'arrange':'items');
+      await expect(page.getByTestId('layout-view')).toHaveAttribute('data-print-ready','true');
+    }
+    // Keep sampling steady frames after readiness; this is an observation window.
+    await page.waitForTimeout(180);await settled(page);
     await expect.poll(()=>page.evaluate(()=>(window as any).__printPending.size)).toBe(0);
   },{timeout:15_000});
 }

@@ -31,11 +31,11 @@ const moduleCode=compileModule(ts.transpileModule(`
  const screenPage=()=>undefined;
  export function model(initial,screen,pageFrame){
    let plan=$state.raw(initial),page=$state(0),pages=$state.raw(['first','second']),urls=[];
-   let selections=$state([]);const select=keys=>selections=keys,edits=[],edit=(...args)=>edits.push(args),snap=false,PX=6;
+   let viewportReady=$state(true);let selections=$state([]);const select=keys=>selections=keys,edits=[],edit=(...args)=>edits.push(args),snap=false,PX=6;
    const gesture=new PrintGesture();let releasePrepared=()=>{};
    ${logic}
    ${preparation}
-   return {press:pressPage,update,release,cancel,edits,get ready(){return pageReady},get current(){return pageCurrent},get prepared(){return prepared},get selections(){return selections},get label(){return selectionLabel},get active(){return active()},set plan(p){plan=p},set source(s){pages=[s,'second']},set page(p){page=p}};
+   return {press:pressPage,update,release,cancel,edits,get ready(){return pageReady},get current(){return pageCurrent},get prepared(){return prepared},get selections(){return selections},get label(){return selectionLabel},get active(){return active()},set fitted(v){viewportReady=v},set plan(p){plan=p},set source(s){pages=[s,'second']},set page(p){page=p}};
  }
 `,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText,{filename:'print-interaction.svelte.ts',generate:'client'}).js.code;
 globalThis.__printInteraction={PrintGesture,untrack,tick,releasePicture,arrange,strip};
@@ -89,11 +89,11 @@ test('entering Arrange uses the retained same-page frame immediately while label
 });
 test('the real Strip/Page-items press gate uses displayed page identity, never sharpness readiness',()=>{
   const ast=script('../components/StripPage.svelte'),fn=named(ast,['pressPage']);
-  const run=new Function('pageCurrent','pageReady','gesture','itemEditor','press',ts.transpileModule(`const split=false;${fn};return pressPage;`,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText);
-  for(const sharp of [false,true])for(const current of [false,true]) {
+  const run=new Function('pageCurrent','pageReady','viewportReady','gesture','itemEditor','press',ts.transpileModule(`const split=false;${fn};return pressPage;`,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText);
+  for(const fitted of [false,true])for(const sharp of [false,true])for(const current of [false,true]) {
     let presses=0;const gate=new PrintGesture(),items={press:()=>{presses++;return true;}};
-    run(current,sharp,gate,items,()=>{throw Error('wrong handler');})(pointer(8,28,'pointerdown'));
-    assert.equal(presses,current?1:0);assert.equal(gate.active,current);
+    run(current,sharp,fitted,gate,items,()=>{throw Error('wrong handler');})(pointer(8,28,'pointerdown'));
+    assert.equal(presses,current && fitted?1:0);assert.equal(gate.active,current && fitted);
   }
 });
 test('Escape cancels an active band/Arrange gesture without losing selection; a second Escape clears it',()=>{
@@ -121,4 +121,14 @@ test('page-item measurement waits for the gesture and is independent of preview 
     await flush();assert.equal(state.measured,null);state.cancelPreview();if(dispose)state.dispose();
     gesture.end();assert.equal(state.measured?.key,dispose?undefined:'invented');assert.equal(state.note,'');
   }
+});
+
+test('Arrange swallows page input until the new viewport has fitted, even with a sharp current page',async()=>{
+ let app;const screen={resolved:()=>'<svg/>',fail:e=>{throw e;}};
+ const stop=effect_root(()=>{app=model(layout(),screen);});
+ try {
+  await flush();app.fitted=false;app.press(pointer(8,28,'pointerdown'));assert.equal(app.active,false);
+  app.fitted=true;app.press(pointer(8,28,'pointerdown'));app.release(pointer(95,55,'pointerup'));
+  assert.equal(app.selections.length,2);assert.equal(app.edits.length,0);
+ }finally{stop();}
 });

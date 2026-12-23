@@ -281,10 +281,16 @@
     const ids=editorAreaIds;
     void untrack(()=>requirePublishedAreas(app,ids)).catch(error=>{if(!destroyed)app.error=String(error);});
   });
-  const stripEditing = $derived(editorPixelsReady && !!sheets && !!automaticPlan && isSheetsStyle(style) && sheetMode === 'grains' && editMode && !moveLabels && !app.readOnly);
+  const wantsStripEditing = $derived(!!sheets && !!automaticPlan && isSheetsStyle(style) && sheetMode === 'grains' && editMode && !moveLabels && !app.readOnly);
+  const stripEditing = $derived(editorPixelsReady && wantsStripEditing);
   let compactEditing = $state(false);
   let stripEditor = $state<ReturnType<typeof StripEditor>>();
   let editor = $state<PrintEditorState>({ arrange: false, selections: [], snap: true, selection: null, splitting: false, axis: 'x' });
+  const printMode = $derived(wantsStripEditing ? editor.arrange ? 'arrange' : compactEditing ? 'items' : 'strips' : 'automatic');
+  const viewportKey = $derived(JSON.stringify([printMode, app.layout.printCollapsed, result?.paper_mm]));
+  let fittedViewport = $state('');
+  const viewportReady = $derived(fittedViewport === viewportKey && (printMode === 'automatic' || stripEditing));
+  function fitted(key: string) { if (key === viewportKey && (printMode === 'automatic' || stripEditing)) fittedViewport = key; }
   let pending = $state(false);
   let savedDrops = $state<DroppedEdit[]>([]);
   let refusedDrops = $state<DroppedEdit[]>([]);
@@ -350,9 +356,9 @@
   }
   function cancelQuality() { qualityCancelled = true; quality?.stop(); qualityRevision++; }
   const itemEnginePending = $derived(app.project?.print_items !== undefined && !!sheets && !('items' in sheets));
-  const exportBlocked = $derived(itemEnginePending || openingState.busy || !!app.busy || stale || (!!madeWith && fingerprint() !== madeWith) || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
+  const exportBlocked = $derived(!viewportReady || itemEnginePending || openingState.busy || !!app.busy || stale || (!!madeWith && fingerprint() !== madeWith) || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
   const unplacedCount = $derived(sheets?.plan.unplaced?.length ?? 0);
-  const exportReason = $derived(openingState.busy ? 'Preparing print sheets' : itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
+  const exportReason = $derived(!viewportReady ? 'Fitting print preview' : openingState.busy ? 'Preparing print sheets' : itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
   function controls(): PrintControls {
     return $state.snapshot({ params, sheet, style, sheetMode, orientation, wholeScale, grid, wholeArea, spotText, pick, spotLabels: app.printLabels });
   }
@@ -420,7 +426,7 @@
   }
   function storeHistory() {
     if (!automaticPlan || app.readOnly) return;
-    storePrintEdits(app, $state.snapshot(automaticPlan) as SheetPlan, $state.snapshot(history.edits), $state.snapshot(sheets?.plan ?? automaticPlan) as SheetPlan, compactEditing && !editor.arrange);
+    storePrintEdits(app, automaticPlan, $state.snapshot(history.edits), sheets?.plan ?? automaticPlan, compactEditing && !editor.arrange);
     app.persist();
     savedDrops = [];
     historyRendered();
@@ -1200,7 +1206,7 @@
       </footer>
     {/if}
   </aside>
-  <section class="preview" data-testid="layout-view" bind:this={previewHost} tabindex="-1" aria-label="Print preview">
+  <section class="preview" data-testid="layout-view" data-print-mode={printMode} data-print-ready={viewportReady && !pending && !openingState.busy} aria-busy={!viewportReady || pending || openingState.busy} bind:this={previewHost} tabindex="-1" aria-label="Print preview">
     {#if thumbnailError}<p class="glass panel preview-notice" role="alert" data-testid="print-thumbnail-error">{thumbnailError} <button onclick={()=>{thumbnailError='';thumbnailRetry++;}}>Retry thumbnails</button></p>{/if}
     {#if previewNotice}
       <div class="glass panel preview-notice" class:quiet={previewNotice.quiet} data-ui role={previewNotice.alert ? 'alert' : previewNotice.quiet ? undefined : 'status'} data-testid={previewNotice.id}>
@@ -1211,14 +1217,14 @@
     <div class="preview-paper">
     {#if sheets && automaticPlan && editorControls && isSheetsStyle(style) && sheetMode === 'grains'}
 
-        <StripEditor {pageFrame} {screen} placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
+        <StripEditor {viewportKey} onfit={fitted} {pageFrame} {screen} placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => pending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
 
     {/if}
     {#if result && visibleUrl && !stripEditing}
       {@const pw = result.paper_mm[0] * PX_PER_MM}
       {@const ph = result.paper_mm[1] * PX_PER_MM}
-      <PanZoom bind:this={panzoom} w={pw} h={ph} fitKey={result.paper_mm.join(',')} label="Page preview">
-        <PrintPage frame={pageFrame} onready={v=>pageReady=v} class="page" src={visibleUrl} alt="Page {pageIdx + 1}" width={pw} height={ph} data-testid="page" />
+      <PanZoom layoutKey={viewportKey} onfit={fitted} bind:this={panzoom} w={pw} h={ph} fitKey={result.paper_mm.join(',')} label="Page preview">
+        <PrintPage {viewportReady} frame={pageFrame} onready={v=>pageReady=v} class="page" src={visibleUrl} alt="Page {pageIdx + 1}" width={pw} height={ph} data-testid="page" />
         {#if style === 'spots' && moveLabels}
           <SpotLabelOverlay report={visibleLabelReports.find(p => p.sheet === pageIdx + 1)} paper={result.paper_mm} pixelsPerMM={PX_PER_MM} onpin={savePin} />
         {/if}

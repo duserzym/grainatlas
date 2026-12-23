@@ -40,7 +40,7 @@ export function createEditor(initial,initialItems,initialBands=[], initialPlan=n
 }
 export function createStripPage(initial, initialItems) {
  const PX=6, CLICK_SLOP=4, selectionMode='bands', page=0, axis='x', snap=false, placement=true, edits=[], grains={a:[{id:'left',bbox_um:[0,0,40,80]},{id:'right',bbox_um:[60,0,100,80]}]}, bounds={};
- const gesture=new PrintGesture();let pageCurrent=true;let plan=$state(initial), split=$state(false), selected=$state(null), selections=$state([]), drag=null, box=null;
+ const gesture=new PrintGesture(),viewportReady=true;let pageCurrent=true;let plan=$state(initial), split=$state(false), selected=$state(null), selections=$state([]), drag=null, box=null;
  const strips=$derived(plan.strips), activeKeys=()=>selections.length?selections:selected?[selected]:[];
  const select=key=>selected=key, selectMany=keys=>{selections=keys;selected=keys[0]??null;};
  const itemEditor=createEditor({version:1,template:'strip',all:{},sheets:{},added:[]},initialItems,[],initial,selectMany);
