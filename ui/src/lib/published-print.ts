@@ -5,7 +5,7 @@ import {publishedAreaReady, requirePublishedAreas} from './published-pixels';
 import {revision} from './print-cache';
 import {transportSnapshot} from './core/transport';
 import type {AppState} from './store.svelte';
-import type {Grain} from './core/types';
+import type {Grain, ToneParams} from './core/types';
 
 /** A publication is the source, not a new print/export job. No dirty state. */
 export function installPublishedPrintSource(app: AppState): () => void {
@@ -71,10 +71,18 @@ export function installPublishedPrintSource(app: AppState): () => void {
 
 /** Published pixels already include the publication's curve and display LUT.
  * A metadata-only job must capture the same overlay LUT as a loaded-area job. */
-export function publishedPrintTones(app:AppState) {
-  if(!app.remote || !app.project)return app.tone;
-  return Object.fromEntries(app.project.areas.map(area=>[area.id,app.tone[area.id] ?? overlayFor(app.project!,area.id,
-    app.publishedAreas[area.id]?.sha256 ?? app.remote!.atlas.areas.find(a=>a.id===area.id)?.mosaic_sha256 ?? '').display]));
+/** The engine omits `extended_range` when it is off; a loaded area fills it in.
+ * Both mean the same picture, so one form keeps print keys stable on arrival. */
+export function canonicalTone(tone:ToneParams):ToneParams {
+  if(tone?.extended_range!==false)return tone;
+  const {extended_range:_,...rest}=tone;
+  return rest as ToneParams;
+}
+export function publishedPrintTones(app:AppState):Record<string,ToneParams> {
+  const tones=!app.remote || !app.project ? app.tone
+    : Object.fromEntries(app.project.areas.map(area=>[area.id,app.tone[area.id] ?? overlayFor(app.project!,area.id,
+      app.publishedAreas[area.id]?.sha256 ?? app.remote!.atlas.areas.find(a=>a.id===area.id)?.mosaic_sha256 ?? '').display]));
+  return Object.fromEntries(Object.entries(tones).map(([id,tone])=>[id,canonicalTone(tone)]));
 }
 
 /** Overlay binding can only be verified against the reconstructed level-zero
