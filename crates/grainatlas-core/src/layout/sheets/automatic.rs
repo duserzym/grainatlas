@@ -17,12 +17,15 @@ fn crop(gs: &[&Grain], pad: f64, img: &AreaImage, all: &[Grain]) -> [f64; 4] {
     crate::layout::print_work::crop(all.len() + gs.len());
     let own = tight(gs, 0.0, img);
     let mut r = tight(gs, pad, img);
-    let owners: std::collections::HashSet<_> = gs.iter().map(|g| g.id).collect();
     for g in all {
         let b = g.bbox_um;
-        if !g.is_grain() || !intersects(r, b) || owners.contains(&g.id) {
-            continue;
-        }
+        if !g.is_grain() || !intersects(r,b) {continue;}
+        // A box crossing the unpadded owners' envelope cannot trim any side.
+        // Test this before owner membership: no UUID hash set is needed for
+        // each of the thousands of intervals. Retain the exact UUID test for
+        // degenerate/clipped imported boxes as well.
+        if b[2]>own[0] && b[0]<own[2] && b[3]>own[1] && b[1]<own[3] {continue;}
+        if gs.iter().any(|owner|owner.id==g.id) {continue;}
         if b[2] <= own[0] {
             r[0] = r[0].max(b[2]);
         }
@@ -105,13 +108,22 @@ fn scale_partition(
     n: usize,
     f: FitSearch,
 ) -> Option<Vec<(usize, usize)>> {
+    scale_partition_range(widths,heights,n,f,None,&mut Vec::new())
+}
+fn scale_partition_range(widths:&[Vec<f64>],heights:&[Vec<f64>],n:usize,f:FitSearch,counts:Option<(&[usize],usize,usize)>,workspace:&mut Vec<Vec<(f64,usize)>>)->Option<Vec<(usize,usize)>> {
     let len = widths.len();
     let per = n.div_ceil(f.pages);
     if f.height - f.gap * (per - 1) as f64 <= 0.0 {
         return None;
     }
-    let feasible = |scale: f64| {
-        let mut dp = vec![vec![(f64::INFINITY, usize::MAX); len]; n + 1];
+    workspace.resize_with(n+1,Vec::new);
+    for row in workspace.iter_mut() {row.resize(len,(f64::INFINITY,usize::MAX));}
+    let ranges:Vec<_>=(0..len).map(|a|counts.map_or((a+1,len),|(ends,low,high)| {
+        (ends.partition_point(|&b|b<ends[a]+low).max(a+1),ends.partition_point(|&b|b<=ends[a]+high))
+    })).collect();
+    let mut feasible = |scale: f64| {
+        let dp=&mut *workspace;
+        for row in dp.iter_mut(){row.fill((f64::INFINITY,usize::MAX));}
         dp[0][0] = (0.0, 0);
         for k in 1..=n {
             let page = (k - 1) / per;
@@ -123,10 +135,10 @@ fn scale_partition(
             // Preserve ascending predecessor order for every destination and
             // exactly the same strict tie rule. Unreachable predecessors need
             // no width/height scan at any scale-search step.
-            for a in 0..len - 1 {
+            for a in k-1..len.saturating_sub(n-k+1) {
                 if !previous[a].0.is_finite() { continue; }
                 let prior = if (k - 1).is_multiple_of(per) {0.0} else {previous[a].0};
-                for b in a + 1..len {
+                for b in ranges[a].0..ranges[a].1.min(len.saturating_sub(n-k)) {
                     if widths[a][b] <= 0.0 || widths[a][b] > scale * f.width + 1e-9 {continue;}
                     let h = prior + heights[a][b];
                     if h <= available + 1e-9 && h < next[b].0 {next[b] = (h, a);}
@@ -181,7 +193,6 @@ fn balanced_partition(
     scale: f64,
 ) -> Option<Vec<(usize, usize)>> {
     let total = *ends.last()?;
-    let len = ends.len();
     let initial = scale_partition(
         widths,
         heights,
@@ -195,22 +206,15 @@ fn balanced_partition(
     let initial_counts: Vec<_> = initial.iter().map(|&(a, b)| ends[b] - ends[a]).collect();
     let spread_bound = initial_counts.iter().max()? - initial_counts.iter().min()?;
     let min_count = (0.6 * total as f64 / n as f64).ceil() as usize;
+    let mut workspace=Vec::new();
     for spread in 0..=spread_bound {
         let lower = total.div_ceil(n).saturating_sub(spread).max(min_count);
         let upper = total / n;
         let mut best: Option<(f64, Vec<(usize, usize)>)> = None;
         for low in lower..=upper {
-            let mut allowed = widths.to_vec();
-            for a in 0..len {
-                for b in a + 1..len {
-                    if !(low..=low + spread).contains(&(ends[b] - ends[a])) {
-                        allowed[a][b] = 0.0;
-                    }
-                }
-            }
-            let solve = |width: f64| {
-                scale_partition(
-                    &allowed,
+            let mut solve = |width: f64| {
+                scale_partition_range(
+                    widths,
                     heights,
                     n,
                     FitSearch {
@@ -219,6 +223,8 @@ fn balanced_partition(
                         balance_scale: None,
                         ..f
                     },
+                    Some((ends,low,low+spread)),
+                    &mut workspace,
                 )
             };
             let hi = scale * f.width;
@@ -285,7 +291,16 @@ struct PartitionCache<'a> {
 }
 type LastPartition<'a> = std::cell::RefCell<PartitionCache<'a>>;
 
-type GeometryCache = std::collections::HashMap<(usize, usize, usize, usize), ([f64; 4], f64)>;
+// Only bounded, internally generated interval indices reach this table. Exact
+// tuple equality still decides every hit; hashing never affects search order.
+#[derive(Default)]
+struct IntervalHash(u64);
+impl std::hash::Hasher for IntervalHash {
+    fn finish(&self)->u64 {self.0}
+    fn write(&mut self,bytes:&[u8]) {for &b in bytes {self.write_usize(b as usize);}}
+    fn write_usize(&mut self,value:usize) {self.0=(self.0.rotate_left(5)^value as u64).wrapping_mul(0x517cc1b727220a95);}
+}
+type GeometryCache = std::collections::HashMap<(usize, usize, usize, usize), ([f64; 4], f64),std::hash::BuildHasherDefault<IntervalHash>>;
 
 /// Exact minimax DP on the available boundaries, then count imbalance. For two
 /// bands return every cut as well: fitting height must never hide a better split.
@@ -730,7 +745,7 @@ pub(super) fn plan_with_ctl(
         ctl.report("Planning samples",sample_index as f32/sample_count.max(1) as f32);
         ctl.check()?;
         let (_,units)=&samples[sample_index];
-        let geometry = std::cell::RefCell::new(GeometryCache::new());
+        let geometry = std::cell::RefCell::new(GeometryCache::default());
         let last = std::cell::RefCell::new(PartitionCache::default());
         let mut longs: Vec<_> = units
             .iter()

@@ -1,6 +1,6 @@
 // Independent 0.1.25 candidate generation, retained as an exact parity oracle.
 use super::*;
-fn reference_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Candidate> {
+pub(super) fn reference_candidates(search: &Search<'_>, i: usize, size: Point) -> Vec<Candidate> {
     let a = &search.page.anchors[i];
     let p = a.centre();
     // A sensible reach includes an exit from a large owning grain, plus 6 mm

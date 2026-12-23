@@ -1,4 +1,5 @@
 import {ImmutableGrainJson} from './transport';
+import { PrintFrameMerge } from '../print-cache';
 import { nativeItems, nativeFonts } from '../page-items/adapter';
 import { flushWrites } from '../deferred-writes';
 import { canWrite } from '../presentation';
@@ -316,15 +317,16 @@ export class TauriCore implements Core {
 
   async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { return nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args), plan, data, sheet); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { return nativeFonts((op,args)=>this.call<string | ArrayBuffer>(op,args)); }
-  async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult> {
-    return this.printResult('print_plan_render', { plan: JSON.stringify(plan), edits: JSON.stringify(edits), grains: this.grainJson.map(grains), tone: JSON.stringify(tone) });
+  private printFrames = new PrintFrameMerge();
+  async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, page?: number): Promise<SheetResult> {
+    return this.printFrames.accept(await this.printResult<SheetResult>('print_plan_render', { plan: JSON.stringify(plan), edits: JSON.stringify(edits), grains: this.grainJson.map(grains), tone: JSON.stringify(tone), page: page ?? null, frameBase: this.printFrames.job }));
   }
   async printBandImage(areaId: string, mosaicRectUm: SheetRect, tone: Record<string, ToneParams>): Promise<Uint8Array> {
     return bytes(await this.call<ArrayBuffer>('print_band_image', { areaId, mosaicRectUm, tone: JSON.stringify(tone) }));
   }
 
-  async printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits): Promise<SheetResult> {
-    return this.printResult('print_sheets', { params: JSON.stringify(params), grains: this.grainJson.map(grains), tone: JSON.stringify(tone), edits: edits ? JSON.stringify(edits) : null });
+  async printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits, page?: number): Promise<SheetResult> {
+    return this.printFrames.accept(await this.printResult<SheetResult>('print_sheets', { params: JSON.stringify(params), grains: this.grainJson.map(grains), tone: JSON.stringify(tone), edits: edits ? JSON.stringify(edits) : null, page: page ?? null }));
   }
 }
 

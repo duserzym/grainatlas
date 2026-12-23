@@ -652,7 +652,6 @@ mod tests {
             strength: 1.,
             feather_um: 0.,
             reference: Some(grains[1].id),
-            ..Default::default()
         };
         let mut out = source.clone();
         normalize(&mut out, &grains, 1., &p);
@@ -748,7 +747,6 @@ mod tests {
                 strength: 1.,
                 feather_um: 0.,
                 reference,
-                ..Default::default()
             };
             let mut clean = source.clone();
             let mut guarded = contaminated.clone();
@@ -803,7 +801,6 @@ mod tests {
                 strength: 1.,
                 feather_um: 0.,
                 reference: Some(grains[1].id),
-                ..Default::default()
             },
         );
         for y in 20..28 {

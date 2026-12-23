@@ -897,23 +897,26 @@ async fn ownership(state: State<'_, AppState>, tab: u32, grains: String) -> Res<
 
 /// Print sheets of the mount (pages, print_sheet registration, stats, ownership).
 #[tauri::command]
-async fn print_sheets(app: AppHandle, state: State<'_, AppState>, tab: u32, params: String, grains: String, tone: String, edits: Option<String>) -> Res<Response> {
+async fn print_sheets(app: AppHandle, state: State<'_, AppState>, tab: u32, params: String, grains: String, tone: String, edits: Option<String>, page: Option<usize>) -> Res<Response> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let t = state.tab(tab);
         let snapshot = { let s=t.lock(); t.cancel.store(false, Ordering::SeqCst); s.print_snapshot().map_err(e)? };
         let cancel = || t.cancel.load(Ordering::SeqCst);
         let progress = |stage: &str, fraction: f32| { let _=app.emit("grainatlas://progress",Progress {tab,stage:stage.into(),fraction}); };
-        snapshot.print_sheets_open_controlled(&params, &grains, &tone, edits.as_deref().unwrap_or(""), &grainatlas_core::Ctl {cancel:&cancel,progress:&progress}).map(|json| Response::new(json.into_bytes())).map_err(e)
+        let ctl=grainatlas_core::Ctl {cancel:&cancel,progress:&progress};
+        let result=if let Some(page)=page {snapshot.print_sheets_lazy(&params,&grains,&tone,edits.as_deref().unwrap_or(""),page,&ctl)}else{snapshot.print_sheets_delta(&params,&grains,&tone,edits.as_deref().unwrap_or(""),&ctl)};
+        result.map(|json| Response::new(json.into_bytes())).map_err(e)
     }).await.map_err(e)?
 }
 
 #[tauri::command]
-async fn print_plan_render(state: State<'_, AppState>, tab: u32, plan: String, edits: String, grains: String, tone: String) -> Res<Response> {
+async fn print_plan_render(state: State<'_, AppState>, tab: u32, plan: String, edits: String, grains: String, tone: String, page: Option<usize>, frame_base: Option<usize>) -> Res<Response> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let snapshot=state.with_session(tab, |s| s.print_snapshot()).map_err(e)?;
-        snapshot.print_plan_open(&plan, &edits, &grains, &tone).map(|json| Response::new(json.into_bytes())).map_err(e)
+        let result=snapshot.print_plan_delta_from(&plan,&edits,&grains,&tone,page,frame_base.unwrap_or(0));
+        result.map(|json| Response::new(json.into_bytes())).map_err(e)
     }).await.map_err(e)?
 }
 

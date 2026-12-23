@@ -6,6 +6,7 @@
 import type { Core, PackageFile, RawImage } from './core';
 import type { AreaParams, EditOp, AreaRegistration, BundleOptions, Fiducial, Grain, LaserAdapterInfo, LaserFit, Published, LayoutParams, LayoutResult, LooseSpec, MosaicJson, OpenResult, Ownership, PackageInfo, Progress, Project, SegmentParams, OutlinePad, WholeParams, WholeResult, SheetParams, SheetResult, SheetPlan, StripEdit, PrintEdits, SheetRect, Spot, Label, StitchSummary, ToneParams } from './types';
 
+import { PrintFrameMerge } from '../print-cache';
 import { transportSnapshot, GrainTransport } from './transport';
 
 import wasmUrl from './pkg/grainatlas_bg.wasm?url';
@@ -24,6 +25,7 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; onProgre
 
 export class WasmCore implements Core {
   readonly kind = 'wasm' as const;
+  private printFrames = new PrintFrameMerge();
   private worker!: Worker;
   private grainTransport = new GrainTransport();
   private workerReady!: Promise<void>;
@@ -46,6 +48,7 @@ export class WasmCore implements Core {
 
   private spawn() {
     this.grainTransport.clear();
+    this.printFrames.clear();
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     const worker = this.worker;
     this.workerReady = compiledModule().then((module) => {
@@ -488,17 +491,17 @@ export class WasmCore implements Core {
 
   async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); return this.call('printPageItems', { plan, data, sheet }); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { await this.ready(); return this.call('printFonts'); }
-  async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>): Promise<SheetResult> {
+  async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, page?: number): Promise<SheetResult> {
     await this.ready();
-    return this.call('printPlanRender', { plan, edits, grains, tone });
+    return this.printFrames.accept(await this.call('printPlanRender', { plan, edits, grains, tone, page, frameBase:this.printFrames.job }));
   }
   async printBandImage(areaId: string, mosaicRectUm: SheetRect, tone: Record<string, ToneParams>): Promise<Uint8Array> {
     await this.ready();
     return this.call('printBandImage', { areaId, mosaicRectUm, tone });
   }
 
-  async printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits): Promise<SheetResult> {
+  async printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits, page?: number): Promise<SheetResult> {
     await this.ready();
-    return this.call('printSheets', { params, grains, tone, edits });
+    return this.printFrames.accept(await this.call('printSheets', { params, grains, tone, edits, page }));
   }
 }

@@ -169,7 +169,7 @@ fn crosses(rect: [f64; 4], box_um: [f64; 4]) -> bool { intersects(rect, box_um) 
 struct SplitRecord { strip_key: StripKey, children: [StripKey; 2], parent: SheetBand, size: [f64; 2], offsets: Vec<(StripKey, f64)> }
 #[derive(Clone)]
 struct State {
-    baseline: SheetPlan, replaying: bool, scales: BTreeMap<String, f64>, order: Vec<String>, modern: bool,
+    baseline: std::sync::Arc<SheetPlan>, replaying: bool, scales: BTreeMap<String, f64>, order: Vec<String>, modern: bool,
     touched: BTreeSet<StripKey>, edited: BTreeSet<StripKey>,
     original: BTreeMap<StripKey, Vec<[f64; 4]>>, splits: Vec<SplitRecord>,
     // Preserve the automatic plan's resolved samples, including area aliases.
@@ -197,7 +197,7 @@ fn apply_with_anchors(plan: &SheetPlan, edits: &[StripEdit], anchors: &[StripAnc
 }
 /// One resumable checkpoint, bounded to 4 MiB by a conservative size estimate.
 #[derive(Default)]
-pub struct ReplayCache {pub(crate) source: String, pub(crate) skip_audit:bool, checkpoint: Option<Checkpoint>}
+pub struct ReplayCache {pub(crate) source: std::sync::Arc<str>, pub(crate) skip_audit:bool, checkpoint: Option<Checkpoint>}
 #[derive(Clone)]
 struct Checkpoint {edits:Vec<StripEdit>,anchors:Vec<StripAnchor>,plan:SheetPlan,state:State,summary:EditSummary,applied:usize,dropped:Vec<DroppedEdit>}
 impl ReplayCache {
@@ -206,7 +206,7 @@ impl ReplayCache {
 }
 fn checkpoint_bytes(plan:&SheetPlan,state:&State,edits:&[StripEdit])->usize {
     // Includes string capacities, trees, state maps and both plan snapshots.
-    (serde_json::to_vec(plan).map_or(usize::MAX/8,|v|v.len())+serde_json::to_vec(&state.baseline).map_or(usize::MAX/8,|v|v.len()))*3
+    (serde_json::to_vec(plan).map_or(usize::MAX/8,|v|v.len())+serde_json::to_vec(state.baseline.as_ref()).map_or(usize::MAX/8,|v|v.len()))*3
         +state.samples.len()*256+state.original.len()*512+edits.len()*1024
 }
 pub fn apply_edits_cached(plan:&SheetPlan,edits:&[StripEdit],areas:&[SheetArea],grains:&BTreeMap<String,Vec<Grain>>,cache:&mut ReplayCache)->EditedPlan {
@@ -219,13 +219,13 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
     }
     let modern=modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new);
     let resumed=cache.as_mut().and_then(|c|c.checkpoint.take()).filter(|c|
-        c.state.baseline==*plan && c.anchors==anchors && c.state.replaying==replaying && c.state.modern==modern && edits.starts_with(&c.edits));
+        c.state.baseline.as_ref()==plan && c.anchors==anchors && c.state.replaying==replaying && c.state.modern==modern && edits.starts_with(&c.edits));
     let (mut plan,mut state,mut summary,mut applied,mut dropped,start)=if let Some(c)=resumed {
         crate::layout::print_work::replay(c.edits.len(),0);
         (c.plan,c.state,c.summary,c.applied,c.dropped,c.edits.len())
     } else {
     let plan = plan.clone();
-    let mut state = State { baseline: plan.clone(), replaying, scales: BTreeMap::new(), order: Vec::new(), modern: modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new), touched: BTreeSet::new(), edited: BTreeSet::new(), original: BTreeMap::new(), splits: Vec::new(), samples: BTreeMap::new(), counters: BTreeMap::new(), reasons: BTreeMap::new() };
+    let mut state = State { baseline: std::sync::Arc::new(plan.clone()), replaying, scales: BTreeMap::new(), order: Vec::new(), modern: modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new), touched: BTreeSet::new(), edited: BTreeSet::new(), original: BTreeMap::new(), splits: Vec::new(), samples: BTreeMap::new(), counters: BTreeMap::new(), reasons: BTreeMap::new() };
     for s in &plan.strips {
         let gs: Vec<_> = grains[&s.area].iter().filter(|g| plan.targets[&s.area].contains(&g.id) && !plan.unplaced.iter().any(|u|u.area==s.area && u.grain==g.id)).collect();
         for b in &s.bands {
@@ -253,11 +253,11 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
         // The first edit uses compact geometry even for first-free placement and
         // Repack. A refused edit restores the byte-identical automatic Lines plan.
         let automatic = (plan.lines.is_some() || (state.modern && applied == 0)).then(|| plan.clone());
-        if automatic.is_some() && plan.params.planner_version < 2 && !matches!(edit, StripEdit::Lock {..}) {
+        if let Some(automatic)=automatic.as_ref() && plan.params.planner_version < 2 && !matches!(edit, StripEdit::Lock {..}) {
             plan.cut_stats.header_mm = compact::heights(&plan);
             let count = plan.sheet_bodies.len(); bodies(&mut plan, count);
             for s in &mut plan.strips { if !state.modern || (!s.locked && !plan.locked_sheets.contains(&s.sheet) && !plan.edited_sheets.contains(&s.sheet) && s.transform.is_none()) { measure(s, plan.sample_scales.get(&s.sample).map_or(plan.um_per_mm, |a|a.um_per_mm)); } }
-            if state.modern { editor::ensure_headers(&mut plan, automatic.as_ref().unwrap()); }
+            if state.modern { editor::ensure_headers(&mut plan, automatic); }
         }
         let before = (plan.clone(), state.clone(), summary.clone());
         match editor::prepare_page(&mut plan, edit, &mut summary)
@@ -286,7 +286,7 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
                     editor::finish_geometry(&mut plan, edit, &changed_pages);
                     if !matches!(edit,StripEdit::Rerun{}|StripEdit::AddSheet{..}|StripEdit::RemoveSheet{..}|StripEdit::MoveSheet{..}) {editor::cascade(&mut plan, &before.0);}
                     editor::mark_pages(&mut plan, &before.0, edit);
-                    if plan.edit_base.is_none() { let mut base = state.baseline.clone(); base.edit_base = None;
+                    if plan.edit_base.is_none() { let mut base = state.baseline.as_ref().clone(); base.edit_base = None;
                         let pending:BTreeSet<_>=base.unplaced.iter().filter(|g|g.reason==UnplacedReason::New).map(|g|(g.area.clone(),g.grain)).collect();
                         for (area,ids) in &mut base.targets {ids.retain(|id|!pending.contains(&(area.clone(),*id)));} base.unplaced.retain(|g|g.reason!=UnplacedReason::New); plan.edit_base = Some(Box::new(base)); }
                 }
@@ -644,8 +644,10 @@ pub(super) fn problems(plan: &SheetPlan, reg: &PrintRegistration, printed: &[Vec
         } }
     }
     for (ai, gs) in printed.iter().enumerate() {
+        let mut owner_index:BTreeMap<_,Vec<_>>=BTreeMap::new();
+        for band in reg.bands.iter().filter(|b|b.area==areas[ai].rec.id) {for id in band.grains.iter().map(|g|g.id).collect::<BTreeSet<_>>() {owner_index.entry(id).or_default().push(band);}}
         for g in gs {
-            let owners: Vec<_> = reg.bands.iter().filter(|b| b.area == areas[ai].rec.id && b.grains.iter().any(|own| own.id == g.id)).collect();
+            let owners=owner_index.get(&g.id).map_or(&[][..],Vec::as_slice);
             let keys: Vec<_> = owners.iter().filter_map(|b| owner(b)).collect();
             if (owners.is_empty() && !reg.unplaced.iter().any(|off| off.grain == g.id && off.area == areas[ai].rec.id) && !reg.left_off.iter().any(|off| off.grain.id == g.id && off.grain.area == areas[ai].rec.id)) || owners.iter().any(|b| !contains(b.mosaic_rect_um, g.bbox_um)) { push(ProblemKind::GrainCut, keys.clone(), "target grain has no whole owner band"); }
             if owners.len() > 1 { push(ProblemKind::PrintedTwice, keys, "target grain owned more than once"); }

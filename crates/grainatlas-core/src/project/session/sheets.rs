@@ -34,6 +34,9 @@ enum SheetRender<'a> {
     Full,
     Preview,
     Frames(&'a crate::Ctl<'a>),
+    Incremental(&'a crate::Ctl<'a>),
+    Lazy(&'a crate::Ctl<'a>,usize),
+    DeltaFrom(&'a crate::Ctl<'a>,usize,Option<usize>),
 }
 
 impl Session {
@@ -142,6 +145,9 @@ impl Session {
 
     /// Pixel-free item-only redraw. Never reads mosaics or touches the image cache.
     pub fn print_page_items(&self, plan:&str, print_items:&str, sheet:usize)->Result<String> {
+        // Match renderer lock order. A local item update changes the client's
+        // predecessor even though no strip geometry changed.
+        let mut frames=self.sheet_images.frames.lock().unwrap();
         let raw:Option<serde_json::Value>=if print_items.trim().is_empty(){None}else{Some(serde_json::from_str(print_items).map_err(invalid)?)};
         let page=if plan.trim().is_empty() {
             let mut guard=self.sheet_images.job.lock().unwrap();
@@ -162,6 +168,7 @@ impl Session {
             update_item_page(&mut job.result,&page)?;
             if let Some(raw)=raw {job.plan.as_mut().unwrap().params.print_items=Some(raw.clone());job.result["plan"]["params"]["print_items"]=raw;}
             job.items_dirty=true;job.pdf=None;job.screen.clear();
+            frames.clear();
             page
         } else {
             let plan:sheets::SheetPlan=serde_json::from_str(plan).map_err(invalid)?;
@@ -215,17 +222,32 @@ impl Session {
     }
 
     fn render_sheets(&self, params: Option<(SheetParams,bool)>, plan: Option<sheets::SheetPlan>, edits: &str, grains_json: &str, tone_json: &str, mode: SheetRender<'_>) -> Result<String> {
-        let (preview,frames,ctl)=match mode {SheetRender::Full=>(false,false,&crate::Ctl::NONE),SheetRender::Preview=>(true,false,&crate::Ctl::NONE),SheetRender::Frames(ctl)=>(true,true,ctl)};
+        let opening=params.is_some();
+        let incremental=matches!(&mode,SheetRender::Incremental(_)|SheetRender::Lazy(..)|SheetRender::DeltaFrom(..));
+        let expected=if let SheetRender::DeltaFrom(_,from,_)=&mode {Some(*from)}else{None};
+        let requested=match &mode {SheetRender::Lazy(_,page)=>Some(*page),SheetRender::DeltaFrom(_,_,page)=>*page,_=>None};
+        let (preview,frames,ctl)=match mode {SheetRender::Full=>(false,false,&crate::Ctl::NONE),SheetRender::Preview=>(true,false,&crate::Ctl::NONE),SheetRender::Frames(ctl)|SheetRender::Incremental(ctl)|SheetRender::Lazy(ctl,_)|SheetRender::DeltaFrom(ctl,..)=>(true,true,ctl)};
         let ticket = preview.then(|| self.sheet_images.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
-        let grains: BTreeMap<String, Vec<Grain>> = parse(grains_json)?;
         let tone: BTreeMap<String, ToneParams> = parse(tone_json)?;
         let project = self.project.as_ref().ok_or_else(|| Error::Invalid("no project".into()))?;
-        let own = ownership::assign(&project.areas, &grains, &OwnershipParams::default());
-        let grains: BTreeMap<String, Vec<Grain>> = project.areas.iter().map(|rec| {
-            let gs=printable_grains(rec,grains.get(&rec.id).map_or(&[],Vec::as_slice),project.image_edits.as_ref().filter(|e| e.version==1).and_then(|e| e.areas.get(&rec.id)));
-            let gs=if let Some(img)=print_geometry(project,rec,self.outputs.get(&rec.id),tone.get(&rec.id).unwrap_or(&rec.params.tone)) { oriented_grains(&gs,img.image_transform()) } else { gs };
-            (rec.id.clone(),gs)
-        }).collect();
+        // Exact ephemeral source identity, including dimensions acquired after a
+        // metadata-only opening. Do not parse/copy every outline on each edit.
+        let dimensions:Vec<_>=project.areas.iter().map(|rec|print_geometry(project,rec,self.outputs.get(&rec.id),tone.get(&rec.id).unwrap_or(&rec.params.tone)).map(|img|(img.w,img.h,img.um_per_px,img.image_transform()))).collect();
+        let source=format!("{grains_json}:{}",serde_json::to_string(&(&project.areas,&project.image_edits,dimensions)).map_err(invalid)?);
+        let mut geometry=self.sheet_images.geometry.lock().unwrap();
+        if geometry.as_ref().is_none_or(|c|c.source.as_ref()!=source) {
+            crate::layout::print_work::outline_parse();
+            let raw:BTreeMap<String,Vec<Grain>>=parse(grains_json)?;
+            let own=ownership::assign(&project.areas,&raw,&OwnershipParams::default());
+            let grains=project.areas.iter().map(|rec| {
+                let gs=printable_grains(rec,raw.get(&rec.id).map_or(&[],Vec::as_slice),project.image_edits.as_ref().filter(|e|e.version==1).and_then(|e|e.areas.get(&rec.id)));
+                let gs=if let Some(img)=print_geometry(project,rec,self.outputs.get(&rec.id),tone.get(&rec.id).unwrap_or(&rec.params.tone)){oriented_grains(&gs,img.image_transform())}else{gs};
+                (rec.id.clone(),gs)
+            }).collect();
+            *geometry=Some(std::sync::Arc::new(PrintGeometry {source:source.into(),own,grains:std::sync::Arc::new(grains)}));
+        }
+        let input=geometry.as_ref().unwrap().clone();drop(geometry);let geometry=input;
+        let own=&geometry.own;let grains=geometry.grains.clone();
         let missing = project.areas.iter().filter(|rec| !self.outputs.contains_key(&rec.id)
             && grains.get(&rec.id).is_some_and(|gs| gs.iter().any(Grain::is_grain))).count();
         if missing > 0 && !frames { return Err(invalid(format!("{missing} areas with printable grains are not loaded; wait for images to finish loading"))); }
@@ -243,20 +265,19 @@ impl Session {
             if (page_item_request || p.print_items.is_some()) && p.planner_version>=3 && p.template.is_none() && edits.trim().is_empty(){p.template=Some(p.print_items.as_ref().and_then(|_|sheets::items::parse(p.print_items.as_ref()).ok()).map_or_else(||sheets::items::TemplateId::from_header(&p.header),|i|i.template));}
             p
         });
-        let mut plan = match plan { Some(plan) => plan, None => sheets::plan_sheets_controlled(&params.expect("parameters or plan"), &areas, &grains, &own, &self.meta()?, ctl)? };
+        let mut plan = match plan { Some(plan) => plan, None => sheets::plan_sheets_controlled(&params.expect("parameters or plan"), &areas, &grains, own, &self.meta()?, ctl)? };
         plan.meta.sample_metadata = self.meta()?.sample_metadata;
         if plan.params.print_items.is_none() {plan.params.print_items=project.print_items.clone();}
         if plan.params.print_items.is_some() && plan.params.planner_version>=3 && plan.params.template.is_none() {
             plan.params.template=Some(sheets::items::parse(plan.params.print_items.as_ref()).map(|i|i.template).unwrap_or_default());
         }
         if plan.params.template.is_some() {plan.item_context=Some(sheets::items::context(&areas,&grains));if plan.sheet_keys.is_empty(){sheets::items::assign_keys(&mut plan);}}
-        if sheets::items::enabled(&plan) && sheets::items::parse(plan.params.print_items.as_ref()).is_ok_and(|i|i.fit_grains_around_items) {plan=sheets::items::reflow(&plan,&areas,&grains,&own).map_err(invalid)?;}
+        if sheets::items::enabled(&plan) && sheets::items::parse(plan.params.print_items.as_ref()).is_ok_and(|i|i.fit_grains_around_items) {plan=sheets::items::reflow(&plan,&areas,&grains,own).map_err(invalid)?;}
         // Reject stale or malformed host plans before the renderer dereferences their ids.
         validate_plan(&plan, &areas, &grains)?;
         let mut replay_cache=self.sheet_images.replay.lock().unwrap();
         replay_cache.skip_audit=true;
-        let key=format!("{}:{:?}",crate::util::sha256_hex(grains_json.as_bytes()),project.image_edits);
-        if replay_cache.source!=key {replay_cache.reset();replay_cache.source=key;}
+        if replay_cache.source!=geometry.source {replay_cache.reset();replay_cache.source=geometry.source.clone();}
         let mut edited = if edits.trim().is_empty() { sheets::apply_edits_cached(&plan, &[], &areas, &grains,&mut replay_cache) }
             else if edits.trim_start().starts_with('[') { sheets::apply_edits_cached(&plan, &serde_json::from_str::<Vec<sheets::StripEdit>>(edits).map_err(invalid)?, &areas, &grains,&mut replay_cache) }
             else { sheets::replay_cached(&plan, &serde_json::from_str::<sheets::PrintEdits>(edits).map_err(invalid)?, &areas, &grains,Some(&mut replay_cache)) };
@@ -269,35 +290,74 @@ impl Session {
         let last_sheet = LastSheet { params: edited.plan.params.clone(), grains: grains.clone() };
         let styles: Vec<_> = areas.iter().map(|a| image_style(&edited.plan.params.enhance, &a.img, grains.get(&a.rec.id).map_or(&[], Vec::as_slice))).collect();
         ctl.check()?;
-        let mut r = if frames { sheets::render_plan_frames(&edited.plan, &areas, &grains, &own) } else { sheets::render_plan_with_images(&edited.plan, &areas, &grains, &own, &|ai, rect| {
+        let mut frame_cache=self.sheet_images.frames.lock().unwrap();
+        // Legacy grain-label counts are aggregate render statistics. Keep the
+        // eager path for this optional mode until those counts are page-local.
+        frame_cache.requested=requested.filter(|_|!edited.plan.params.grain_labels);
+        if requested.is_some_and(|page|page>=edited.plan.sheet_bodies.len()) {return Err(invalid("invalid requested print sheet"));}
+        let frame_source=&geometry.source;
+        let mut r = if incremental {sheets::render_plan_frames_cached(&edited.plan,&areas,&grains,own,frame_source,&mut frame_cache).map_err(invalid)?}
+            else if frames { sheets::render_plan_frames(&edited.plan, &areas, &grains, own) } else { sheets::render_plan_with_images(&edited.plan, &areas, &grains, own, &|ai, rect| {
             let a = &areas[ai];
             if preview && !edited.plan.params.enhance.denoise && !edited.plan.params.enhance.sharpen && !edited.plan.params.enhance.strip { return preview_band(a, rect, &self.outputs[&a.rec.id], edited.plan.sample_scales.values().map(|a|a.um_per_mm).fold(edited.plan.um_per_mm,f64::min), edited.plan.paper_mm); }
             self.sheet_images.image(&a.img, rect, &styles[ai], &self.outputs[&a.rec.id].base, grains.get(&a.rec.id).map_or(&[], Vec::as_slice), &edited.plan.params.enhance)
         }) };
-        sheets::items::validate_pages(&r.plan).map_err(invalid)?;
+        if !incremental {sheets::items::validate_pages(&r.plan).map_err(invalid)?;}
         add_image_left_off(&mut r, project, grains_json)?;
         if project.image_edits.is_some() { r.registration.mapping="mount_um = band.paper_to_mount × [sheet_x_mm, sheet_y_mm, 1]; SVG affine order [a,b,c,d,e,f]. mosaic_rect_um is in the oriented display frame; image_crop is in mount µm".into(); }
         r.registration.project_uuid = Some(project.uuid);
         r.registration.project_path = self.project_path.clone();
         r.dropped = edited.dropped;
         let cached_plan=r.plan.clone();
+        // Leave unchanged frame trees out of serde traversal. Move their existing
+        // JSON values into the next job; only changed sheets allocate new trees.
+        let frame_pages=incremental.then(||std::mem::take(&mut r.pages));
+        let frame_items=incremental.then(||std::mem::take(&mut r.items));
         let mut value = serde_json::to_value(&r).map_err(invalid)?;
-        value["ownership"] = serde_json::to_value(&own).map_err(invalid)?;
+        value["ownership"] = serde_json::to_value(own).map_err(invalid)?;
         ctl.check()?;
         if let Some(id) = ticket {
             let mut job = self.sheet_images.job.lock().unwrap();
-            if self.sheet_images.sequence.load(std::sync::atomic::Ordering::SeqCst) != id {return Err(invalid("print attempt replaced; make sheets again"));}
+            if self.sheet_images.sequence.load(std::sync::atomic::Ordering::SeqCst) != id {frame_cache.clear();return Err(invalid("print attempt replaced; make sheets again"));}
             value["job_id"] = id.into();
+            let json=if incremental {
+                let previous=job.as_mut().filter(|j|j.id==frame_cache.published && !j.ready && !j.items_dirty);
+                let (mut old_pages,mut old_items)=if let Some(previous)=previous {
+                    (previous.result["pages"].take(),previous.result["items"].take())
+                }else{(serde_json::Value::Null,serde_json::Value::Null)};
+                let reuse_value=|old:&mut serde_json::Value,i:usize| -> Option<serde_json::Value> {
+                    if frame_cache.changed.contains(&i) {return None;}
+                    old.as_array_mut().and_then(|a|a.get_mut(i)).map(serde_json::Value::take).filter(|v|!v.is_null())
+                };
+                let pages=serde_json::Value::Array(frame_pages.unwrap().into_iter().enumerate().map(|(i,page)|reuse_value(&mut old_pages,i).unwrap_or_else(||page.into())).collect());
+                let items=serde_json::Value::Array(frame_items.unwrap().into_iter().enumerate().map(|(i,page)|reuse_value(&mut old_items,i).map(Ok).unwrap_or_else(||serde_json::to_value(page))).collect::<std::result::Result<_,_>>().map_err(invalid)?);
+                value.as_object_mut().unwrap().remove("pages");value.as_object_mut().unwrap().remove("items");
+                let all=(0..pages.as_array().unwrap().len()).collect::<Vec<_>>();
+                let changes=if opening || expected.is_some_and(|from|from!=frame_cache.published) {&all}else{&frame_cache.changed};
+                #[derive(serde::Serialize)]
+                struct Delta<'a> {
+                    #[serde(flatten)] rest: &'a serde_json::Value,
+                    pages: Vec<Option<&'a serde_json::Value>>,
+                    items: Vec<Option<&'a serde_json::Value>>,
+                    page_delta: bool,
+                    frame_base: usize,
+                }
+                let json=serde_json::to_string(&Delta {rest:&value,
+                    pages:pages.as_array().unwrap().iter().enumerate().map(|(i,v)|changes.contains(&i).then_some(v)).collect(),
+                    items:items.as_array().unwrap().iter().enumerate().map(|(i,v)|changes.contains(&i).then_some(v)).collect(),page_delta:true,frame_base:frame_cache.published}).map_err(invalid)?;
+                value["pages"]=pages;value["items"]=items; json
+            } else {serde_json::to_string(&value).map_err(invalid)?};
+            if incremental {frame_cache.published=id;}
             *self.sheet_images.last.lock().unwrap() = Some(last_sheet);
-            *job = Some(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value.clone(), fallback: None, pdf: None });
-        } else { *self.sheet_images.last.lock().unwrap() = Some(last_sheet); }
-        serde_json::to_string(&value).map_err(invalid)
+            *job = Some(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value, fallback: None, pdf: None });
+            Ok(json)
+        } else { *self.sheet_images.last.lock().unwrap() = Some(last_sheet); serde_json::to_string(&value).map_err(invalid) }
     }
 
     fn fallback_job(&self, request: FullRequest, mut result: serde_json::Value) -> Result<String> {
         let id = self.sheet_images.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         result["job_id"] = id.into();
-        *self.sheet_images.job.lock().unwrap() = Some(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: BTreeMap::new(), plan: None, grains: BTreeMap::new(), tone: BTreeMap::new(), full: BTreeMap::new(), result: result.clone(), fallback: Some(request), pdf: None });
+        *self.sheet_images.job.lock().unwrap() = Some(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: BTreeMap::new(), plan: None, grains: Default::default(), tone: BTreeMap::new(), full: BTreeMap::new(), result: result.clone(), fallback: Some(request), pdf: None });
         serde_json::to_string(&result).map_err(invalid)
     }
     pub fn layout_preview(&self, params: &str, grains: &str, spots: &str, labels: &str, tone: &str) -> Result<String> {
@@ -337,6 +397,32 @@ impl Session {
         let plan: sheets::SheetPlan = serde_json::from_str(plan).map_err(invalid)?;
         if plan.edit_summary.is_some() { return Err(invalid("expected an automatic plan")); }
         self.render_sheets(None, Some(plan), edits, grains, tone, SheetRender::Frames(&crate::Ctl::NONE))
+    }
+
+    pub fn print_sheets_lazy(&self,params:&str,grains:&str,tone:&str,edits:&str,page:usize,ctl:&crate::Ctl)->Result<String> {
+        self.render_sheets(Some(sheet_request(params,edits)?),None,edits,grains,tone,SheetRender::Lazy(ctl,page))
+    }
+    pub fn print_plan_lazy(&self,plan:&str,edits:&str,grains:&str,tone:&str,page:usize)->Result<String> {
+        let plan:sheets::SheetPlan=serde_json::from_str(plan).map_err(invalid)?;
+        if plan.edit_summary.is_some(){return Err(invalid("expected an automatic plan"));}
+        self.render_sheets(None,Some(plan),edits,grains,tone,SheetRender::Lazy(&crate::Ctl::NONE,page))
+    }
+    /// A missing/lost transport predecessor receives a complete frame response,
+    /// even when geometry itself can be reused. This prevents stale-page merges.
+    pub fn print_plan_delta_from(&self,plan:&str,edits:&str,grains:&str,tone:&str,page:Option<usize>,from:usize)->Result<String> {
+        let plan:sheets::SheetPlan=serde_json::from_str(plan).map_err(invalid)?;
+        if plan.edit_summary.is_some(){return Err(invalid("expected an automatic plan"));}
+        self.render_sheets(None,Some(plan),edits,grains,tone,SheetRender::DeltaFrom(&crate::Ctl::NONE,from,page))
+    }
+    /// Screen delta transport. Null page/item entries retain the previous frame;
+    /// complete opening and export APIs keep their original wire contracts.
+    pub fn print_sheets_delta(&self, params:&str, grains:&str, tone:&str, edits:&str, ctl:&crate::Ctl)->Result<String> {
+        self.render_sheets(Some(sheet_request(params,edits)?),None,edits,grains,tone,SheetRender::Incremental(ctl))
+    }
+    pub fn print_plan_delta(&self, plan:&str, edits:&str, grains:&str, tone:&str)->Result<String> {
+        let plan:sheets::SheetPlan=serde_json::from_str(plan).map_err(invalid)?;
+        if plan.edit_summary.is_some(){return Err(invalid("expected an automatic plan"));}
+        self.render_sheets(None,Some(plan),edits,grains,tone,SheetRender::Incremental(&crate::Ctl::NONE))
     }
 
     pub fn print_task(&self, id: usize, action: &str, page: usize) -> Result<Vec<u8>> {
@@ -530,10 +616,13 @@ impl Session {
 // Its control block prevents pointer reuse until the cached entry is removed.
 struct CachedBand { used: usize, area: String, source: std::sync::Weak<Vec<u8>>, image: (Vec<u8>, String) }
 #[derive(Default)]
-struct LastSheet { params: SheetParams, grains: BTreeMap<String, Vec<Grain>> }
+struct LastSheet { params: SheetParams, grains: std::sync::Arc<BTreeMap<String, Vec<Grain>>> }
+struct PrintGeometry { source:std::sync::Arc<str>, own:ownership::Ownership, grains:std::sync::Arc<BTreeMap<String,Vec<Grain>>> }
 pub(super) struct BandImageCache {
     images: std::sync::Mutex<BTreeMap<String, CachedBand>>,
     replay: std::sync::Mutex<sheets::ReplayCache>,
+    frames: std::sync::Mutex<sheets::FrameCache>,
+    geometry: std::sync::Mutex<Option<std::sync::Arc<PrintGeometry>>>,
     budget: usize,
     last: std::sync::Mutex<Option<LastSheet>>,
     sequence: std::sync::atomic::AtomicUsize,
@@ -544,13 +633,13 @@ pub(super) struct BandImageCache {
 }
 impl Default for BandImageCache {
     fn default() -> Self {
-        Self { replay: Default::default(), images: Default::default(), budget: 64 * 1024 * 1024,
+        Self { geometry:Default::default(), frames: Default::default(), replay: Default::default(), images: Default::default(), budget: 64 * 1024 * 1024,
             last: Default::default(), sequence: Default::default(), clock: Default::default(), job: Default::default(),
             #[cfg(test)] misses: Default::default() }
     }
 }
 impl BandImageCache {
-    pub(super) fn clear(&self) { self.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst); self.images.lock().unwrap().clear(); *self.last.lock().unwrap() = None; *self.job.lock().unwrap() = None; }
+    pub(super) fn clear(&self) { *self.geometry.lock().unwrap()=None; self.frames.lock().unwrap().clear(); *self.replay.lock().unwrap()=Default::default(); self.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst); self.images.lock().unwrap().clear(); *self.last.lock().unwrap() = None; *self.job.lock().unwrap() = None; }
     fn image(&self, img: &crate::layout::AreaImage, rect: [f64; 4], style: &str, source: &std::sync::Arc<Vec<u8>>, grains: &[Grain], enhance: &EnhanceParams) -> (Vec<u8>, String) {
         let key = format!("{}:{:p}:{}:{}:{}:{:?}:{}", img.id, std::sync::Arc::as_ptr(source), img.w, img.h, img.um_per_px.to_bits(), rect.map(f64::to_bits), style);
         let used = self.clock.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -607,6 +696,7 @@ pub(super) fn print_image<'a>(project: &'a crate::project::Project, rec: &'a cra
     img.edits=project.image_edits.as_ref().filter(|e| e.version==1).and_then(|e| e.areas.get(&rec.id)); img
 }
 fn add_image_left_off(r: &mut sheets::SheetResult, project: &crate::project::Project, source: &str) -> Result<()> {
+    if project.image_edits.is_none() {return Ok(());}
     let grains: BTreeMap<String,Vec<Grain>>=parse(source)?;
     for area in &project.areas {
         let e=project.image_edits.as_ref().filter(|e| e.version==1).and_then(|e| e.areas.get(&area.id));
@@ -632,7 +722,7 @@ struct PrintJob {
     sources: Vec<(String, std::sync::Weak<Vec<u8>>)>,
     styles: BTreeMap<String,String>,
     plan: Option<sheets::SheetPlan>,
-    grains: BTreeMap<String, Vec<Grain>>,
+    grains: std::sync::Arc<BTreeMap<String, Vec<Grain>>>,
     tone: BTreeMap<String, ToneParams>,
     full: BTreeMap<String, (Vec<u8>, String)>,
     result: serde_json::Value,
@@ -673,6 +763,16 @@ fn update_item_page(result:&mut serde_json::Value,page:&sheets::items::ItemPage)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clearing_print_caches_releases_the_retired_source_identity() {
+        let cache=super::BandImageCache::default();
+        let source:std::sync::Arc<str>="invented retired source".into();
+        let retired=std::sync::Arc::downgrade(&source);
+        cache.replay.lock().unwrap().source=source.clone();
+        *cache.geometry.lock().unwrap()=Some(std::sync::Arc::new(super::PrintGeometry {source:source.clone(),own:Default::default(),grains:Default::default()}));
+        drop(source);assert!(retired.upgrade().is_some());
+        cache.clear();assert!(retired.upgrade().is_none());
+    }
     use super::*;
     #[test]
     fn band_cache_evicts_the_least_recently_used_and_refuses_oversized_images() {
