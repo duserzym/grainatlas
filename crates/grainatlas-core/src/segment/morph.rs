@@ -174,10 +174,35 @@ pub fn distance(m: &[bool], w: usize, h: usize) -> Vec<f32> {
     f
 }
 
+
+/// The reference EDT's exact operations with one reusable envelope workspace.
+/// Used for coverage grids whose absolute f32 coordinates require its original
+/// rounding. Kept separate from the parallel segmentation entry point.
+pub(crate) fn distance_reusing(m:&[bool],w:usize,h:usize)->Vec<f32> {
+    let mut f:Vec<_>=m.iter().map(|&v|if v {1e20f32}else{0.}).collect();
+    let size=w.max(h);let mut src=vec![0.;size];let mut out=vec![0.;size];
+    let mut v=vec![0;size];let mut z=vec![0.;size+1];
+    for x in 0..w {
+        for y in 0..h {src[y]=f[y*w+x];}
+        dt1_with(&src[..h],&mut out[..h],&mut v,&mut z);
+        for y in 0..h {f[y*w+x]=out[y];}
+    }
+    for row in f.chunks_mut(w) {
+        src[..w].copy_from_slice(row);dt1_with(&src[..w],&mut out[..w],&mut v,&mut z);
+        for (d,v) in row.iter_mut().zip(&out) {*d=v.sqrt();}
+    }
+    f
+}
+
 fn dt1(f: &[f32], d: &mut [f32]) {
     let n = f.len();
     let mut v = vec![0usize; n];
     let mut z = vec![0f32; n + 1];
+    dt1_with(f,d,&mut v,&mut z);
+}
+
+fn dt1_with(f:&[f32],d:&mut [f32],v:&mut [usize],z:&mut [f32]) {
+    let n=f.len();v[0]=0;
     let mut k = 0usize;
     z[0] = f32::NEG_INFINITY;
     z[1] = f32::INFINITY;

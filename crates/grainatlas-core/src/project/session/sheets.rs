@@ -233,9 +233,10 @@ impl Session {
         // Exact ephemeral source identity, including dimensions acquired after a
         // metadata-only opening. Do not parse/copy every outline on each edit.
         let dimensions:Vec<_>=project.areas.iter().map(|rec|print_geometry(project,rec,self.outputs.get(&rec.id),tone.get(&rec.id).unwrap_or(&rec.params.tone)).map(|img|(img.w,img.h,img.um_per_px,img.image_transform()))).collect();
-        let source=format!("{grains_json}:{}",serde_json::to_string(&(&project.areas,&project.image_edits,dimensions)).map_err(invalid)?);
+        let record_source=serde_json::to_string(&(&project.areas,&project.image_edits,dimensions)).map_err(invalid)?;
         let mut geometry=self.sheet_images.geometry.lock().unwrap();
-        if geometry.as_ref().is_none_or(|c|c.source.as_ref()!=source) {
+        if geometry.as_ref().is_none_or(|c|c.source.strip_prefix(grains_json).and_then(|s|s.strip_prefix(':'))!=Some(record_source.as_str())) {
+            let source=format!("{grains_json}:{record_source}");
             crate::layout::print_work::outline_parse();
             let raw:BTreeMap<String,Vec<Grain>>=parse(grains_json)?;
             let own=ownership::assign(&project.areas,&raw,&OwnershipParams::default());
@@ -444,9 +445,20 @@ impl Session {
                 sheets::items::prepare_spots_page(plan, &areas, &job.grains, Some(page+1));
                 if let Some(context)=&mut plan.item_context {context.spot_pages.retain(|p|p.sheet==page+1 || job.screen.contains_key(&(p.sheet-1)));}
                 let own = serde_json::from_value(job.result["ownership"].clone()).map_err(invalid)?;
-                let r = sheets::render_plan_frames_page(plan, &areas, &job.grains, &own, page);
-                let svg = r.pages.get(page).ok_or_else(|| invalid("invalid screen page"))?;
-                job.screen.insert(page,serde_json::json!({"svg":svg,"items":r.items.first(),"spot_labels":r.stats.spot_labels,"spot_page":plan.item_context.as_ref().and_then(|c|c.spot_pages.iter().find(|p|p.sheet==page+1)),"spots_left_off":plan.item_context.as_ref().map(|c|&c.spots_left_off)}));
+                // A materialized geometry frame is immutable for this job. Only
+                // replace its item layer after label placement; no registration,
+                // masks or project-wide audit is needed for this screen reply.
+                let cached=job.result["pages"][page].as_str().zip(job.result["items"][page]["svg"].as_str())
+                    .filter(|(svg,_)|!svg.contains("data-print-deferred-sheet="));
+                let labelled=cached.and_then(|(svg,items)|sheets::labelled_frame(svg,items,plan,page).ok());
+                let (svg,items,reports)=if let Some((svg,items))=labelled {
+                    let reports=plan.item_context.as_ref().and_then(|c|(!c.spot_pages.is_empty()).then(||c.spot_pages.iter().map(|p|p.report.clone()).collect::<Vec<_>>()));
+                    (svg,Some(items),reports)
+                }else {
+                    let r=sheets::render_plan_frames_page(plan,&areas,&job.grains,&own,page);
+                    (r.pages.get(page).ok_or_else(||invalid("invalid screen page"))?.clone(),r.items.into_iter().next(),r.stats.spot_labels)
+                };
+                job.screen.insert(page,serde_json::json!({"svg":svg,"items":items,"spot_labels":reports,"spot_page":plan.item_context.as_ref().and_then(|c|c.spot_pages.iter().find(|p|p.sheet==page+1)),"spots_left_off":plan.item_context.as_ref().map(|c|&c.spots_left_off)}));
             }
             return serde_json::to_vec(&job.screen[&page]).map_err(invalid);
         }
@@ -544,14 +556,18 @@ impl Session {
             let svg = job.result["pages"][page].as_str().ok_or_else(|| invalid("invalid PDF page"))?;
             let pdf = job.pdf.as_mut().ok_or_else(|| invalid("PDF not started"))?;
             if pdf.prepared() != page || !pdf.is_empty() { return Err(invalid("invalid PDF preparation order")); }
-            pdf.prepare(svg)?;
+            let _ = svg;
+            let pages:Vec<_>=job.result["pages"].as_array().unwrap()[page..].iter().take(4).map(|v|v.as_str().ok_or_else(||invalid("invalid PDF page"))).collect::<Result<_>>()?;
+            pdf.prepare_window(&pages)?;
         }
         else if action == "pdf_page" {
             let svg = job.result["pages"][page].as_str().ok_or_else(|| invalid("invalid PDF page"))?;
             let pdf = job.pdf.as_mut().ok_or_else(|| invalid("PDF not started"))?;
             if Some(pdf.prepared()) != job.result["pages"].as_array().map(Vec::len) { return Err(invalid("PDF font preparation incomplete")); }
             if pdf.len() != page { return Err(invalid("invalid PDF page order")); }
-            pdf.push(svg)?;
+            let _ = svg;
+            let pages:Vec<_>=job.result["pages"].as_array().unwrap()[page..].iter().take(4).map(|v|v.as_str().ok_or_else(||invalid("invalid PDF page"))).collect::<Result<_>>()?;
+            pdf.push_window(&pages)?;
         } else if action == "pdf_finish" {
             if job.pdf.as_ref().is_none_or(|p| Some(p.len()) != job.result["pages"].as_array().map(Vec::len)) { return Err(invalid("PDF pages incomplete")); }
             return Ok(job.pdf.take().unwrap().finish());

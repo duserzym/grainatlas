@@ -548,10 +548,27 @@ fn path_box(p: &[Point], r: Rect) -> bool {
         .any(|s| segment_rect(s[0], s[1], expand(r, 0.16)))
 }
 
+// Numeric geometry keys only. Equality remains exact; traversal order is
+// established by vectors/sorts, never hash bucket order.
+#[derive(Default)]
+struct GeometryHash(u64);
+impl std::hash::Hasher for GeometryHash {
+    fn finish(&self)->u64 {let mut x=self.0;x^=x>>30;x=x.wrapping_mul(0xbf58476d1ce4e5b9);x^=x>>27;x=x.wrapping_mul(0x94d049bb133111eb);x^(x>>31)}
+    fn write_u64(&mut self,value:u64) {self.0=(self.0.rotate_left(13)^value).wrapping_mul(0x517cc1b727220a95);}
+    fn write_usize(&mut self,value:usize) {self.write_u64(value as u64);}
+    fn write_i32(&mut self,value:i32) {self.write_u64(value as u32 as u64);}
+    fn write(&mut self,bytes:&[u8]) {
+        let mut chunks=bytes.chunks_exact(8);
+        for c in &mut chunks {self.write_u64(u64::from_ne_bytes(c.try_into().unwrap()));}
+        for &c in chunks.remainder() {self.write_u64(c as u64);}
+    }
+}
+type GeometryMap<K,V> = HashMap<K,V,std::hash::BuildHasherDefault<GeometryHash>>;
+
 /// Uniform grid: remove/insert only touched cells on a discrete move.
 #[derive(Default)]
 struct Grid {
-    cells: HashMap<(i32, i32), Vec<usize>>,
+    cells: GeometryMap<(i32, i32), Vec<usize>>,
 }
 impl Grid {
     fn keys(r: Rect) -> impl Iterator<Item = (i32, i32)> {
@@ -3500,7 +3517,14 @@ fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -
         })
         .fold(0.0, f64::max);
     let reach = (exit + 6.0).clamp(12.0, 40.0);
-    let mut rects = Vec::new();
+    let mut unique=std::collections::HashSet::<_,std::hash::BuildHasherDefault<GeometryHash>>::default();
+    let mut out=Vec::new();
+    let mut push=|rect:Rect| {
+        if !unique.insert(rect.map(|v|if v==0.0 {0}else{v.to_bits()})) || a.marker.box_distance(rect)>reach {return;}
+        let path=a.marker.box_connection(rect);
+        let cost=distance(path[0],path[1])+distance(p,centre_of(rect))*0.001;
+        let sequence=out.len();out.push(BackgroundEntry {rect,path,cost,classified:false,sequence});
+    };
     let b = a.marker.bounds();
     for ring in 0..=(reach * 2.0).ceil() as usize {
         let gap = 0.45 + ring as f64 * 0.5;
@@ -3519,7 +3543,7 @@ fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -
             } else {
                 p[1] - size[1] / 2.0
             };
-            rects.push([x, y, x + size[0], y + size[1]]);
+            push([x, y, x + size[0], y + size[1]]);
         }
     }
     // Exact outline/decorative edges expose narrow corridors and sloping
@@ -3541,7 +3565,7 @@ fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -
             for q in [u, nearest_on_segment(p, u, v)] {
                 for x in [q[0] - 0.4 - size[0], q[0] + 0.4, p[0] - size[0] / 2.0] {
                     for y in [q[1] - 0.4 - size[1], q[1] + 0.4, p[1] - size[1] / 2.0] {
-                        rects.push([x,y,x+size[0],y+size[1]]);
+                        push([x,y,x+size[0],y+size[1]]);
                     }
                 }
             }
@@ -3566,26 +3590,15 @@ fn background_candidates<'a,'p>(search: &'a Search<'p>, i: usize, size: Point) -
             let x = p[0] - size[0] / 2.0 + shift as f64 * size[0] / 4.0;
             let y = p[1] - size[1] / 2.0 + shift as f64 * size[1] / 2.0;
             for edge in [r[0] - 0.4 - size[0], r[2] + 0.4] {
-                rects.push([edge, y, edge + size[0], y + size[1]]);
+                push([edge, y, edge + size[0], y + size[1]]);
             }
             for edge in [r[1] - 0.4 - size[1], r[3] + 0.4] {
-                rects.push([x, edge, x + size[0], edge + size[1]]);
+                push([x, edge, x + size[0], edge + size[1]]);
             }
         }
     }
-    // Repeated vertices/projections and the shared centre yield many identical
-    // plates. Remove only exact duplicates before the expensive predicates;
-    // final cost ordering and the chosen plate remain identical.
-    let mut unique=std::collections::HashSet::new();
-    let mut sequence=0;
-    let out: Vec<_> = rects.into_iter()
-        .filter(|r|unique.insert(r.map(|v|if v==0.0 {0}else{v.to_bits()})))
-        .filter(|&r| a.marker.box_distance(r) <= reach)
-        .map(|rect| {
-            let path=a.marker.box_connection(rect);
-            let cost=distance(path[0],path[1])+distance(p,centre_of(rect))*0.001;
-            let entry=BackgroundEntry {rect,path,cost,classified:false,sequence};sequence+=1;entry
-        }).collect();
+    // Generate in the original order, retaining only first exact occurrences.
+    // Avoid the duplicate rectangle buffer and its large transient allocation.
     BackgroundCandidates {search,origin:p,values:std::collections::BinaryHeap::from(out)}
 }
 #[cfg(test)]

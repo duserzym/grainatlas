@@ -19,6 +19,7 @@ use grainatlas_core::segment::{self, Artifact, Grain, Polarity, SegmentParams, W
 /// A one-tile area of `w` x `h` um at 1 um/px, its stage centre at `stage_x` nm (TM4000 signs).
 fn area(id: &str, name: &str, stage_x: f64, w: usize, h: usize) -> AreaRecord {
     AreaRecord {
+        geometry_cache: Default::default(),
         failed_tiles: Vec::new(),
         uuid: grainatlas_core::project::new_id(),
         id: id.into(),
@@ -4255,6 +4256,28 @@ fn print_fix_portrait_headers_fit_full_mount_counts_and_sheet_numbers() {
             assert_eq!(r.stats.grains, 108);
             assert_eq!(r.audit, sheets::Audit::default());
             assert_compact_header_boxes(&r, p.margin_mm);
+        }
+    }
+}
+
+#[test]
+fn relabelled_cached_frames_equal_reference_renderer_in_every_template() {
+    let (recs,gs,mut params)=balanced_cl_field();
+    let areas:Vec<_>=recs.iter().map(|rec|{let pl=rec.placement.as_ref().unwrap();SheetArea{rec,img:AreaImage{source_size_um:None,edits:None,id:&rec.id,name:&rec.name,sample:&rec.sample,w:pl.width,h:pl.height,px:&[],lut:[128;256],um_per_px:1.}}}).collect();
+    let own=ownership::assign(&recs,&gs,&Default::default());
+    for template in ["strip","header","side","corner","bottom"] {
+        params.template=Some(serde_json::from_value(serde_json::json!(template)).unwrap());params.planner_version=3;
+        let mut plan=sheets::plan_sheets(&params,&areas,&gs,&own,&SheetMeta::default());
+        params.spots=sheets::SpotsMode::Placed;
+        plan.params.spots=sheets::SpotsMode::Placed;
+        plan.print_spots=Some(recs.iter().flat_map(|a|gs[&a.id].iter().take(4).map(|g|grainatlas_core::spots::new_spot(&a.id,&a.sample,&gs[&a.id],&[],&Default::default(),g.centroid_um[0],g.centroid_um[1],20.,"invented"))).collect());
+        let frames=sheets::render_plan_frames(&plan,&areas,&gs,&own);
+        for page in 0..plan.sheet_bodies.len() {
+            sheets::items::prepare_spots_page(&mut plan,&areas,&gs,Some(page+1));
+            let reference=sheets::render_plan_frames_page(&plan,&areas,&gs,&own,page);
+            let (svg,items)=sheets::labelled_frame(&frames.pages[page],&frames.items[page].svg,&plan,page).unwrap();
+            assert_eq!(svg,reference.pages[page],"{template} page {page}");
+            assert_eq!(serde_json::to_value(items).unwrap(),serde_json::to_value(&reference.items[0]).unwrap());
         }
     }
 }

@@ -382,7 +382,16 @@ impl Session {
     }
 
     pub fn load_project(&mut self, json: &str) -> Result<()> {
-        let project = Project::from_json(json)?;
+        let mut project = Project::from_json(json)?;
+        // Annotation-only reloads belong to the same project. Retain its one
+        // geometry entry per area; the exact input key still invalidates restitches.
+        if let Some(old) = &self.project && old.uuid == project.uuid {
+            for area in &mut project.areas {
+                if let Some(previous) = old.areas.iter().find(|a| a.id == area.id) {
+                    area.geometry_cache = previous.geometry_cache.clone();
+                }
+            }
+        }
         let different_project = self.project.as_ref().is_none_or(|old| old.uuid != project.uuid);
         // Loading another saved solution must not re-tone pixels rendered with the old
         // placement. Annotation-only loads (print/export) can keep their resident pixels.

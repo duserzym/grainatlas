@@ -42,7 +42,15 @@ fn options(extended:bool) -> &'static usvg::Options<'static> {
 /// Incremental PDF assembler. One push is a cancellation/progress boundary.
 /// Generated root-level grayscale PNG images reuse their IDAT streams: no pixel
 /// decode, RGB expansion or second compression. Vector layers preserve SVG order.
+enum Layer {
+    Vector(pdf_writer::Chunk, Ref),
+    Image(i32, i32, Vec<u8>, String),
+}
+struct ConvertedPage { size: [f32;2], layers: Vec<(Layer,[f32;6])> }
+
 pub struct PdfBuilder {
+    pending: std::collections::VecDeque<Result<ConvertedPage>>,
+    pending_fonts: std::collections::VecDeque<(bool, Result<usvg::Tree>)>,
     item_fonts: bool,
     alloc: Ref,
     catalog: Ref,
@@ -76,6 +84,8 @@ impl PdfBuilder {
         let mut icc=pdf.icc_profile(display_gray,&profile);
         icc.n(1);icc.alternate().device_gray();icc.finish();
         Self {
+            pending: Default::default(),
+            pending_fonts: Default::default(),
             item_fonts: false,
             alloc,
             catalog,
@@ -105,13 +115,25 @@ impl PdfBuilder {
     /// and CID assignment, so its font objects can be shared across the document.
     pub fn prepare(&mut self, svg: &str) -> Result<()> {
         self.item_fonts|=svg.contains("data-page-items=");
-        let doc = roxmltree::Document::parse(svg).map_err(|e| Error::Invalid(e.to_string()))?;
-        let opening = &svg[..svg.find('>').unwrap() + 1];
-        let vector = without_images(svg, doc.root_element());
-        let tree = usvg::Tree::from_str(&format!("{opening}{vector}</svg>"), options(self.item_fonts))
-            .map_err(|e| Error::Invalid(e.to_string()))?;
+        let tree=font_tree(svg,self.item_fonts)?;
         self.font_samples(tree.root());
         self.prepared += 1;
+        Ok(())
+    }
+    /// Parse/shapes up to four pages independently; collect font samples in
+    /// document order so subset/CID assignment remains exactly serial.
+    pub fn prepare_window(&mut self, pages:&[&str]) -> Result<()> {
+        if self.pending_fonts.is_empty() {
+            let count=conversion_window(pages);
+            let mut extended=self.item_fonts;
+            let flags:Vec<_>=pages.iter().take(count).map(|p| {extended|=p.contains("data-page-items=");extended}).collect();
+            self.pending_fonts=crate::util::par_map(count,|i|(flags[i],font_tree(pages[i],flags[i]))).into();
+        }
+        let (extended,tree)=self.pending_fonts.pop_front().ok_or_else(||Error::Invalid("empty PDF preparation window".into()))?;
+        self.item_fonts=extended;
+        let tree=match tree {Ok(tree)=>tree,Err(error)=>{self.pending_fonts.clear();return Err(error);}};
+        self.font_samples(tree.root());
+        self.prepared+=1;
         Ok(())
     }
     pub fn prepared(&self) -> usize {
@@ -213,119 +235,46 @@ impl PdfBuilder {
         self.attachment = Some((name.into(), bytes));
     }
     pub fn push(&mut self, svg: &str) -> Result<()> {
-        let lifted = self.paper.map(|p| super::paper_lift::svg(svg, p)).transpose()?;
-        let svg = lifted.as_deref().unwrap_or(svg);
         self.compact_seed()?;
-        let doc = roxmltree::Document::parse(svg).map_err(|e| Error::Invalid(e.to_string()))?;
-        let root = doc.root_element();
-        let mm = |key| {
-            root.attribute(key)
-                .and_then(|v| v.trim_end_matches("mm").parse::<f32>().ok())
+        let converted=convert_page(svg,self.paper,&self.seed,self.item_fonts)?;
+        self.append(converted)
+    }
+    /// Convert a bounded lookahead window on native workers, but import just
+    /// one page per call. The caller retains its page progress/cancel boundary.
+    pub fn push_window(&mut self, pages: &[&str]) -> Result<()> {
+        self.compact_seed()?;
+        if self.pending.is_empty() {
+            let count=if self.item_fonts {conversion_window(pages)}else{pages.len().min(1)};
+            let (paper,seed,item_fonts)=(self.paper,self.seed.as_str(),self.item_fonts);
+            self.pending=crate::util::par_map(count,|i|convert_page(pages[i],paper,seed,item_fonts)).into();
+        }
+        let converted=match self.pending.pop_front().ok_or_else(||Error::Invalid("empty PDF conversion window".into()))? {
+            Ok(page)=>page,Err(error)=>{self.pending.clear();return Err(error);}
         };
-        let (wmm, hmm) = (
-            mm("width").ok_or_else(|| Error::Invalid("missing page width".into()))?,
-            mm("height").ok_or_else(|| Error::Invalid("missing page height".into()))?,
-        );
-        let r = |v: f32| (v * 72.0 / 25.4 * 100.0).round() / 100.0;
-        let (wpt, hpt) = (r(wmm), r(hmm));
-        let opening = &svg[..svg.find('>').unwrap() + 1];
-        let defs: String = root
-            .children()
-            .filter(|n| n.is_element() && n.tag_name().name() == "defs")
-            .map(|n| &svg[n.range()])
-            .collect();
-        let mut layers = Vec::<(Ref, [f32; 6])>::new();
-        let mut vector = String::new();
-        // Our piece wrapper carries one affine matrix. Keep direct PNG reuse
-        // (and layer order) for its images instead of decoding them in svg2pdf.
-        let mut nodes = Vec::new();
-        for node in root.children().filter(|n| n.is_element()) {
-            if node.attribute("data-piece").is_some()
-                && let Some(matrix) = node.attribute("transform").and_then(piece_matrix)
-            {
-                nodes.extend(
-                    node.children()
-                        .filter(|n| n.is_element())
-                        .map(|child| (child, Some(matrix))),
-                );
-                continue;
-            }
-            nodes.push((node, None));
-        }
-        for (node, transform) in nodes {
-            if node.tag_name().name() == "defs" && transform.is_none() {
-                continue;
-            }
-            let png = if node.tag_name().name() == "image"
-                && node.attribute("preserveAspectRatio") == Some("none")
-            {
-                node.attribute(("http://www.w3.org/1999/xlink", "href"))
-                    .or_else(|| node.attribute("href"))
-                    .and_then(|v| v.strip_prefix("data:image/png;base64,"))
-                    .and_then(png_stream)
-            } else {
-                None
+        let result=self.append(converted);
+        if result.is_err() {self.pending.clear();}
+        result
+    }
+    fn append(&mut self, converted: ConvertedPage) -> Result<()> {
+        let [wpt,hpt]=converted.size;
+        let mut layers=Vec::with_capacity(converted.layers.len());
+        for (layer,matrix) in converted.layers {
+            let id=match layer {
+                Layer::Vector(chunk,id)=>self.objects.import(&mut self.pdf,&mut self.alloc,&chunk,id,self.item_fonts)?,
+                Layer::Image(w,h,data,hash)=>{
+                    let key=(w,h,hash);
+                    if let Some(&id)=self.images.get(&key) {id} else {
+                        let id=self.alloc.bump();
+                        let mut image=self.pdf.image_xobject(id,&data);
+                        image.width(w).height(h).bits_per_component(8);
+                        image.color_space().icc_based(self.display_gray);
+                        image.filter(pdf_writer::Filter::FlateDecode);
+                        image.decode_parms().predictor(pdf_writer::types::Predictor::PngOptimum).colors(1).bits_per_component(8).columns(w);
+                        image.finish();self.images.insert(key,id);id
+                    }
+                }
             };
-            if let Some((w, h, data)) = png {
-                if !vector.is_empty() {
-                    layers.push((
-                        self.vector(&format!("{opening}{defs}{vector}</svg>"))?,
-                        [wpt, 0.0, 0.0, hpt, 0.0, 0.0],
-                    ));
-                    vector.clear();
-                }
-                let key = (w, h, crate::util::sha256_hex(&data));
-                let id = if let Some(&id) = self.images.get(&key) {
-                    id
-                } else {
-                    let id = self.alloc.bump();
-                    let mut image = self.pdf.image_xobject(id, &data);
-                    image.width(w).height(h).bits_per_component(8);
-                    image.color_space().icc_based(self.display_gray);
-                    image.filter(pdf_writer::Filter::FlateDecode);
-                    image
-                        .decode_parms()
-                        .predictor(pdf_writer::types::Predictor::PngOptimum)
-                        .colors(1)
-                        .bits_per_component(8)
-                        .columns(w);
-                    image.finish();
-                    self.images.insert(key, id);
-                    id
-                };
-                let attr = |key| {
-                    node.attribute(key)
-                        .and_then(|v| v.parse::<f32>().ok())
-                        .unwrap_or(0.0)
-                };
-                let (x, y, w, h) = (attr("x"), attr("y"), attr("width"), attr("height"));
-                layers.push((
-                    id,
-                    image_matrix(
-                        transform.unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
-                        [x, y, w, h],
-                        [wmm, hmm],
-                        [wpt, hpt],
-                    ),
-                ));
-            } else {
-                if let Some(m) = transform {
-                    vector.push_str(&format!(
-                        "<g transform=\"matrix({} {} {} {} {} {})\">",
-                        m[0], m[1], m[2], m[3], m[4], m[5]
-                    ));
-                    vector.push_str(&svg[node.range()]);
-                    vector.push_str("</g>");
-                } else {
-                    vector.push_str(&svg[node.range()]);
-                }
-            }
-        }
-        if !vector.is_empty() {
-            layers.push((
-                self.vector(&format!("{opening}{defs}{vector}</svg>"))?,
-                [wpt, 0.0, 0.0, hpt, 0.0, 0.0],
-            ));
+            layers.push((id,matrix));
         }
         let page_id = self.alloc.bump();
         let content_id = self.alloc.bump();
@@ -350,26 +299,6 @@ impl PdfBuilder {
         self.pdf.stream(content_id, &content.finish());
         self.pages.push(page_id);
         Ok(())
-    }
-    fn vector(&mut self, svg: &str) -> Result<Ref> {
-        // Hidden samples participate in font subsetting, but never paint. Put
-        // them before and after the layer for stable CID and Unicode mappings.
-        let at = svg.find('>').unwrap() + 1;
-        let seed = format!("<g visibility=\"hidden\">{}</g>", self.seed);
-        let svg = format!(
-            "{}{}{}{}{}",
-            &svg[..at],
-            seed,
-            &svg[at..svg.len() - 6],
-            seed,
-            "</svg>"
-        );
-        let tree =
-            usvg::Tree::from_str(&svg, options(self.item_fonts)).map_err(|e| Error::Invalid(e.to_string()))?;
-        let (chunk, id) = svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default())
-            .map_err(|e| Error::Invalid(e.to_string()))?;
-        self.objects
-            .import(&mut self.pdf, &mut self.alloc, &chunk, id, self.item_fonts)
     }
     pub fn finish(mut self) -> Vec<u8> {
         let attachment = self.attachment.take().map(|(name, bytes)| {
@@ -404,6 +333,145 @@ impl PdfBuilder {
         self.pdf.finish()
     }
 }
+fn font_tree(svg:&str,item_fonts:bool)->Result<usvg::Tree> {
+    let doc=roxmltree::Document::parse(svg).map_err(|e|Error::Invalid(e.to_string()))?;
+    let opening=&svg[..svg.find('>').unwrap()+1];
+    let vector=without_images(svg,doc.root_element());
+    usvg::Tree::from_str(&format!("{opening}{vector}</svg>"),options(item_fonts)).map_err(|e|Error::Invalid(e.to_string()))
+}
+
+// Four pages and 16 MiB of source SVG per batch; an oversized page runs alone.
+fn conversion_window(pages:&[&str]) -> usize {
+    #[cfg(all(feature="parallel",not(target_arch="wasm32")))]
+    let workers=rayon::current_num_threads().min(4);
+    #[cfg(not(all(feature="parallel",not(target_arch="wasm32"))))]
+    let workers=1;
+    let mut bytes=0usize;let mut count=0;
+    for page in pages.iter().take(workers) {
+        if count>0 && bytes.saturating_add(page.len())>16*1024*1024 {break;}
+        bytes=bytes.saturating_add(page.len());count+=1;
+    }
+    count
+}
+fn convert_page(svg:&str,paper:Option<super::paper_lift::PaperBrightness>,seed:&str,item_fonts:bool)->Result<ConvertedPage> {
+        let lifted = paper.map(|p| super::paper_lift::svg(svg, p)).transpose()?;
+        let svg = lifted.as_deref().unwrap_or(svg);
+        let doc = roxmltree::Document::parse(svg).map_err(|e| Error::Invalid(e.to_string()))?;
+        let root = doc.root_element();
+        let mm = |key| {
+            root.attribute(key)
+                .and_then(|v| v.trim_end_matches("mm").parse::<f32>().ok())
+        };
+        let (wmm, hmm) = (
+            mm("width").ok_or_else(|| Error::Invalid("missing page width".into()))?,
+            mm("height").ok_or_else(|| Error::Invalid("missing page height".into()))?,
+        );
+        let r = |v: f32| (v * 72.0 / 25.4 * 100.0).round() / 100.0;
+        let (wpt, hpt) = (r(wmm), r(hmm));
+        let opening = &svg[..svg.find('>').unwrap() + 1];
+        let defs: String = root
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "defs")
+            .map(|n| &svg[n.range()])
+            .collect();
+        let mut layers = Vec::<(Layer, [f32; 6])>::new();
+        let mut vector = String::new();
+        // Our piece wrapper carries one affine matrix. Keep direct PNG reuse
+        // (and layer order) for its images instead of decoding them in svg2pdf.
+        let mut nodes = Vec::new();
+        for node in root.children().filter(|n| n.is_element()) {
+            if node.attribute("data-piece").is_some()
+                && let Some(matrix) = node.attribute("transform").and_then(piece_matrix)
+            {
+                nodes.extend(
+                    node.children()
+                        .filter(|n| n.is_element())
+                        .map(|child| (child, Some(matrix))),
+                );
+                continue;
+            }
+            nodes.push((node, None));
+        }
+        for (node, transform) in nodes {
+            if node.tag_name().name() == "defs" && transform.is_none() {
+                continue;
+            }
+            let png = if node.tag_name().name() == "image"
+                && node.attribute("preserveAspectRatio") == Some("none")
+            {
+                node.attribute(("http://www.w3.org/1999/xlink", "href"))
+                    .or_else(|| node.attribute("href"))
+                    .and_then(|v| v.strip_prefix("data:image/png;base64,"))
+                    .and_then(png_stream)
+            } else {
+                None
+            };
+            if let Some((w, h, data)) = png {
+                if !vector.is_empty() {
+                    layers.push((
+                        convert_vector(&format!("{opening}{defs}{vector}</svg>"),seed,item_fonts)?,
+                        [wpt, 0.0, 0.0, hpt, 0.0, 0.0],
+                    ));
+                    vector.clear();
+                }
+                let key=crate::util::sha256_hex(&data);
+                let id=Layer::Image(w,h,data,key);
+                let attr = |key| {
+                    node.attribute(key)
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(0.0)
+                };
+                let (x, y, w, h) = (attr("x"), attr("y"), attr("width"), attr("height"));
+                layers.push((
+                    id,
+                    image_matrix(
+                        transform.unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                        [x, y, w, h],
+                        [wmm, hmm],
+                        [wpt, hpt],
+                    ),
+                ));
+            } else {
+                if let Some(m) = transform {
+                    vector.push_str(&format!(
+                        "<g transform=\"matrix({} {} {} {} {} {})\">",
+                        m[0], m[1], m[2], m[3], m[4], m[5]
+                    ));
+                    vector.push_str(&svg[node.range()]);
+                    vector.push_str("</g>");
+                } else {
+                    vector.push_str(&svg[node.range()]);
+                }
+            }
+        }
+        if !vector.is_empty() {
+            layers.push((
+                convert_vector(&format!("{opening}{defs}{vector}</svg>"),seed,item_fonts)?,
+                [wpt, 0.0, 0.0, hpt, 0.0, 0.0],
+            ));
+        }
+        Ok(ConvertedPage {size:[wpt,hpt],layers})
+}
+fn convert_vector(svg: &str, seed: &str, item_fonts: bool) -> Result<Layer> {
+        // Hidden samples participate in font subsetting, but never paint. Put
+        // them before and after the layer for stable CID and Unicode mappings.
+        let at = svg.find('>').unwrap() + 1;
+        let seed = format!("<g visibility=\"hidden\">{}</g>", seed);
+        let svg = format!(
+            "{}{}{}{}{}",
+            &svg[..at],
+            seed,
+            &svg[at..svg.len() - 6],
+            seed,
+            "</svg>"
+        );
+        let tree =
+            usvg::Tree::from_str(&svg, options(item_fonts)).map_err(|e| Error::Invalid(e.to_string()))?;
+        let (chunk, id) = svg2pdf::to_chunk(&tree, svg2pdf::ConversionOptions::default())
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        Ok(Layer::Vector(chunk,id))
+    }
+
 fn png_stream(encoded: &str) -> Option<(i32, i32, Vec<u8>)> {
     let mut bytes = Vec::with_capacity(encoded.len() * 3 / 4);
     let mut acc = 0u32;
@@ -457,12 +525,9 @@ fn png_stream(encoded: &str) -> Option<(i32, i32, Vec<u8>)> {
 /// Converts SVG pages (sizes in mm) to a PDF, retaining image pixels exactly.
 pub fn pdf_from_svgs(pages: &[String]) -> Result<Vec<u8>> {
     let mut builder = PdfBuilder::new();
-    for page in pages {
-        builder.prepare(page)?;
-    }
-    for page in pages {
-        builder.push(page)?;
-    }
+    let refs:Vec<_>=pages.iter().map(String::as_str).collect();
+    for page in 0..pages.len() {builder.prepare_window(&refs[page..])?;}
+    for page in 0..pages.len() {builder.push_window(&refs[page..])?;}
     Ok(builder.finish())
 }
 #[cfg(test)]
@@ -634,5 +699,45 @@ mod arrange_tests {
             ),
             "PDF paints the same affine matrix"
         );
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    fn pages()->Vec<String> {
+        let image=crate::layout::base64(&crate::image::encode_png_gray(8,8,&[123;64]));
+        (0..9).map(|i|format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="297mm"><text x="10" y="15" font-family="DejaVu Sans">Invented {i} µm</text><image x="10" y="20" width="40" height="30" preserveAspectRatio="none" href="data:image/png;base64,{image}"/><g data-page-items="true"/><g data-piece="test" transform="matrix(0.8 0.1 -0.1 0.8 4 8)"><text x="10" y="30" font-family="IBM Plex Sans Condensed" font-weight="500">SP000000{i}</text><image x="10" y="40" width="40" height="30" preserveAspectRatio="none" href="data:image/png;base64,{image}"/></g></svg>"#)).collect()
+    }
+    fn serial(pages:&[String])->Vec<u8> {
+        let mut pdf=PdfBuilder::new();
+        for page in pages {pdf.prepare(page).unwrap();}
+        for page in pages {pdf.push(page).unwrap();}
+        pdf.attach("invented.json",b"{\"invented\":true}".to_vec());pdf.finish()
+    }
+    #[test]
+    fn bounded_batches_keep_original_pdf_bytes_and_each_page_boundary() {
+        let pages=pages();let expected=serial(&pages);let refs:Vec<_>=pages.iter().map(String::as_str).collect();
+        let run=|| {
+            let mut pdf=PdfBuilder::new();
+            for page in 0..pages.len() {assert_eq!(pdf.prepared(),page);pdf.prepare_window(&refs[page..]).unwrap();assert_eq!(pdf.prepared(),page+1);assert!(pdf.pending_fonts.len()<4);}
+            for page in 0..pages.len() {assert_eq!(pdf.len(),page);pdf.push_window(&refs[page..]).unwrap();assert_eq!(pdf.len(),page+1);assert!(pdf.pending.len()<4);}
+            pdf.attach("invented.json",b"{\"invented\":true}".to_vec());let actual=pdf.finish();assert!(expected==actual,"PDF bytes differ at {:?}; {} versus {} bytes",expected.iter().zip(&actual).position(|(a,b)|a!=b),expected.len(),actual.len());
+        };
+        #[cfg(all(feature="parallel",not(target_arch="wasm32")))]
+        for threads in [1,2,4] {rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(run);}
+        #[cfg(not(all(feature="parallel",not(target_arch="wasm32"))))]
+        run();
+    }
+    #[test]
+    fn conversion_error_is_reported_on_its_page_and_retry_clears_lookahead() {
+        let pages=pages();let mut pdf=PdfBuilder::new();for page in &pages {pdf.prepare(page).unwrap();}
+        pdf.push_window(&[&pages[0],"<broken",&pages[2]]).unwrap();assert_eq!(pdf.len(),1);
+        assert!(pdf.push_window(&["<broken",&pages[2]]).is_err());assert_eq!(pdf.len(),1);
+        for page in 1..pages.len() {pdf.push_window(&[&pages[page]]).unwrap();}
+        assert_eq!(pdf.len(),pages.len());
+        let mut fonts=PdfBuilder::new();fonts.prepare_window(&[&pages[0],"<broken",&pages[2]]).unwrap();
+        assert!(fonts.prepare_window(&["<broken",&pages[2]]).is_err());assert_eq!(fonts.prepared(),1);
+        fonts.prepare_window(&[&pages[1]]).unwrap();assert_eq!(fonts.prepared(),2);
     }
 }

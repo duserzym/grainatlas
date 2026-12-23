@@ -24,8 +24,8 @@
     const a=app.project?.areas.find(a=>a.id===id),m=app.stitched[id]?.mosaic??a?.mosaic;
     return [id,m?printViewGrains(gs,areaImageEdits(app.project,id),[m.w*m.um_per_px,m.h*m.um_per_px]):gs];
   })));
-  let { placement = true, base, result, urls, controls, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
-    placement?: boolean; onautomatic?:()=>void; editorState: PrintEditorState;
+  let { placement = true, lazyFrames = false, base, result, urls, controls, history, editorState = $bindable(), storedDropped = 0, page = $bindable(0), enabled, onresult, onpending, onchange, onrestored, onrefused, onautomatic = () => {} }: {
+    placement?: boolean; lazyFrames?: boolean; onautomatic?:()=>void; editorState: PrintEditorState;
     base: SheetPlan; result: SheetResult; urls: string[]; controls: HTMLElement; history: StripHistory; page?: number; enabled: boolean;
     storedDropped?: number; onresult: (r: SheetResult) => void; onpending: (v: boolean) => void; onchange: () => void;
     onrestored: () => void; onrefused: (reason: string) => void;
@@ -205,7 +205,7 @@
       const render=(edits:StripEdit[],raw:unknown)=>{
         const input=edits.length?makePrintEdits($state.snapshot(base),edits,$state.snapshot(result.plan),stored?.anchors,placement&&!editorState.arrange):[];
         const plan={...$state.snapshot(base), ...(base.params.template && base.params.spots !== 'none' ? {print_spots:$state.snapshot(app.spots)} : {}),params:{...$state.snapshot(base.params),print_items:raw}};
-        return renderJob(core, core.printPlanRender(withItems(plan,raw),input,$state.snapshot(app.grains),$state.snapshot(app.tone)));
+        return renderJob(core, core.printPlanRender(withItems(plan,raw),input,$state.snapshot(app.grains),$state.snapshot(app.tone),lazyFrames ? 0 : undefined));
       };
       let edits=history.edits,r:SheetResult;
       if(immediate && result.job_id && core.printPageItems && readItems(previous)?.template===data.template && readItems(previous)?.fit_grains_around_items===data.fit_grains_around_items && JSON.stringify(readItems(previous)?.zone)===JSON.stringify(data.zone)) {
@@ -244,11 +244,11 @@
     const display = {spot_names:stored?.params.spot_names ?? 'full',spots:stored?.params.spots ?? (targetTemplate ? 'placed' : 'none'), grain_labels:stored?.params.grain_labels ?? !targetTemplate} as const;
     // Automatic pages must regain their former body as well as their text on undo.
     if (!edits.length && targetTemplate !== base.params.template) {
-      return (await app.run('Updating page layout', () => renderJob(core, core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, $state.snapshot(app.grains), $state.snapshot(app.tone))))) ?? null;
+      return (await app.run('Updating page layout', () => renderJob(core, core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, $state.snapshot(app.grains), $state.snapshot(app.tone),undefined,lazyFrames ? 0 : undefined)))) ?? null;
     }
     // Send anchors as well as edits so the engine can rematch saved band identities.
     const input = edits.length ? makePrintEdits($state.snapshot(base), edits, $state.snapshot(result.plan), stored?.anchors, placement && !editorState.arrange) : [];
-    return (await renderJob(core, core.printPlanRender({ ...$state.snapshot(base), print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items: $state.snapshot(app.project?.print_items), template: targetTemplate } } as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>))) ?? null;
+    return (await renderJob(core, core.printPlanRender({ ...$state.snapshot(base), print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items: $state.snapshot(app.project?.print_items), template: targetTemplate } } as SheetPlan, input as Parameters<typeof core.printPlanRender>[1], $state.snapshot(app.grains) as Record<string, Grain[]>, $state.snapshot(app.tone) as Record<string, ToneParams>,lazyFrames ? 0 : undefined))) ?? null;
   }
   async function restore(text: string) {
     historySeen = app.historyRevision; lastGroup = '';

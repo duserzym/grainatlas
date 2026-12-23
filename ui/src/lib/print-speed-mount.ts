@@ -15,7 +15,7 @@ export function speedQuantile(values:number[],p:number):number {
 }
 export function printSpeedMount(defaults:AreaParams):Project {
   const shape=PRINT_SPEED_SHAPE,grains:Record<string,Grain[]>={},spots:Spot[]=[];
-  let global=0,artifacts=0;
+  let global=0,artifacts=0,stageY=0;
   const areas=shape.sizes.map(([w,h],a)=>{
     const count=shape.counts[a],u=shape.scales[a],sample=`Invented ${a+1}`,area=`a${a}`;
     const cols=Math.ceil(count/6);
@@ -32,7 +32,14 @@ export function printSpeedMount(defaults:AreaParams):Project {
         area_um2:Math.PI*width*height/4,eq_diameter_um:Math.sqrt(width*height),major_um:Math.max(width,height),minor_um:Math.min(width,height),
         orientation_deg:0,mean_intensity:.6,manual:true,scale_bar_um:20,...(artifact?{artifact:'manual' as const,kept:false}:{})};
     });
-    return {id:area,uuid:id(3,a),name:sample,sample,pixel_size_nm:u*1000,stage_sign:[1,1],tiles:[],placement:null,photometric:null,area_meta:{},params:{...structuredClone(defaults),tone:neutralTone()},
+    const tileCount=[12,18,24,12,18,11][a],tileCols=Math.ceil(tileCount/2),tw=Math.ceil(w/(tileCols-.35)),th=Math.ceil(h/1.8);
+    const tiles=Array.from({length:tileCount},(_,i)=>{
+      const x=(i%tileCols)*(w-tw)/(tileCols-1)+(i%3)*.17,y=Math.floor(i/tileCols)*(h-th)+(i%4)*.13;
+      return {index:i,failed:false,prior:[x,y],pos:[x,y],x:Math.round(x),y:Math.round(y),w:tw,h:th,drift:[0,0]};
+    });
+    const refs=tiles.map(t=>({file:`invented-${a}-${t.index}`,sha256:'',pos_um:t.pos.map(v=>v*u),stage_nm:[(t.pos[0]+tw/2)*u*1000,(stageY+(t.pos[1]+th/2)*u)*1000],pixel_size_nm:u*1000,w:tw,h:th}));
+    stageY+=h*u-150;
+    return {id:area,uuid:id(3,a),name:sample,sample,pixel_size_nm:u*1000,stage_sign:[1,1],tiles:refs,placement:{tiles,pairs:[],width:w,height:h,rms_residual:0,max_residual:0},photometric:null,area_meta:{},params:{...structuredClone(defaults),tone:neutralTone()},
       mosaic:{w,h,um_per_px:u,origin_um:[0,0],tile_size:512,format:'webp',levels:[],sha256:''}};
   });
   const kept=areas.flatMap(a=>grains[a.id].filter(g=>!g.artifact).map(g=>({g,a})));

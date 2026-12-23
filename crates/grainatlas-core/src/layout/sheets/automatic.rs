@@ -206,14 +206,23 @@ fn balanced_partition(
     let initial_counts: Vec<_> = initial.iter().map(|&(a, b)| ends[b] - ends[a]).collect();
     let spread_bound = initial_counts.iter().max()? - initial_counts.iter().min()?;
     let min_count = (0.6 * total as f64 / n as f64).ceil() as usize;
+    // Feasibility depends on which exact interval widths pass the comparison,
+    // not on the numeric bisection probe. Preserve every probe/tolerance while
+    // reusing DP paths for identical admitted edge sets.
+    let mut thresholds:Vec<_>=widths.iter().flatten().copied().filter(|w|*w>0.).collect();
+    thresholds.sort_by(f64::total_cmp);thresholds.dedup_by(|a,b|*a==*b);
+    let cacheable=!widths.iter().flatten().any(|w|w.is_nan());
     let mut workspace=Vec::new();
     for spread in 0..=spread_bound {
         let lower = total.div_ceil(n).saturating_sub(spread).max(min_count);
         let upper = total / n;
         let mut best: Option<(f64, Vec<(usize, usize)>)> = None;
         for low in lower..=upper {
+            let mut admitted_cache:BTreeMap<usize,Option<Vec<(usize,usize)>>>=BTreeMap::new();
             let mut solve = |width: f64| {
-                scale_partition_range(
+                let rank=thresholds.partition_point(|&w|w<=scale*(width/scale)+1e-9);
+                if cacheable && let Some(path)=admitted_cache.get(&rank) {return path.clone();}
+                let path=scale_partition_range(
                     widths,
                     heights,
                     n,
@@ -225,7 +234,9 @@ fn balanced_partition(
                     },
                     Some((ends,low,low+spread)),
                     &mut workspace,
-                )
+                );
+                if cacheable {admitted_cache.insert(rank,path.clone());}
+                path
             };
             let hi = scale * f.width;
             if solve(hi).is_none() {
@@ -1599,7 +1610,7 @@ fn subtract(a: [f64; 4], b: [f64; 4]) -> Vec<[f64; 4]> {
 /// Mask just foreign detections, with owner boxes subtracted as an invariant.
 pub(super) fn masks(rect: [f64; 4], owners: &[&Grain], all: &[Grain]) -> Vec<[f64; 4]> {
     all.iter()
-        .filter(|g| g.is_grain() && !owners.iter().any(|v| v.id == g.id))
+        .filter(|g| g.is_grain() && intersects(rect,g.bbox_um) && !owners.iter().any(|v| v.id == g.id))
         .flat_map(|g| {
             let mut pieces = intersection(rect, g.bbox_um)
                 .into_iter()
@@ -1842,5 +1853,25 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "partition_oracle.rs"]
+mod partition_oracle;
+#[cfg(test)]
+#[test]
+fn repeated_width_thresholds_keep_original_paths() {
+    for seed in 0..180usize {
+        let len=5+seed%15;
+        let mut widths=vec![vec![0.;len];len];let mut heights=widths.clone();
+        let ends:Vec<_>=(0..len).map(|i|i*(1+seed%3)).collect();
+        for a in 0..len {for b in a+1..len {
+            widths[a][b]=((b-a)*13+(a*17+seed*31)%23) as f64;
+            heights[a][b]=((b-a)*7+(b*19+seed)%13) as f64;
+        }}
+        let n=2+seed%3;let scale=1.+(seed%7) as f64/3.;
+        let f=FitSearch {width:60.,height:100.,gap:3.,floor:0.1,pages:2,fixed:None,balance_scale:None};
+        assert_eq!(balanced_partition(&widths,&heights,&ends,n,f,scale),partition_oracle::balanced_partition(&widths,&heights,&ends,n,f,scale),"seed {seed}");
     }
 }
