@@ -56,7 +56,7 @@ export async function publishedFile(remote: Remote, path: string, signal?: Abort
   finally {
     signal?.removeEventListener('abort', abort);
     if (--active.users === 0) {
-      active.controller.abort();
+      active.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
       if (pending.get(key) === active) pending.delete(key);
     }
   }
@@ -74,7 +74,7 @@ export function registerPublishedReader(stop: () => void | Promise<unknown>): ()
 export async function clearPublishedFiles() {
   const stopping = [...readers].map(stop => Promise.resolve().then(stop));
   const active = [...pending.values()];
-  for (const job of active) job.controller.abort();
+  for (const job of active) job.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
   pending.clear();
   await Promise.allSettled([...stopping, ...active.map(job => job.promise)]);
   await imageCache.clear();

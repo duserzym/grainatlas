@@ -35,3 +35,7 @@ it('keeps focus on a replacement action or preview, without stealing it from ano
   expect(focusPrintPreview(host,elsewhere,body)).toBe(false);expect(focused).toBe('button');
   host.querySelector=()=>null;focusPrintPreview(host,body,body);expect(focused).toBe('preview');
 });
+it('names a pending sharp-image wait even when geometry and tile access are available',()=>{
+ const v={...base,result:true,screen:{stage:'Waiting for mount images…',error:'',stopped:false}};
+ expect(printPreview(v)).toMatchObject({id:'print-loading',message:'Waiting for mount images…',action:'stop-screen'});
+});

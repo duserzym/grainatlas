@@ -299,7 +299,8 @@
 
   let printDocument: PrintDocument | undefined;
   let windowsPrint = $state<{ doc: PrintDocument; source: string[]; title: string; paper: [number, number]; pages: number } | null>(null);
-  let stale = $state(false);
+  let madeWith = $state('');
+  const stale = $derived(!!madeWith && fingerprint() !== madeWith);
   let qualityCancelled = $state(false);
   const qualityState = $derived.by(() => { qualityRevision; return quality ? { running: quality.running, ready: quality.ready, next: quality.next, total: quality.total, error: quality.error } : null; });
   const fullSummary = $derived.by(()=>{qualityRevision;return quality?.summary;});
@@ -342,7 +343,7 @@
   }
   function cancelQuality() { qualityCancelled = true; quality?.stop(); qualityRevision++; }
   const itemEnginePending = $derived(app.project?.print_items !== undefined && !!sheets && !('items' in sheets));
-  const exportBlocked = $derived(itemEnginePending || openingState.busy || !!app.busy || stale || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
+  const exportBlocked = $derived(itemEnginePending || openingState.busy || !!app.busy || stale || (!!madeWith && fingerprint() !== madeWith) || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
   const unplacedCount = $derived(sheets?.plan.unplaced?.length ?? 0);
   const exportReason = $derived(openingState.busy ? 'Preparing print sheets' : itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
   function controls(): PrintControls {
@@ -368,7 +369,6 @@
       image_edits: app.project?.image_edits,
     });
   }
-  let madeWith = $state('');
   let madeControls = $state.raw<PrintControls | null>(null);
   function restoreCached() {
     const cached = printCache.take(String(app.id));
@@ -507,7 +507,7 @@
     let controller=new AbortController();
     const stop=()=>{
       if(idle!==undefined)window.cancelIdleCallback(idle);
-      clearTimeout(timer);controller.abort();
+      clearTimeout(timer);controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
     };
     const run=()=>{
       const active=controller;
@@ -546,8 +546,6 @@
   });
 
   $effect(() => {
-    const key = fingerprint();
-    stale = !!madeWith && key !== madeWith;
     if (stale || pending) quality?.stop();
 
   });
@@ -567,7 +565,11 @@
   $effect(() => {
     const key = `${style}/${sheetMode}`;
     if(key === previewMode) return;
+    const previous=previewMode;
     previewMode=key;
+    // Plain/spot sheets share their cut. Keep the sharp old result while the
+    // display refresh runs; the synchronous fingerprint blocks its exports.
+    if(sheetMode==='grains' && isSheetsStyle(style) && /^(sheets|spots)\/grains$/.test(previous))return;
     untrack(()=>{
       stopOpening(); opening.reset(); displayRequest++;
       quality?.release(); quality=null;
@@ -691,10 +693,23 @@
         const warmTask=style==='sheets' && sheetMode==='grains' ? takeWarmOpening(app,warmKey) : Promise.resolve(null);
         void warmTask.then(value=>{let active=valid();try{job.check();}catch{active=false;}if(value && !active){value.screen.release();void value.core.printTask(value.result.job_id!,'cancel').catch(()=>{});}},()=>{});
         timing.step('controls-and-warm-key');
+        const tracked = <T extends {job_id?:number}>(request: Promise<T>) => {
+          void request.then(r=>{let active=valid();try{job.check();}catch{active=false;}if(r.job_id) { if(active) jobs.add(r.job_id); else void core.printTask(r.job_id,'cancel').catch(()=>{}); }},()=>{});
+          return job.wait(request);
+        };
         let warmed:PreparedOpening|null=await job.wait(warmTask);
         timing.step('warm-join');
+        if(warmed) {warmedScreen=warmed.screen;if(warmed.result.job_id)jobs.add(warmed.result.job_id);}
+        // A clock change only replaces the frame metadata. Keep the joined
+        // cut instead of planning again, with the same timestamp as main.
+        if(warmed && warmed.result.plan.params.printed!==p.printed) {
+          const previous=warmed;
+          const retimed=await tracked(core.printPlanRender({...previous.result.plan,params:{...previous.result.plan.params,printed:p.printed}},[],app.grains,tones,0));
+          previous.screen.release();warmedScreen=null;
+          if(previous.result.job_id) {void core.printTask(previous.result.job_id,'cancel').catch(()=>{});jobs.delete(previous.result.job_id);}
+          warmed={...previous,base:{...previous.base,params:{...previous.base.params,printed:p.printed}},result:retimed};
+        }
         const warmPlan=warmed?.base;
-        if(warmed && warmed.result.plan.params.printed!==p.printed){warmed.screen.release();void core.printTask(warmed.result.job_id!,'cancel').catch(()=>{});warmed=null;}
         if(!warmed && app.project) await job.wait(core.loadProject(printProjectJson(app.project,app.spots,app.printLabels,value=>$state.snapshot(value))));
         check();
         timing.step('project-text-and-load');
@@ -710,12 +725,7 @@
             ? core.printPlanRender({...$state.snapshot(previousPlan),params:{...p},print_spots:$state.snapshot(app.spots)}, [], app.grains, tones, 0)
             : prepared ? core.printPlanRender({...prepared,params:p,meta:preparedMeta!}, [], app.grains,tones, 0)
             : core.printSheets(p, app.grains, tones, undefined, 0);
-        const tracked = <T extends {job_id?:number}>(request: Promise<T>) => {
-          void request.then(r=>{let active=valid();try{job.check();}catch{active=false;}if(r.job_id) { if(active) jobs.add(r.job_id); else void core.printTask(r.job_id,'cancel').catch(()=>{}); }},()=>{});
-          return job.wait(request);
-        };
         const r = await tracked(request); check();timing.step('engine-reply');
-        if(warmed)warmedScreen=warmed.screen;
         if (!r) return;
         if ('ownership' in r) {
           r.plan = spotDisplay(r.plan, style === 'spots' || !!p.template && p.spots !== 'none', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
@@ -1078,10 +1088,10 @@
         </label>
       {/if}
       {/if}
-      {#if whole}
+      {#if whole && !openingState.busy && !stale && !pending}
         <p class="faint small" data-testid="whole-stats">1 sheet, {whole.stats.orientation}, <b>1 mm = {whole.registration.um_per_mm} µm</b>. Source pixel {whole.stats.source_pixel_um.toFixed(2)} µm; smallest detail about {Math.round(whole.stats.smallest_detail_300_um)} µm at 300 dpi, {Math.round(whole.stats.smallest_detail_600_um)} µm at 600 dpi.</p>
       {/if}
-      {#if sheets}
+      {#if sheets && !openingState.busy && !stale && !pending}
         {@const st = fullSummary?.stats as SheetResult['stats'] ?? sheets.stats}
         {#if st.resolution?.some(p => p.low_resolution)}<p class="faint small" data-testid="low-print-dpi">Some pages are under 200 dpi at this print size.</p>{/if}
 
@@ -1187,7 +1197,7 @@
           <SpotLabelOverlay report={visibleLabelReports.find(p => p.sheet === pageIdx + 1)} paper={result.paper_mm} pixelsPerMM={PX_PER_MM} onpin={savePin} />
         {/if}
       </PanZoom>
-      <div class="pager glass" data-ui>
+      <div class="pager glass" data-ui inert={openingState.busy || stale || pending}>
         <button class="icon" aria-label="Previous page" title="Previous page" disabled={pageIdx === 0} onclick={() => pageIdx--}>‹</button>
         <span class="num">{pageIdx + 1} / {result.pages.length}</span>
         <button class="icon" aria-label="Next page" title="Next page" data-testid="next-page" disabled={pageIdx >= result.pages.length - 1} onclick={() => pageIdx++}>›</button>

@@ -169,3 +169,19 @@ it('background stripping requests full area pixels and publishes only aggregate 
   expect(screen.stripStats).toEqual({stripped:0,strip_refused:1,ready:true});expect(screen.noticesComplete(1)).toBe(true);
   expect(screen.page(0)).toBeUndefined();screen.release();
 });
+
+it('held sharp mount pictures show an explicit wait, and cancellation never becomes a screen error',async()=>{
+  vi.useFakeTimers();
+  const {core}=fixture(),result={pages:['grainatlas-band:0'],plan:{paper_mm:[100,100],um_per_mm:1,params:{},strips:[{area:'invented',bands:[{mosaic_rect_um:[0,0,10,10]}]}]}} as any;
+  let reject!:(error:unknown)=>void;
+  const crops={request:()=>({}),provider:{crop:()=>new Promise((_resolve,fail)=>{reject=fail;})}} as any;
+  const screen=new PrintScreen(core,1,()=>{},result,'',null,crops);
+  try {
+    const shown=screen.show(result.pages[0],0,1,()=>{});
+    await vi.advanceTimersByTimeAsync(151);
+    expect(screen.stage).toBe('Waiting for mount images…');
+    reject(new DOMException('Superseded crop','AbortError'));await shown;
+    screen.fail(new DOMException('Superseded page','AbortError'));expect(screen.error).toBe('');
+    screen.fail(new Error('503 invented tile'));expect(screen.error).toBe('503 invented tile');
+  }finally{screen.release();vi.useRealTimers();}
+});

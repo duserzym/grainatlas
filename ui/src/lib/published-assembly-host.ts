@@ -18,7 +18,7 @@ export function publishedAssemblyHost(post: (value: unknown, transfer?: Transfer
     pending.clear();
   });
   return (message: AssemblyMessage) => {
-    if (message.op === 'cancel') { controller.abort(); return; }
+    if (message.op === 'cancel') { controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError')); return; }
     if (message.op !== 'start') {
       const p = pending.get(message.id);
       pending.delete(message.id);

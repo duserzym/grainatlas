@@ -35,7 +35,7 @@ export async function loadPublishedAreas(
   const remote = app.remote, controller = new AbortController();
   let fullStarted = false;
   const cancel = () => {
-    controller.abort();
+    controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
     const stopFull = app.cancelPixelsLoad;
     if (fullStarted && stopFull && stopFull !== cancel) stopFull();
   };
@@ -49,7 +49,7 @@ export async function loadPublishedAreas(
   const check = () => {
     controller.signal.throwIfAborted();
     if (app.readOnly || app.remote?.atlas !== remote.atlas || app.remote?.server !== remote.server || app.remote?.projectId !== remote.projectId) {
-      controller.abort();
+      controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
       throw new Error('Published image loading stopped.');
     }
   };
@@ -107,7 +107,7 @@ export function startPublishedAreasWhenIdle(app: AppState, onArea: (area: Publis
     wait();
   } else timer = setTimeout(begin, 50);
   return () => {
-    controller.abort();
+    controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
     if (idle !== undefined) cancelIdleCallback(idle);
     if (timer !== undefined) clearTimeout(timer);
   };

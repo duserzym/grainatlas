@@ -9,7 +9,7 @@ import {neutralTone} from './bundle-tone.ts';
 import {PrintTiming,printUiWork} from './print-timings.ts';
 import {printProjectJson} from './print-project.ts';
 const layout=readFileSync(new URL('../screens/Layout.svelte',import.meta.url),'utf8');
-const start=layout.indexOf('  function fingerprint('),end=layout.indexOf('  let madeWith',start);
+const start=layout.indexOf('  function fingerprint('),end=layout.indexOf('  let madeControls',start);
 const source=ts.transpileModule(layout.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
 function fingerprinter(app) {
  return new Function('app','printFingerprint','revision','publishedPrintTones',`const isSheetsStyle=s=>s==='sheets'||s==='spots',pickRows=[];const controls=()=>({style:'sheets',sheetMode:'grains',sheet:{spots:'placed'}});${source}return fingerprint;`)(app,printFingerprint,revision,publishedPrintTones);

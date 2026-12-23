@@ -87,7 +87,7 @@ async function assembleTiles(
         return { bytes };
       } catch (error) {
         failure ??= error;
-        controller.abort();
+        controller.abort(error);
         return { error };
       } finally {
         fetching--;
@@ -112,7 +112,7 @@ async function assembleTiles(
         } catch (error) {
           bmp?.close();
           failure ??= error;
-          controller.abort();
+          controller.abort(error);
           return { error };
         }
       })());
@@ -157,7 +157,7 @@ async function assembleTiles(
   } catch (error) {
     throw failure ?? error;
   } finally {
-    controller.abort();
+    controller.abort(new DOMException('Assembly finished', 'AbortError'));
     await Promise.all([
       ...ahead.values(),
       ...Array.from(decoded.values(), async pending => {

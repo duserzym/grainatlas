@@ -14,11 +14,16 @@ export function revision(value: object | null | undefined): number {
   if (!id) { id = ++serial; identities.set(value, id); }
   return id;
 }
+/** Canonical keys compare JSON values, not insertion order from different transports. */
+export function printKey(value: unknown): string {
+  return JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+}
 export function printFingerprint(inputs: {
   identity: unknown; controls: unknown; areas: unknown; tone: unknown;
   grains: Record<string, object | undefined>; spots?: object; labels?: object; edits: unknown; image_edits?: unknown;
 }): string {
-  return JSON.stringify([inputs.identity, inputs.controls, inputs.areas, inputs.tone,
+  return printKey([inputs.identity, inputs.controls, inputs.areas, inputs.tone,
     Object.keys(inputs.grains).sort().map(id => [id, revision(inputs.grains[id])]),
     revision(inputs.spots), revision(inputs.labels), inputs.edits, inputs.image_edits]);
 }
@@ -34,6 +39,7 @@ export class PrintLRU<T> {
   constructor(limit = 2, budget = 96 * 1024 * 1024, dispose: (value: T) => void = () => {}) {
     this.limit = limit; this.budget = budget; this.dispose = dispose;
   }
+  has(key: string): boolean { return this.entries.has(key); }
   take(key: string): T | undefined {
     const entry = this.entries.get(key);
     if (!entry) return;

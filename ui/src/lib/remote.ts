@@ -137,7 +137,7 @@ export async function openFromServer(serverIn: string, projectId: string, spot: 
   const epoch = mountSession();
   const at: Pick<Remote, 'server' | 'projectId' | 'token' | 'access' | 'version'> = { server, projectId, token, access };
   const controller = new AbortController();
-  const cancel = () => controller.abort(new Error('cancelled'));
+  const cancel = () => controller.abort(new DOMException('Published load cancelled', 'AbortError'));
   app.cancelTask = cancel;
   let r: { atlas: AtlasJson; project: Project } | undefined;
   try {

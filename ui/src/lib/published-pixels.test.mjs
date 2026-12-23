@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
-import { loadPublishedPixels } from './published-pixels.ts';
+import { loadPublishedPixels, requirePublishedAreas } from './published-pixels.ts';
 import { publishedAssemblyHost } from './published-assembly-host.ts';
 import { neutralTone } from './bundle-tone.ts';
 
@@ -490,4 +490,13 @@ test('an explicit full export demand survives cancellation of idle work it joine
   idle.abort();network.release();
   assert.equal(await exported,true);await background;
   assert.ok(app.bundle.a);assert.ok(app.bundle.b);
+});
+
+
+test('foreground image cancellation remains AbortError rather than becoming an error alert',async t=>{
+  const {app}=setup(t,2),network=heldNetwork(t,2);
+  const loading=requirePublishedAreas(app,['a']);
+  const rejected=assert.rejects(loading,{name:'AbortError'});
+  await network.started;app.cancelPixelsLoad();await rejected;network.release();
+  assert.equal(app.pixelsLoad.error,'Stopped.');
 });

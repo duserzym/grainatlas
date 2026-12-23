@@ -141,8 +141,8 @@ export function startLayout(value: { recentWidth?: number; tileSize?: string; st
 /** Only the connect and idle intervals are bounded; a progressing transfer has no total deadline. */
 export async function readResponse(url: string, init: RequestInit = {}): Promise<Response> {
   const controller = new AbortController();
-  let timer = setTimeout(() => controller.abort(), 8000);
-  const reset = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), 15000); };
+  let timer = setTimeout(() => controller.abort(new DOMException('Database connection timed out', 'TimeoutError')), 8000);
+  const reset = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(new DOMException('Database transfer stalled', 'TimeoutError')), 15000); };
   const started = performance.now();
   try {
     const r = await serverFetch(url, { ...init, signal: controller.signal });

@@ -1,3 +1,4 @@
+import {isCancellation} from './cancellation';
 import { untrack } from 'svelte';
 import { toneWork } from './tone-work';
 import { readProjectTone, projectToneUI, displayTone, hasDisplayTone, toneApplication, toneOutliers, type ToneScope, type ProjectToneState } from './project-tone';
@@ -331,7 +332,9 @@ class AppState {
   tool = $state<Tool>('select');
   diameter = $state(25);
   busy = $state<{ label: string; progress: Progress | null } | null>(null);
-  error = $state<string | null>(null);
+  private _error = $state<string | null>(null);
+  get error() { return this._error; }
+  set error(value: string | null) { if (!isCancellation(value)) this._error = value; }
   private noticeText = $state<string | null>(null);
   noticeAction = $state<{ label: string; run: () => void } | null>(null);
   /** Set while this tab's project or draft cannot be written to the app's storage (storage-failure.ts). */
@@ -571,7 +574,7 @@ class AppState {
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (msg !== 'cancelled') this.error = msg;
+      if (!isCancellation(e)) this.error = msg;
       return undefined;
     } finally {
       this.busy = null;

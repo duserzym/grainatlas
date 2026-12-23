@@ -61,10 +61,10 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
   const sameProject = () => app.remote?.atlas === remote.atlas && app.remote?.server === remote.server && app.remote?.projectId === remote.projectId && !app.readOnly;
   function check() {
     controller.signal.throwIfAborted();
-    if (!sameProject()) { controller.abort(); throw new Error('Published image loading stopped.'); }
+    if (!sameProject()) { controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError')); throw new Error('Published image loading stopped.'); }
   }
   let cancelled=false;
-  const cancel = () => {cancelled=true;controller.abort();};
+  const cancel = () => {cancelled=true;controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));};
   app.cancelPixelsLoad = cancel;
   const tile = remote.atlas.tile_size;
   const areas = [...remote.atlas.areas].filter(a => !areaIds || areaIds.includes(a.id)).sort((a, b) => Number(b.id === app.areaId) - Number(a.id === app.areaId));
@@ -172,7 +172,7 @@ export function loadPublishedPixels(app: AppState, onArea?: FullAreaReady, areaI
       }
       return false;
     } finally {
-      controller.abort();
+      controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
     }
   })().finally(() => {
     unregister();
@@ -217,7 +217,11 @@ export async function requirePublishedAreas(app: AppState, ids: readonly string[
     if (interactive && foreground.get(app) === 1 && pending && !pending.foreground && (!pending.areas || missing.some(id => !pending.areas!.includes(id)))) {
       pending.cancel(); await pending.promise;
     }
-    if (!await loadPublishedPixels(app, undefined, missing,signal)) throw new Error(app.pixelsLoad?.error ?? 'Published images could not be loaded.');
+    if (!await loadPublishedPixels(app, undefined, missing,signal)) {
+      signal?.throwIfAborted();
+      if (app.pixelsLoad?.error === 'Stopped.') throw new DOMException('Published image loading cancelled', 'AbortError');
+      throw new Error(app.pixelsLoad?.error ?? 'Published images could not be loaded.');
+    }
     signal?.throwIfAborted();
   } finally {
     signal?.removeEventListener('abort', stop);

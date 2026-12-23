@@ -1,3 +1,4 @@
+import {isCancellation} from './cancellation';
 /** One attempt per input state; all preflight awaits belong to the same job. */
 export class PrintOpening {
   busy = false;
@@ -27,7 +28,7 @@ export class PrintOpening {
       wait: async <T>(task: Promise<T>) => { const value = await Promise.race([task, aborted]); check(); return value; } };
     this.changed();
     this.task = Promise.resolve().then(() => { check(); return work(job); }).catch(error => {
-      if (this.token === token && String(error?.message ?? error) !== 'cancelled') this.error = String(error?.message ?? error);
+      if (this.token === token && !isCancellation(error)) this.error = String(error?.message ?? error);
     }).finally(() => { this.busy = false; this.task = null; this.abort = null; this.changed(); });
     return this.task;
   }

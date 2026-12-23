@@ -57,7 +57,7 @@
     const start=()=>{void requirePublishedAreas(state,[id],controller.signal).catch(error=>{if(!controller.signal.aborted)state.error=String(error);});};
     const idle='requestIdleCallback' in window ? window.requestIdleCallback(start) : undefined;
     const timer=idle===undefined ? setTimeout(start,100) : undefined;
-    return ()=>{if(idle!==undefined)window.cancelIdleCallback(idle);clearTimeout(timer);controller.abort();};
+    return ()=>{if(idle!==undefined)window.cancelIdleCallback(idle);clearTimeout(timer);controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));};
   });
   const published = $derived(!!app.remote);
   let waitingTone = $state(neutralTone());

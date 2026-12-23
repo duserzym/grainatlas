@@ -55,7 +55,7 @@ test('cancel does not restart, retry works, and leaving discards an in-flight re
 test('record-only planning finishes while full-resolution images are still loading',async({page})=>{
   await mockServer(page);await instrument(page);
   let release!:()=>void;const held=new Promise<void>(resolve=>release=resolve);
-  await page.route('**/pyramid/**/0/*.webp',async route=>{await held;await route.fallback();});
+  await page.route('**/pyramid/**/*.webp',async route=>{await held;await route.fallback();});
   await enter(page);await expect(page.getByTestId('print-loading')).toContainText('Waiting for mount images');
   await expect(page.getByTestId('sheet-stats')).toBeVisible();
   expect(await page.evaluate(()=>(window as any).__openingCalls)).toBe(1);

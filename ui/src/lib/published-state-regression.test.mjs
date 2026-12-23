@@ -17,7 +17,7 @@ const {preparationKey}=await import('./print-ahead.ts');
 const {appStorage}=await import('./app-storage.ts');
 const {revision,printFingerprint}=await import('./print-cache.ts');
 const layoutSource=readFileSync(new URL('../screens/Layout.svelte',import.meta.url),'utf8');
-const fingerprintSource=layoutSource.slice(layoutSource.indexOf('  function fingerprint('),layoutSource.indexOf("  let madeWith ="));
+const fingerprintSource=layoutSource.slice(layoutSource.indexOf('  function fingerprint('),layoutSource.indexOf("  let madeControls ="));
 const layoutKey=new Function('app','revision','printFingerprint','publishedPrintTones',ts.transpileModule(`const controls=()=>({style:'sheets',sheetMode:'grains',params:{area_ids:[]},sheet:{spots:'none'}}),isSheetsStyle=()=>true,pickRows=[];${fingerprintSource};return fingerprint();`,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText);
 const appSource=readFileSync(new URL('../App.svelte',import.meta.url),'utf8');
 const processingStart=appSource.indexOf('  $effect(() => {\n    if (app.loadingProject || app.readOnly) return;');

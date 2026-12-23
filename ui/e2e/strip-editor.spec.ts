@@ -210,10 +210,9 @@ test('drag changes only paper position; arrow keys nudge exactly and remaking re
   await remakeSheets(page, false);
   expect(sameBand(await registration(page), band).sheet_rect_mm).toEqual(shifted.sheet_rect_mm);
   const savedEdits = JSON.parse(await saveProject(page)).print_sheets;
-  // Saving also offers the database; decline it to reach the page again.
-  const offer = page.getByRole('dialog', { name: 'Sync to database' });
-  await offer.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(offer).toHaveCount(0);
+  // Print recipes are local presentation; saving unchanged published pixels
+  // must not offer to publish new images. Main's offer was false pixel dirtiness.
+  await expect(page.getByRole('dialog', { name: 'Sync to database' })).toHaveCount(0);
   await page.getByTestId('sheet-scale').fill('5');
   // Hand-edited pages keep their scale, so the picture itself may stay the same.
   await page.getByTestId('sheets').click(); await renderFinished(page);

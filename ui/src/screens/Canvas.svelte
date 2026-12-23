@@ -208,7 +208,7 @@
       await work();
     } catch(error) {app.error=String(error);}
   }
-  function activateTool(tool: Tool) { clearOutlineProblem(); if (tool !== app.tool) { cancelAddPreview(); spotAfterGrain = null; } hoverFrame.clear(); dragFrame.clear(); vertexDrag = null; cursorScreen = null; snapHint = null; lastHover = null; imageTool = null; app.tool = tool; if (!ro && areaId && ['grain-brush','grain-outline','grain-split','grain-add'].includes(tool) && !(tool==='grain-add' && addPixelsUnavailable)) void canvasPixels([areaId]).catch(error=>{app.error=String(error);}); }
+  function activateTool(tool: Tool) { clearOutlineProblem(); if (tool !== app.tool) { cancelAddPreview(); spotAfterGrain = null; } hoverFrame.clear(); dragFrame.clear(); vertexDrag = null; cursorScreen = null; snapHint = null; lastHover = null; imageTool = null; app.tool = tool; if (!ro && areaId && ['grain-brush','grain-outline','grain-split'].includes(tool)) void canvasPixels([areaId]).catch(error=>{app.error=String(error);}); }
   function editOutline() {
     if (ro || app.busy) return;
     if (app.tool === 'grain-add' && addPreview.grain) return; // Its corners are already editable.
@@ -801,9 +801,12 @@
     addPreview = previewTransition(addPreview, { type: 'begin', source });
     const revision = addPreview.revision;
     try {
-      if(app.remote && (source.kind!=='draw' || !addPixelsUnavailable)) {await canvasPixels([id]);if(areaId!==id || app.tool!=='grain-add' || revision!==addPreview.revision)return;}
+      // Draw can produce exact detached geometry without a resident mosaic.
+      // Keep that click-time choice across asynchronous image arrival.
+      const pixels = !addNeedsPixels;
+      if(app.remote && source.kind!=='draw') {await canvasPixels([id]);if(areaId!==id || app.tool!=='grain-add' || revision!==addPreview.revision)return;}
       const geometry = await detectGrainPreview(core, id, source, segParams ? $state.snapshot(segParams) as SegmentParams : null,
-        addSensitivity, !addNeedsPixels, { margin_um: app.settings.outline_margin_um, smooth: app.settings.outline_smooth }, Math.max(3, 10 * k));
+        addSensitivity, source.kind==='draw' ? pixels : !addNeedsPixels, { margin_um: app.settings.outline_margin_um, smooth: app.settings.outline_smooth }, Math.max(3, 10 * k));
       if (current() !== state || areaId !== id || app.project?.uuid !== project || ro || isViewer || app.tool !== 'grain-add') return;
       const grain = geometry ? namedNewGrain(geometry, detections, sample, patternFor(id)) : null;
       addPreview = previewTransition(addPreview, { type: 'result', revision, grain,
@@ -1769,8 +1772,9 @@
     try {
       const g = grainForCut(grains, path, selGrains);
       if (!g) { outlineProblem('Draw the cut all the way across the grain.', 'Start outside one edge and finish outside the opposite edge. Hold Shift for a straight cut; Esc cancels.'); return; }
-      const before=detections;await canvasPixels([id]);if(id!==areaId || before!==detections)throw new Error('The grains changed while loading. Draw the cut again.');
-      const parts = noPixels
+      const geometryOnly=noPixels || path.length===2;
+      const before=detections;if(!geometryOnly)await canvasPixels([id]);if(id!==areaId || before!==detections)throw new Error('The grains changed while loading. Draw the cut again.');
+      const parts = geometryOnly
         ? splitPolygon(g.polygon_um, path).map(p => polygonGrain(p, $state.snapshot(g) as Grain))
         : await app.run('Splitting grain', () => core!.splitGrain(id, $state.snapshot(g) as Grain, path));
       if (!parts || parts.length < 2) { outlineProblem('Draw the cut all the way across the grain.', 'Start outside one edge and finish outside the opposite edge. Hold Shift for a straight cut; Esc cancels.'); return; }
@@ -2018,7 +2022,7 @@
       lastHover = { ...lastHover, ev: e as unknown as MouseEvent };
       hoverFrame.push(lastHover);
     }
-    if (splitStroke && e.key === 'Shift') splitStroke.straight = e.type === 'keydown';
+    if (splitStroke && e.key === 'Shift') { dragFrame.flush(); splitStroke.straight = e.type === 'keydown'; }
   }
   function toolShortcut(key: string): boolean {
     const tools: Record<string, Tool> = { v: 'select', s: 'spot', l: 'line', r: 'raster', m: 'measure', t: 'label', d: 'delete', g: 'grain-add', k: 'grain-split', o: 'grain-outline', b: 'grain-brush' };

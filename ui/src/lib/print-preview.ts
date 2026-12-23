@@ -27,7 +27,7 @@ export function printPreview(v: PreviewInput): PreviewNotice | null {
   if(v.opening.stopped) return {id:'print-stopped',message:'Sheet preview paused.',action:'retry-opening',label:'Resume preview'};
   if(v.result && v.screen?.error) return {id:'print-opening-error',message:v.screen.error,action:'retry-screen',label:'Try again',alert:true};
   if(v.result && v.screen?.stopped) return {id:'print-preview-stopped',message:'Sheet preview paused.',action:'retry-screen',label:'Resume preview'};
-  if(v.result && v.screen?.stage) return {id:'print-screen-progress',message:v.screen.stage,action:'stop-screen',label:'Cancel'};
+  if(v.result && v.screen?.stage) return {id:v.screen.stage==='Waiting for mount images…'?'print-loading':'print-screen-progress',message:v.screen.stage,action:'stop-screen',label:'Cancel'};
   if(!v.result) return {id:'print-empty',message:v.readOnly?'Preview print sheets for this read-only project.':'Ready to make print sheets.',action:'retry-opening',label:'Make print sheets'};
   return null;
 }

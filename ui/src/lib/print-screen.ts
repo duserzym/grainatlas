@@ -1,3 +1,4 @@
+import {isCancellation} from './cancellation';
 import type { Core } from './core/core';
 import type { PrintScreenSource } from './print-crops';
 import type { ItemSpotPage, SheetResult } from './core/types';
@@ -132,7 +133,7 @@ export class PrintScreen {
       items:result.items?.map((items,i)=>this.page(i)?.items ?? items),
       plan:{...result.plan, ...(result.plan.item_context ? {item_context:{...result.plan.item_context,spot_pages:[...spotPages.values()].sort((a,b)=>a.sheet-b.sheet)}} : {})}};
   }
-  fail(error:unknown) {if(!this.disposed){this.error=error instanceof Error?error.message:String(error);this.notify();}}
+  fail(error:unknown) {if(!this.disposed && !isCancellation(error)){this.error=error instanceof Error?error.message:String(error);this.notify();}}
   updateItems(result: SheetResult) {
     for(const [index,cached] of [...this.sheets]) {
       const page=result.items?.find(p=>p.sheet===index+1);
@@ -242,7 +243,7 @@ export class PrintScreen {
   /** Deferred thumbnails resolve their own frame, at thumbnail density only. */
   async pictures(svg: string) { await this.ready(svg,640); }
   stop(stopped = false) { this.token++; this.cancelEpoch++; this.stage = ''; this.stopped = stopped; this.notify(); }
-  release() { this.disposed = true; this.controller.abort(); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.noticePages.clear(); this.noticeReports.clear(); this.noticeSpots.clear(); this.noticeCosts.clear(); this.noticeBytes=0; this.stripNotices.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
+  release() { this.disposed = true; this.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError')); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.noticePages.clear(); this.noticeReports.clear(); this.noticeSpots.clear(); this.noticeCosts.clear(); this.noticeBytes=0; this.stripNotices.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
   async show(svg: string, page: number, total: number, update: (value: ScreenSheet) => void) {
     const token = ++this.token;
     const current = () => !this.disposed && token === this.token;
@@ -250,11 +251,11 @@ export class PrintScreen {
     this.stopped = false; this.error = '';
     const cached = this.sheets.get(page);
     if (cached) { this.stage=''; update(cached); if(hadStatus)this.notify(); return; }
-    const timer = setTimeout(()=>{if(current()){this.stage=`Preparing sheet ${page+1} of ${total}`;this.notify();}},150);
+    const timer = setTimeout(()=>{if(current()){this.stage=this.crops && !this.sharpReady(page) ? 'Waiting for mount images…' : `Preparing sheet ${page+1} of ${total}`;this.notify();}},150);
     try {
       const value=await this.loadPage(svg,page);
       if(current())update(value);
-    } catch(error) { if(current()) this.error=error instanceof Error ? error.message : String(error); }
+    } catch(error) { if(current() && !isCancellation(error)) this.error=error instanceof Error ? error.message : String(error); }
     finally { clearTimeout(timer); if(current()){this.stage='';this.notify();} }
   }
 }

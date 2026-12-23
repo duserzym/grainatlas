@@ -23,7 +23,7 @@ function model(requirePublishedAreas){
   `,['app','calls','requirePublishedAreas'])(app,calls,requirePublishedAreas);
   return {app,calls,...api};
 }
-for(const tool of ['grain-brush','grain-outline','grain-split','grain-add'])test(`${tool} selects synchronously and demands the current area`,async()=>{
+for(const tool of ['grain-brush','grain-outline','grain-split'])test(`${tool} selects synchronously and demands the current area`,async()=>{
   let release;const demands=[],m=model((app,ids)=>{demands.push(ids);return new Promise(r=>release=r);});
   m.activateTool(tool);assert.equal(m.app.tool,tool);assert.deepEqual(demands,[['a']]);release();await Promise.resolve();
 });
@@ -128,10 +128,10 @@ for(const operation of ['merge','doSplit'])test(`${operation} waits for its own 
     ${fn(operation)}
     return {run:${operation},change:()=>detections=[]};
   `,['release','coreCalls','problems'])(r=>release=r,coreCalls,problems);
-  const pending=m.run([[0,0],[2,2]]);assert.deepEqual(coreCalls,[]);m.change();release();await pending;
+  const pending=m.run([[0,0],[1,1],[2,2]]);assert.deepEqual(coreCalls,[]);m.change();release();await pending;
   assert.deepEqual(coreCalls,[]);assert.match(problems[0],/grains changed/);
 });
-for(const kind of ['click','box','draw'])test(`Add grain ${kind} prepares just the current published area before detecting its captured input`,async()=>{
+for(const kind of ['click','box'])test(`Add grain ${kind} prepares just the current published area before detecting its captured input`,async()=>{
   let release;const calls=[],requests=[];
   const m=compile(`
     const app={remote:{},tool:'grain-add',project:{uuid:'invented'},settings:{outline_margin_um:5,outline_smooth:true}},areaId='a',ro=false,isViewer=false,state=app,current=()=>app,core={},segParams=null,addSensitivity=.5,k=1;

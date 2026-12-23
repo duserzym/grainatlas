@@ -1,3 +1,4 @@
+import {isCancellation} from './cancellation';
 import type { Core } from './core/core';
 import type { PrintRegistration, SheetStats, WholeResult, Progress } from './core/types';
 
@@ -48,7 +49,7 @@ export class PrintQuality {
         this.ready = true;
         this.changed();
       }
-    } catch (error) { this.error = error instanceof Error ? error : new Error(String(error)); this.changed(); throw error; }
+    } catch (error) { if (!isCancellation(error)) this.error = error instanceof Error ? error : new Error(String(error)); this.changed(); throw error; }
   }
   async wait(progress: (p: Progress) => void, cancelled: () => boolean) {
     const report = () => progress({ stage: `Preparing print quality: page ${Math.min(this.next + 1, this.total)} of ${this.total}`, fraction: this.next / this.total });

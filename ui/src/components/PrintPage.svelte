@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {isCancellation} from '../lib/cancellation';
   import {onDestroy} from 'svelte';
   import { bindScreenImages } from '../lib/print-screen-images';
   import { screenPage } from '../lib/print-page-urls';
@@ -31,10 +32,10 @@
         const style=document.createElement('style');style.textContent=':host{display:block}img{width:100%;height:100%;display:block}';
         root.replaceChildren(style,image);releaseMounted();releaseMounted=()=>{};ready=true;
       })().catch(error=>{
-        if(cancelled)return;
+        if(cancelled || isCancellation(error))return;
         const notice=document.createElement('p');notice.setAttribute('role','alert');notice.textContent=`Print page could not load: ${error instanceof Error ? error.message : String(error)}`;root.append(notice);
       });
-      return ()=>{cancelled=true;controller.abort();};
+      return ()=>{cancelled=true;controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));};
     }
     // Build offscreen. The last decoded page stays mounted until this entire
     // replacement is ready, including images, labels and fonts.
@@ -80,7 +81,7 @@
   });
 </script>
 {#if entry || alt}
-  <div bind:this={host} data-print-ready={ready} class={className} role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>
+  <div {...{alt}} bind:this={host} data-print-ready={ready} class={className} role={alt ? 'img' : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>
 {:else}
   <img {src} {width} {height} {alt} data-print-ready={ready} onload={()=>ready=true} aria-hidden={alt ? undefined : true} class={className} {...attributes} />
 {/if}

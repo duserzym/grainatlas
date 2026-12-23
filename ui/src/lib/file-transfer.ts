@@ -54,7 +54,7 @@ export async function downloadFile(url: string, init: RequestInit, signal: Abort
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      controller.abort();
+      controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
     }
     await wait(1000 * 2 ** attempt);
   }

@@ -263,3 +263,41 @@ test('a Make click during opening retains the last sharp result and restarts wit
  assert.equal(plans,2);assert.equal(loads,2);assert.equal(screen.result.pages.length,2);assert.equal(screen.opening.error,'');assert.equal(writes,0);assert.equal(app.error,null);
  assert.ok(cancelled.some(([id,action])=>id===21&&action==='cancel'),'obsolete job released');
 });
+
+test('real foreground action joins the idle plan once across property order and minute changes',async()=>{
+ const {defaultPrintSheet,printFileParams}=await import('./print-defaults.ts');
+ const {preparationKey,warmPrintOpening}=await import('./print-ahead.ts');
+ const {printProject}=await import('./print-project.ts');
+ const {publishedPrintTones}=await import('./published-print.ts');
+ const {project}=printBrowserFixture();delete project.print_sheets;delete project.print_items;
+ let calls=0,renders=0;
+ const core={printPlanRender:async plan=>{renders++;return {...result,job_id:192,plan};},loadProject:async()=>{},printSheets:async()=>{calls++;throw Error('Duplicate foreground planning');},printTask:async()=>new Uint8Array()};
+ const app={id:912,busy:null,core:Promise.resolve(core),project,readOnly:false,grains:project.grainatlas_ui.grains,spots:[],printLabels:{size_mm:'auto',pins:{}},tone:{},live:{}};
+ const params=defaultPrintSheet(project),p=printFileParams(params,project.package.name);
+ const result={job_id:191,ownership:{},plan:{params:{...p,printed:'2000-01-01 00:00 UTC'},meta:{},strips:[],sheet_bodies:[]},pages:['<svg/>'],registration:{},stats:{}};
+ const key=preparationKey(printProject(project,app.spots,app.printLabels),Object.fromEntries(Object.entries(p).reverse()),app.grains,publishedPrintTones(app));
+ const warm=warmPrintOpening(app,key,async()=>{calls++;return {core,base:result.plan,result,screen:{release(){}}};});
+ const layout=createLayout(app,params);await Promise.all([warm,layout.generateSheets(),layout.generateSheets()]);
+ assert.equal(layout.opening.error,'');assert.ok(layout.result);assert.equal(calls,1);
+ assert.notEqual(layout.result.plan.params.printed,'2000-01-01 00:00 UTC');
+ assert.equal(renders,1,'only the old timestamp frame is rebound; planning is not repeated');
+});
+
+test('cancelling a timestamp-only warm refresh releases both the owned screen and its late job',async()=>{
+ const {defaultPrintSheet,printFileParams}=await import('./print-defaults.ts');
+ const {preparationKey,warmPrintOpening}=await import('./print-ahead.ts');
+ const {printProject}=await import('./print-project.ts');
+ const {publishedPrintTones}=await import('./published-print.ts');
+ const {project}=printBrowserFixture();delete project.print_sheets;delete project.print_items;
+ let finish,started,releases=0;const began=new Promise(resolve=>started=resolve),cancelled=[];
+ const core={printPlanRender:async()=>{started();return new Promise(resolve=>finish=resolve);},printTask:async(job,action)=>{if(action==='cancel')cancelled.push(job);return new Uint8Array();}};
+ const app={id:913,busy:null,core:Promise.resolve(core),project,readOnly:false,grains:project.grainatlas_ui.grains,spots:[],printLabels:{size_mm:'auto',pins:{}},tone:{},live:{}};
+ const params=defaultPrintSheet(project),p=printFileParams(params,project.package.name);
+ const result={job_id:193,ownership:{},plan:{params:{...p,printed:'2000-01-01 00:00 UTC'},meta:{},strips:[],sheet_bodies:[]},pages:['<svg/>'],registration:{},stats:{}};
+ const key=preparationKey(printProject(project,app.spots,app.printLabels),p,app.grains,publishedPrintTones(app));
+ await warmPrintOpening(app,key,async()=>({core,base:result.plan,result,screen:{release(){releases++;}}}));
+ const layout=createLayout(app,params),pending=layout.generateSheets();await began;layout.cancel();await pending;
+ assert.equal(releases,1);assert.ok(cancelled.includes(193));
+ finish({...result,job_id:194});await new Promise(resolve=>setImmediate(resolve));
+ assert.ok(cancelled.includes(194));assert.equal(layout.result,undefined);assert.equal(layout.opening.error,'');
+});

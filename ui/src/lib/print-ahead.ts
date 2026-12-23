@@ -1,10 +1,10 @@
 import type {Core} from './core/core';
 import type {Grain,Project,SheetParams,SheetPlan,ToneParams} from './core/types';
-import {revision} from './print-cache';
+import {revision,printKey} from './print-cache';
 export const PREPARED_PLAN_BUDGET=8*1024*1024;
 export function preparationKey(project:Project,params:SheetParams,grains:Record<string,Grain[]>,tone:Record<string,ToneParams>) {
   const {printed:_printed,...p}=params;
-  return JSON.stringify([project.uuid,project.areas,project.sample_metadata,project.print_items,project.print_sheets,project.image_edits,
+  return printKey([project.uuid,project.areas,project.sample_metadata,project.print_items,project.print_sheets,project.image_edits,
     p,tone,Object.keys(grains).sort().map(id=>[id,revision(grains[id])]),project.grainatlas_ui]);
 }
 /** One isolated planning worker; terminate stale work rather than queue it on
@@ -70,7 +70,7 @@ export async function takeWarmOpening(owner:object,key:string):Promise<PreparedO
 }
 export function cancelWarmOpening(owner:object,force=false) {
   const ticket=warming.get(owner);if(!ticket || ticket.claimed && !force)return;
-  warming.delete(owner);ticket.controller.abort();
+  warming.delete(owner);ticket.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));
   if(ticket.value)releaseOpening(ticket.value);
 }
 export function warmOpeningMatches(owner:object,key:string) {return warming.get(owner)?.key===key;}

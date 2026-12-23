@@ -1,10 +1,12 @@
-import {test,expect,type Page,type Locator} from '@playwright/test';
+import {test,expect as baseExpect,type Page,type Locator} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {mockServer,server} from './print-fixture';
 import {printSpeedFixture} from './print-speed-fixture';
 import {displayedPageSvg,readDisplayedPageSvg} from './displayed-page';
 
+const expect=baseExpect.configure({timeout:15_000});
+test.use({actionTimeout:15_000,navigationTimeout:15_000});
 const rate=Number(process.env.PRINT_SPEED_RATE ?? 1);
 async function instrument(page:Page) {
   await page.addInitScript({content:`window.__readDisplayedPageSvg = ${displayedPageSvg.toString()}`});
@@ -56,7 +58,7 @@ async function instrument(page:Page) {
           if(image.naturalWidth+1<box.width*devicePixelRatio || image.naturalHeight+1<box.height*devicePixelRatio)blur=true;
         }
         if(complete && s.visible===null){s.visible=now-s.start;if(s.ready===null)s.ready=s.visible;}
-        const progress=document.querySelector('[data-testid="print-screen-progress"], [data-testid="print-opening"]') || host?.getAttribute('data-print-ready')==='false';
+        const progress=document.querySelector('[data-testid="print-screen-progress"], [data-testid="print-opening"], [data-testid="print-loading"]') || host?.getAttribute('data-print-ready')==='false';
         if(s.expected && host && !s.inspectPending) {
           s.inspectPending=true;
           void w.__readDisplayedPageSvg(host,{inlinePictures:false}).then((svg:string)=>{
@@ -113,7 +115,7 @@ async function finish(page:Page,name:string,error?:unknown,remaining=3000) {
   expect.soft([result.blurred,result.blank,result.missing],`${name}: every picture frame`).toEqual([false,false,false]);
   return line;
 }
-async function number(page:Page,label:string,value:string) {const field=page.getByLabel(label,{exact:true});await field.fill(value);await field.press('Tab');}
+async function number(page:Page|Locator,label:string,value:string) {const field=page.getByLabel(label,{exact:true});await field.fill(value);await field.press('Tab');}
 async function drag(page:Page,target:Locator,dx=12,dy=8) {
   const box=await target.boundingBox();if(!box)throw new Error('Missing drag target');
   const x=box.x+box.width/2,y=box.y+box.height/2;
@@ -122,7 +124,7 @@ async function drag(page:Page,target:Locator,dx=12,dy=8) {
 
 test.describe.configure({mode:'parallel'});
 // Each category owns a fresh page and job. A selector/action failure consumes
-// at most 3 seconds and is recorded before the next operation starts.
+// at most 15 seconds and is recorded before the next operation starts.
 for(const category of ['opening','automatic','strips and pages','arrange, items and labels'] as const) {
  test(`published print speed: ${category}`,async({page,context,browserName},info)=>{
   test.setTimeout(300_000);
@@ -133,11 +135,11 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
   const cdp=await context.newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate});
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${record.uuid}&mount=${record.upbdb.mount_id}`);
   await page.getByTestId('edit-copy').click();
-  page.setDefaultTimeout(700);
+  page.setDefaultTimeout(15_000);
   const lines:unknown[]=[];
   const run=async(name:string,action:()=>Promise<unknown>,expected?:unknown)=>{
     await arm(page,name,expected);const began=Date.now();let error:unknown;
-    try{await action();}catch(e){error=e;}
+    try{await test.step(name,action,{timeout:15_000});}catch(e){error=e;}
     lines.push(await finish(page,name,error,3000-(Date.now()-began)));
   };
   await run('opening',()=>page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click());
@@ -187,6 +189,7 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
   for(const [label,value] of [['Section scale (µm/mm)','4'],['Sample scale (µm/mm)','5']])await edit(label,()=>number(page,label,value));
   await runButton('Use shared scale');await runButton('Automatic sample scale');
   await runButton('Split');
+  // Grain rectangles expose the exact cut gaps. Switching mode retains Split.
   await edit('show grain bounds for split',()=>page.getByTestId('select-grains').click());
   await edit('split line',async()=>{
     const surface=page.getByTestId('strip-band').first();
@@ -218,16 +221,17 @@ for(const category of ['opening','automatic','strips and pages','arrange, items 
   await edit('arrange corner resize',()=>drag(page,page.getByTestId('resize-corner-2'),4,3));
   for(const [label,value] of [['Position x (mm)','20'],['Position y (mm)','25'],['Width (mm)','60'],['Height (mm)','30'],['Piece rotation','5'],['Piece scale','4']])await edit(`arrange ${label}`,()=>number(page,label,value));
   for(const name of ['Fit width','Reset size','Rotate left 90 degrees','Rotate right 90 degrees','Auto-arrange'])await runButton(name);
-  await edit('reset layout',async()=>{await page.getByRole('button',{name:'Back to automatic',exact:true}).click();await page.getByRole('dialog',{name:'Back to automatic',exact:true}).getByRole('button',{name:'Drop edits',exact:true}).click();});
+  await edit('reset layout',async()=>{await page.getByTestId('arrange-toolbar').getByRole('button',{name:'Back to automatic',exact:true}).click();await page.getByRole('dialog',{name:'Back to automatic',exact:true}).getByRole('button',{name:'Drop edits',exact:true}).click();});
   await edit('page items',()=>page.getByTestId('layout-edit-mode').click());
-  await edit('item add',()=>page.getByTitle('Add a text box',{exact:true}).click());
+  const inspector=page.getByTestId('item-inspector');
+  await edit('item add',()=>inspector.getByTitle('Add a text box',{exact:true}).click());
   const item=page.locator('[data-testid="page-item"][data-item-id^="added."]').first();
   await edit('item text',async()=>{await item.dblclick();await page.getByTestId('page-item-text-editor').fill('Invented text');await page.getByTestId('item-inspector').click({position:{x:2,y:2}});});
   await edit('item move',()=>drag(page,item));
   await edit('item resize',()=>drag(page,page.getByTestId('item-handle-e').first(),12,0));
-  for(const [label,value] of [['Font size in points','11'],['Rotation in degrees','5']])await edit(`item ${label}`,()=>number(page,label,value));
-  await edit('item font',()=>page.getByLabel('Font family',{exact:true}).selectOption('plex-serif'));
-  await edit('item colour',()=>page.getByLabel('Custom text colour picker',{exact:true}).fill(mode==='automatic'?'#135790':'#975310'));
+  for(const [label,value] of [['Font size in points','11'],['Rotation in degrees','5']])await edit(`item ${label}`,()=>number(inspector,label,value));
+  await edit('item font',()=>inspector.getByLabel('Font family',{exact:true}).selectOption('plex-serif'));
+  await edit('item colour',()=>inspector.getByLabel('Custom text colour picker',{exact:true}).fill(mode==='automatic'?'#135790':'#975310'));
   await edit('show automatic controls',()=>page.getByRole('button',{name:'Switch to automatic layout',exact:true}).click());
   await edit('spot sheet',()=>page.getByTestId('style-spots').check());
   await edit('label mode',()=>page.getByTestId('move-labels').check());

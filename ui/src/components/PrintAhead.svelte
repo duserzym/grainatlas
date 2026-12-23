@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {printCache} from '../lib/print-cache';
   import {untrack} from 'svelte';
   import {current} from '../lib/store.svelte';
   import {printAhead,preparationKey,warmPrintOpening,cancelWarmOpening,warmOpeningMatches} from '../lib/print-ahead';
@@ -22,7 +23,7 @@
       if(signal.aborted && state.pixelsLoad?.error==='Stopped.')state.pixelsLoad=null;
     });};
     const schedule=()=>{timer=setTimeout(()=>{if('requestIdleCallback' in window)idle=window.requestIdleCallback(run);else run();},500);};
-    const stop=()=>{clearTimeout(timer);if(idle!==undefined)window.cancelIdleCallback(idle);controller.abort();};
+    const stop=()=>{clearTimeout(timer);if(idle!==undefined)window.cancelIdleCallback(idle);controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError'));};
     const input=()=>{stop();controller=new AbortController();schedule();};
     schedule();
     document.addEventListener('pointerdown',input,true);document.addEventListener('keydown',input,true);
@@ -33,6 +34,9 @@
     const state=current(),owner=printAhead(state),screen=state.screen;
     if(screen==='layout')return; // Foreground claims the existing ticket.
     if(screen!=='canvas' || !state.project || state.readOnly || state.loadingProject || state.busy) {owner.clear();cancelWarmOpening(state);return;}
+    // Layout validates this retained result when it is mounted again. Do not
+    // start a duplicate engine job during a short visit to Canvas.
+    if(printCache.has(String(state.id)))return;
     const project=printProject(state.project,state.spots,state.printLabels);
     const grains=state.grains,tone=publishedPrintTones(state);
     const params=printFileParams(defaultPrintSheet(state.project),state.pkg?.name ?? state.project.package.name ?? 'grainatlas',state.projectPath?.path);
@@ -63,13 +67,11 @@
         }
         if(signal.aborted){if(result.job_id)await core.printTask(result.job_id,'cancel');signal.throwIfAborted();}
         const preview=new PrintScreen(core,result.job_id!,()=>{},result,printScreenIdentities(state),undefined,printScreenSource(state));
-        const cancel=()=>preview.release();signal.addEventListener('abort',cancel,{once:true});
-        try {
-          if(result.pages[0])await preview.complete(result.pages[0]);
-          signal.throwIfAborted();
-          return {core,base,result,screen:preview};
-        } catch(error) {preview.release();if(result.job_id)void core.printTask(result.job_id,'cancel').catch(()=>{});throw error;}
-        finally {signal.removeEventListener('abort',cancel);}
+        // Transfer the plan immediately. Sharp pictures stay joinable on the
+        // screen owner; held image tiles must not withhold stats or Cancel.
+        if(result.pages[0])void preview.complete(result.pages[0]).catch(error=>preview.fail(error));
+        signal.throwIfAborted();
+        return {core,base,result,screen:preview};
       } finally {signal.removeEventListener('abort',stop);owner.clear();}
     }));
     const schedule=()=>{if('requestIdleCallback' in window)idle=window.requestIdleCallback(start);else timer=setTimeout(start,250);};
