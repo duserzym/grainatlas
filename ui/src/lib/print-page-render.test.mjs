@@ -5,11 +5,14 @@ import {compile} from 'svelte/compiler';
 import {render} from 'svelte/server';
 import '../../../scripts/perf/store-loader.mjs';
 import {createScreenPage,revokeScreenPage} from './print-page-urls.ts';
+const {screenPageMarkup}=await import('./print-screen-markup.ts');
 const source=readFileSync(new URL('../components/PrintPage.svelte',import.meta.url),'utf8');
 const code=compile(source,{filename:'PrintPage.svelte',generate:'server'}).js.code
   .replaceAll("'svelte'",JSON.stringify(import.meta.resolve('svelte')))
   .replaceAll("'svelte/internal/server'",JSON.stringify(import.meta.resolve('svelte/internal/server')))
   .replaceAll("'../lib/print-opening-pages'",JSON.stringify(new URL('./print-opening-pages.ts',import.meta.url).href))
+  .replaceAll("'../lib/print-screen-markup'",JSON.stringify(new URL('./print-screen-markup.ts',import.meta.url).href))
+  .replaceAll("'../lib/print-zoom'",JSON.stringify(new URL('./print-zoom.ts',import.meta.url).href))
   .replaceAll("'../lib/cancellation'",JSON.stringify(new URL('./cancellation.ts',import.meta.url).href))
   .replaceAll("'../lib/print-screen-images'",JSON.stringify(new URL('./print-screen-images.ts',import.meta.url).href))
   .replaceAll("'../lib/print-page-urls'",JSON.stringify(new URL('./print-page-urls.ts',import.meta.url).href));
@@ -53,11 +56,11 @@ test('a thumbnail handoff keeps the old sharp main host; legacy SVG replacement 
  const host={shadowRoot:root};let releases=0,decode,decodes=0;
  class Image {async decode(){decodes++;await new Promise(resolve=>decode=resolve);}}
  const document={createElement:()=>({setAttribute(){}})};
- const run=new Function('host','src','fetch','Image','document','release',`let gesture,entry=null,alt='Page 2',ready=false,shownSrc='',shownLabel='',frame=null,mountedMarkup='',mountedScreen,cleanup;const EMPTY_PRINT_THUMBNAIL='',untrack=f=>f();let releaseMounted=release;const $effect=fn=>cleanup=fn();${effect}return {cancel:()=>cleanup(),get ready(){return ready;}};`);
+ const run=new Function('host','src','fetch','Image','document','release','screenPageMarkup',`let gesture,entry=null,alt='Page 2',ready=false,shownSrc='',shownLabel='',frame=null,mountedMarkup='',mountedScreen,cleanup;const EMPTY_PRINT_THUMBNAIL='',untrack=f=>f();let releaseMounted=release;const $effect=fn=>cleanup=fn();${effect}return {cancel:()=>cleanup(),get ready(){return ready;}};`);
  const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
- const tiny=run(host,'blob:tiny',async()=>new Response('tiny',{headers:{'content-type':'image/png'}}),Image,document,()=>releases++);
+ const tiny=run(host,'blob:tiny',async()=>new Response('tiny',{headers:{'content-type':'image/png'}}),Image,document,()=>releases++,screenPageMarkup);
  await flush();assert.deepEqual(root.shown,['old sharp page']);assert.equal(decodes,0);assert.equal(tiny.ready,false);tiny.cancel();
- const legacy=run(host,'blob:page',async()=>new Response('<svg/>',{headers:{'content-type':'image/svg+xml'}}),Image,document,()=>releases++);
+ const legacy=run(host,'blob:page',async()=>new Response('<svg/>',{headers:{'content-type':'image/svg+xml'}}),Image,document,()=>releases++,screenPageMarkup);
  await flush();assert.equal(decodes,1);assert.deepEqual(root.shown,['old sharp page']);
  decode();await flush();assert.ok(root.shown[1] instanceof Image);assert.equal(legacy.ready,true);assert.equal(releases,1);legacy.cancel();
 });

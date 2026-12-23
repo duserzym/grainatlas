@@ -117,14 +117,14 @@
     void page;
     untrack(() => { cancel(); inside = null; selected = []; editing = null; measured = null; livePage = null; fieldsOpen = false; });
   });
-  let liveBase: {geometry:unknown[];params:string;page:number;template:string;task:Promise<ItemPage>}|undefined;
+  let liveBase: {geometry:string;params:string;page:number;template:string;task:Promise<ItemPage>}|undefined;
   $effect(() => {
     const p = page, r = $state.snapshot(raw), source = $state.snapshot(plan) as typeof plan, token = ++measurementSequence;
     const gate=gesture,slot={};
     const rendered = itemPages(result).find(item => item.sheet === p + 1);
     const matches = JSON.stringify(result.plan.params.print_items) === JSON.stringify(r);
     untrack(() => {
-      const install=(next:ItemPage)=>{if(disposed || token!==measurementSequence)return;measured=next;if(!drag){draft={};previewPage=null;}};
+      const install=(next:ItemPage)=>{if(disposed || token!==measurementSequence)return;if(!measured || JSON.stringify(measured)!==JSON.stringify(next))measured=next;if(!drag){draft={};previewPage=null;}};
       // A renderer reply already contains the matching measured layer. Install
       // it in this update rather than waiting behind font/default measurements.
       const immediate=fontsReady && rendered && matches;
@@ -139,10 +139,10 @@
         }
         if(disposed || token!==measurementSequence)return;
         const template=readItems(r)?.template ?? source.params.template;
-        const geometry=[...Object.entries(plan).filter(([key])=>key!=='params' && key!=='item_context').flat(),
-          ...Object.entries(plan.item_context ?? {}).filter(([key])=>key!=='spot_pages').flat(),plan.item_context?.spot_pages?.find(v=>v.sheet===p+1)];
-        const {print_items:_items,...parameters}=plan.params,params=JSON.stringify(parameters);
-        if(!liveBase || liveBase.geometry.length!==geometry.length || liveBase.geometry.some((value,i)=>value!==geometry[i]) || liveBase.params!==params || liveBase.page!==p || liveBase.template!==template) {
+        const geometry=JSON.stringify([...Object.entries(source).filter(([key])=>key!=='params' && key!=='item_context').flat(),
+          ...Object.entries(source.item_context ?? {}).filter(([key])=>key!=='spot_pages').flat(),source.item_context?.spot_pages?.find(v=>v.sheet===p+1)]);
+        const {print_items:_items,...parameters}=source.params,params=JSON.stringify(parameters);
+        if(!liveBase || liveBase.geometry!==geometry || liveBase.params!==params || liveBase.page!==p || liveBase.template!==template) {
           const task=measurePage(core as ItemsCore, source, emptyItems(template), p+1,true);
           liveBase={geometry,params,page:p,template:template!,task};
           void task.catch(()=>{if(liveBase?.task===task)liveBase=undefined;});

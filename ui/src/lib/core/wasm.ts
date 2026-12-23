@@ -1,3 +1,4 @@
+import {PrintJobs,restoredPrintItems} from './print-jobs';
 import {PrintInputTransport,PrintResults} from './print-transport';
 // Core implementation over the wasm worker. Cancelling terminates the worker
 // (wasm cannot be interrupted from outside without shared memory), starts a
@@ -28,6 +29,7 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; onProgre
 export class WasmCore implements Core {
   readonly kind = 'wasm' as const;
   private printFrames = new PrintFrameMerge();
+  private printJobs = new PrintJobs();
   private worker!: Worker;
   private grainTransport = new GrainTransport();
   private printInputs = new PrintInputTransport();
@@ -54,7 +56,7 @@ export class WasmCore implements Core {
     this.grainTransport.clear();
     this.printInputs.clear();
     this.printResults.clear();
-    this.printFrames.clear();
+    this.printFrames.clear();this.printJobs.lost();
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     const worker = this.worker;
     this.workerReady = compiledModule().then((module) => {
@@ -113,7 +115,7 @@ export class WasmCore implements Core {
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    this.printResults.clear();this.printInputs.clear();this.grainTransport.clear();this.printFrames.clear();
+    this.printResults.clear();this.printInputs.clear();this.grainTransport.clear();this.printFrames.clear();this.printJobs.clear();
     this.worker.terminate();
     this.lutWorker?.terminate();
     for (const p of this.lutPending.values()) p.reject(new Error('cancelled'));
@@ -425,11 +427,17 @@ export class WasmCore implements Core {
     return this.call<{ matrix: [number, number, number, number, number, number]; rms_um: number; residuals_um: number[] } | null>('register', { pairs });
   }
 
-  async printPages(job: number): Promise<string[]> { await this.ready(); return this.call('printPages', { job }); }
+  async printPages(job: number): Promise<string[]> {
+    await this.ready();
+    return this.printJobs.task(job,'full',async(id,action,page)=>{
+      if(action==='full')return this.call<string[]>('printPages',{job:id});
+      await this.call('printTask',{job:id,action,page});return [];
+    });
+  }
   async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness, idle = false): Promise<Uint8Array> {
     // Snapshot the flat settings before awaiting or posting reactive UI state.
     const args = { job, action, page, paper: paper ? { enabled: paper.enabled, gamma: paper.gamma } : undefined };
-    await this.ready(); return this.call('printTask', args, undefined, [], idle || action==='notices' || action==='strip_notice');
+    await this.ready(); return this.printJobs.task(job,action,(id,op,requestedPage)=>this.call('printTask', {...args,job:id,action:op,page:requestedPage}, undefined, [], idle || op==='notices' || op==='strip_notice'),page);
   }
   async paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]> {
     // Page strings are immutable; copy their reactive container and settings.
@@ -501,11 +509,11 @@ export class WasmCore implements Core {
     return this.call('printWhole', { params, tone });
   }
 
-  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number, idle=false): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); return this.call('printPageItems', { plan, data, sheet },undefined,[],idle); }
+  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number, idle=false): Promise<import('../page-items/types').ItemPage | null> { await this.ready(); const run=()=>this.call<import('../page-items/types').ItemPage | null>('printPageItems', { plan, data, sheet },undefined,[],idle); return plan?run():this.printJobs.items(data,run,id=>this.printTask(id,'accept')); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { await this.ready(); return this.call('printFonts'); }
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, page?: number): Promise<SheetResult> {
     await this.ready();
-    return this.printFrames.accept(await this.call('printPlanRender', { plan, edits, grains, tone, page, frameBase:this.printFrames.job }));
+    return this.printJobs.remember(this.printFrames.accept(await this.call('printPlanRender', { plan, edits, grains, tone, page, frameBase:this.printFrames.job })),items=>this.printPlanRender(items===undefined?plan:{...plan,params:{...plan.params,print_items:items}},restoredPrintItems(edits,items),grains,tone,page));
   }
   async printBandImage(areaId: string, mosaicRectUm: SheetRect, tone: Record<string, ToneParams>): Promise<Uint8Array> {
     await this.ready();
@@ -514,6 +522,6 @@ export class WasmCore implements Core {
 
   async printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits, page?: number): Promise<SheetResult> {
     await this.ready();
-    return this.printFrames.accept(await this.call('printSheets', { params, grains, tone, edits, page }));
+    return this.printJobs.remember(this.printFrames.accept(await this.call('printSheets', { params, grains, tone, edits, page })),items=>this.printSheets(items===undefined?params:{...params,print_items:items},grains,tone,restoredPrintItems(edits,items),page));
   }
 }

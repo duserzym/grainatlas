@@ -355,7 +355,7 @@
   let jobCore: Core | null = null;
   let warmedScreen: PrintScreen | null = null;
   function beginQuality(r: { job_id?: number; pages: string[] }, core: Core | null = quality?.core ?? jobCore) {
-    quality?.release(); quality = null;
+    const previousQuality=quality;previousQuality?.stop();quality = null;
     const previousScreen=screen; screen = null;
     qualityCancelled = false;
     jobCore = core;
@@ -364,6 +364,9 @@
       else if (r.pages.some(p => /grainatlas-(band|frame):|data-print-deferred-sheet=/.test(p))) screen = new PrintScreen(core,r.job_id,()=>{},'plan' in r ? r as SheetResult : undefined,printScreenIdentities(app),previousScreen,printScreenSource(app));
       quality = new PrintQuality(core,r.job_id,r.pages.length,r.pages.reduce((n,p)=>n+p.length*3,0));
     }
+    const acceptedScreen=screen;
+    if(r.job_id && core)void core.printTask(r.job_id,'accept').then(()=>previousQuality?.release()).catch(error=>{if(!destroyed && quality?.job===r.job_id){if(acceptedScreen)acceptedScreen.fail(error);else app.error=String(error);}});
+    else previousQuality?.release();
     previousScreen?.release();
     const owner=screen, first=r.pages[opening.busy ? 0 : Math.min(pageIdx,r.pages.length-1)];
     if(owner && first)void owner.complete(first).catch(error=>owner.fail(error));

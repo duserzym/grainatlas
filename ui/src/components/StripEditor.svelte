@@ -123,7 +123,7 @@
   let refusalSequence = $state(0);
   function refuse(reason:string) {refusal=reason;refusalSequence++;onrefused(reason);announce(reason);}
   function renderJob(core: Core, task: Promise<SheetResult>) {
-    void task.then(r=>{if(disposed && r?.job_id) void core.printTask(r.job_id,'cancel').catch(()=>{});},()=>{});
+    void task.then(r=>{if((disposed || r?.dropped?.length) && r?.job_id) void core.printTask(r.job_id,'cancel').catch(()=>{});},()=>{});
     return task;
   }
   let lastGroup = '';
@@ -170,12 +170,14 @@
       if (!proposed || disposed) return;
       if ('refused' in proposed) { if (proposed.result) onresult(proposed.result); lastGroup = ''; refuse(proposed.refused); return; }
       const { edits, result: r } = proposed;
+      const unchanged=JSON.stringify(r.plan.strips)===JSON.stringify(result.plan.strips) && JSON.stringify(r.plan.sheet_bodies)===JSON.stringify(result.plan.sheet_bodies);
       if (!group || group !== lastGroup || actionTime - lastEditTime > 400) app.checkpoint();
       lastGroup = group; lastEditTime = actionTime;
       history.load(edits);
       for (const action of actions) if (action.op === 'unplace_grains') grainSelection = grainSelection.filter(g => g.area !== action.area || !action.grains.includes(g.grain));
       onresult(r); onchange(); revision++;
       if (destination !== undefined) page = Math.max(0, Math.min(destination, r.pages.length - 1));
+      if(unchanged && actions.some(a=>['transform','auto_arrange','repack'].includes(a.op))) { refuse('The pieces are already at the nearest allowed positions and sizes.'); return; }
       const op = actions[actions.length - 1];
       const emptied = emptyPages(r.plan).filter(i => !beforeEmpty.has(i));
       if (emptied.length) { announce(`Page ${emptied[0] + 1} is empty. Remove empty page is available in Pages.`); return; }
@@ -185,6 +187,7 @@
   function fitBands(keys: StripKey[], gap: number, destination: number) {
     edit(() => measuredFullWidthBands(result.plan, keys, gap, async actions => {
       const r = await replay([...history.edits, ...actions], destination);
+      if (r?.job_id) { const core=await app.core; await core.printTask(r.job_id,'cancel'); }
       if (r?.dropped?.length) { refuse(r.dropped[0].reason); return null; }
       return r;
     }), destination);
@@ -250,8 +253,10 @@
         app.checkpoint();app.project.print_items=data;app.dirty=true;
       }
       if(disposed)return;
+      const unchanged=r.items?.find(p=>p.sheet===page+1)?.svg===result.items?.find(p=>p.sheet===page+1)?.svg;
       history.load(edits);onresult(r);onchange();revision++;
-      announce('Page design updated');
+      if(unchanged)refuse('The item settings were saved; this page looks the same.');
+      else announce('Page design updated');
     });
     return queue;
   }

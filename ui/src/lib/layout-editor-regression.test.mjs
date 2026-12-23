@@ -48,13 +48,13 @@ export function createEditor(app, base, render, lazyFrames=false) {
   const fingerprint=()=>JSON.stringify(app.project?.print_sheets??null), geometryKey=()=>'';
   const automaticPlan=base, sheets={plan:base}, compactEditing=true, editor=editorState;
   ${section(layout, '  function storeHistory()', '  function replacePages(')}
-  const pendingEvents=[],onchange=storeHistory, onpending=value=>pendingEvents.push({value,result}), onresult=r=>{result=r;sheets.plan=r.plan;}, onrestored=historyRendered;
+  const pendingEvents=[],onchange=storeHistory, onpending=value=>pendingEvents.push({value,result}), onresult=r=>{if(r.job_id)void render.printTask?.(r.job_id,'accept',0);result=r;sheets.plan=r.plan;}, onrestored=historyRendered;
   const onrefused=reason=>{refusedDrops=[{index:history.count,reason}];notices.push(reason);};
   const announce=text=>{message=text;}, onautomatic=()=>{};
-  app.core=Promise.resolve({printPlanRender:render});
+  app.core=Promise.resolve({printPlanRender:render,printTask:async(...args)=>render.printTask?.(...args)});
   ${section(editor, '  let queue:', '  // App-wide undo')}
   ${section(editor, '    function key(e:', '    window.addEventListener')}
-  return { edit, undo, redo, automatic, fitBands, key, ready, settled:()=>queue,
+  return { edit, undo, redo, automatic, fitBands, key, ready, restore, dispose(){disposed=true;}, settled:()=>queue,
     get busy(){return busy;},get pendingEvents(){return pendingEvents;},
     watchHistory(){return $effect.root(()=>{let stop;const onMount=fn=>stop=fn();
       ${section(editor,'  // App-wide undo','  onMount(() => {')}
@@ -536,6 +536,7 @@ function browserEngine(t, scale=3, packing='packed', extraParams={}, registeredS
   const grains=project.grainatlas_ui.grains,params={planner_version:3,header:'compact',paper:'tabloid',landscape:true,packing,um_per_mm:scale,enhance:{denoise:false,sharpen:false},...extraParams};
   const initial=JSON.parse(session.print_sheets(JSON.stringify(params),JSON.stringify(grains),'{}'));
   const render=async(plan,input)=>JSON.parse(session.print_plan_render(JSON.stringify(plan),JSON.stringify(input),JSON.stringify(grains),'{}'));
+  render.printTask=(id,action,page=0)=>session.print_task(id,action,page);
   return {session,project,pixels,grains,params,initial,render};
 }
 test('browser strip fixture: scale-section edits and replay retain the full PRINT fact in the page image',async t=>{
@@ -719,4 +720,35 @@ test('lazy editor transactions request the destination frame, including restored
   model.undo();await model.settled();assert.equal(calls.at(-1),at);assert.equal(model.page,at);
   assert.ok(!model.result.pages[model.page].includes('data-print-deferred-sheet'));
   model.redo();await model.settled();assert.equal(calls.at(-1),0);assert.equal(model.page,0);
+});
+
+
+test('real wasm candidates: refusal, every Arrange operation, rapid edits, undo/redo and screen return preserve the displayed job',async t=>{
+ const f=browserEngine(t,8),{app}=setup();app.grains=f.grains;
+ const render=async(plan,input,_grains,_tone,page=0)=>JSON.parse(f.session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(input),JSON.stringify(f.grains),'{}',page));
+ render.printTask=(id,action,page=0)=>f.session.print_task(id,action,page);
+ let model=createEditor(app,f.initial.plan,render,true);model.arrange=true;
+ model.edit({op:'arrange'});await model.settled();
+ const registered=JSON.stringify({grains:app.grains,spots:app.spots,labels:app.labels});
+ const live=()=>{assert.equal(app.error,'');assert.ok(model.result.job_id);return f.session.print_task(model.result.job_id,'screen',model.page);};
+ const before=live(),accepted=model.result.job_id,recipe=JSON.stringify(app.project.print_sheets);
+ model.edit({op:'transform',pieces:[{...placement(model.result.plan.strips[0]),scale:100000}]});await model.settled();
+ assert.match(model.message,/does not fit below the header/);assert.equal(model.result.job_id,accepted);
+ assert.deepEqual(live(),before);assert.equal(JSON.stringify(app.project.print_sheets),recipe);
+ const change=fn=>model.edit(()=>fn(model.result.plan.strips[0]));
+ // Fit width, Reset size, both rotations, Auto-arrange and both position fields.
+ for(const fn of [s=>({op:'transform',pieces:groupScale([s],(model.result.plan.sheet_bodies[s.sheet].body_rect_mm[2]-model.result.plan.sheet_bodies[s.sheet].body_rect_mm[0])/(s.size_mm[0]*(s.transform?.scale??1)))}),
+  s=>({op:'transform',pieces:[{...placement(s),scale:1}]}),
+  ...[-90,90].map(angle=>s=>({op:'transform',pieces:[{...placement(s),rotation_deg:angle}]})),
+  s=>({op:'auto_arrange',strips:[s.key]}),
+  s=>({op:'transform',pieces:[{...placement(s),origin_mm:[20,25]}]})]) {
+   change(fn);await model.settled();live();
+ }
+ for(const factor of [.9,.95,.98])change(s=>({op:'transform',pieces:groupScale([s],factor)}));
+ await model.settled();live();
+ model.undo();await model.settled();live();model.redo();await model.settled();live();
+ const saved=JSON.stringify(app.project.print_sheets);model.dispose();
+ model=createEditor(app,f.initial.plan,render,true);model.arrange=true;await model.restore('Returned');live();
+ assert.equal(JSON.stringify(app.project.print_sheets),saved);
+ assert.equal(JSON.stringify({grains:app.grains,spots:app.spots,labels:app.labels}),registered);
 });

@@ -375,9 +375,8 @@ export async function proposeLayoutEdits<T extends { dropped?: { index: number; 
   if (!result) return null;
   // A new operation must not silently invalidate an earlier accepted action.
   const dropped = result.dropped?.[0];
-  // A probe replaces the core's staged print job even when the gesture fails.
-  // Restore the accepted recipe so its registration/PDF source remains valid.
-  if (dropped) return { refused: dropped.reason, result: await replay(edits) ?? undefined };
+  // Rejected candidates never replace the accepted engine job.
+  if (dropped) return { refused: dropped.reason };
   return { edits: next, result };
 }
 

@@ -4,12 +4,13 @@ import type {PrintScreen} from './print-screen';
 const flush=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
 function setup() {
   vi.useFakeTimers();const doc=new EventTarget(),callbacks=new Map<number,(deadline:{timeRemaining:()=>number})=>void>();let sequence=0;
-  vi.stubGlobal('document',doc);vi.stubGlobal('window',{requestIdleCallback:(fn:any)=>{callbacks.set(++sequence,fn);return sequence;},cancelIdleCallback:(id:number)=>callbacks.delete(id)});
+  const win=Object.assign(new EventTarget(),{requestIdleCallback:(fn:any)=>{callbacks.set(++sequence,fn);return sequence;},cancelIdleCallback:(id:number)=>callbacks.delete(id)});
+  vi.stubGlobal('document',doc);vi.stubGlobal('window',win);
   const ready=new Set(['page 16:1600','page 0:1600']),calls:string[]=[],signals:AbortSignal[]=[];
   const screen={zoomReady:(svg:string,pixels=3200)=>ready.has(`${svg}:${pixels}`),error:'',stopped:false,canPrefetch:true,resolved:(svg:string,pixels=1600)=>ready.has(`${svg}:${pixels}`)?svg:undefined,warm:vi.fn(async(svg:string,_pixels:number,signal:AbortSignal)=>{calls.push(svg);signals.push(signal);ready.add(`${svg}:${_pixels}`);}),fail:vi.fn()} as unknown as PrintScreen;
   Object.assign(screen,{warmZoom:(...args:unknown[])=>screen.warm(...args as [string,number,AbortSignal])});
   const idle=async(time=20)=>{await vi.advanceTimersByTimeAsync(100);expect(callbacks.size).toBe(1);const [id,run]=callbacks.entries().next().value!;callbacks.delete(id);run({timeRemaining:()=>time});await flush();};
-  return {doc,callbacks,screen,calls,signals,ready,idle,close:()=>{vi.useRealTimers();vi.unstubAllGlobals();}};
+  return {doc,win,callbacks,screen,calls,signals,ready,idle,close:()=>{vi.useRealTimers();vi.unstubAllGlobals();}};
 }
 it('after a sharp page warms the next zoom density before the two neighbours at separate idle boundaries',async()=>{
   const h=setup();let close=()=>{};
@@ -22,6 +23,18 @@ it('after a sharp page warms the next zoom density before the two neighbours at 
     expect(h.screen.warm).toHaveBeenCalledWith('page 17',1600,expect.any(AbortSignal));
     await vi.advanceTimersByTimeAsync(1000);expect(h.callbacks.size).toBe(0);
   }finally{close();h.close();}
+});
+it('current-page density starts at the first idle boundary and advances before neighbours after zoom',async()=>{
+ const h=setup();let close=()=>{},density=3200;
+ try {
+  Object.assign(h.screen,{nextZoomDensity:()=>density});close=idlePrintNeighbours(h.screen,['page 0','page 1'],0);
+  await vi.advanceTimersByTimeAsync(0);expect(h.callbacks.size).toBe(1);
+  await h.idle();expect(h.screen.warm).toHaveBeenLastCalledWith('page 0',3200,expect.any(AbortSignal));
+  density=6400;h.win.dispatchEvent(new Event('print-viewport'));
+  await vi.advanceTimersByTimeAsync(0);expect(h.callbacks.size).toBe(1);
+  await h.idle();expect(h.screen.warm).toHaveBeenLastCalledWith('page 0',6400,expect.any(AbortSignal));
+  expect(h.calls).toEqual(['page 0','page 0']);
+ }finally{close();h.close();}
 });
 it('input cancels queued and active work, restarts after idle, and teardown removes every listener',async()=>{
   const h=setup();let close=()=>{},finish=()=>{};

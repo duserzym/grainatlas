@@ -415,7 +415,7 @@
   .sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
   .grain {fill:transparent;stroke:var(--accent);stroke-width:0.3;pointer-events:all;cursor:grab;}
   .grain.chosen {fill:color-mix(in srgb,var(--accent) 20%,transparent);stroke-width:0.8;}
-  .band.grain-mode {pointer-events:none;}
+  .band.grain-mode:not(.splitting) {pointer-events:none;}
   .block.locked {stroke:var(--text-muted);stroke-dasharray:2 1;cursor:not-allowed;}
   .block:focus-visible, .grain:focus-visible, .handle:focus-visible {outline:none;stroke:var(--accent);stroke-width:1;}
   .drop-feedback {position:absolute;top:var(--space-2);left:var(--space-2);z-index:5;pointer-events:none;}

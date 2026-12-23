@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {screenPageMarkup} from '../lib/print-screen-markup';
+  import {preparePrintZoom} from '../lib/print-zoom';
   import PrintPage from './PrintPage.svelte';
   import {automaticPieceMarkup} from '../lib/arrange-page-parts';
   import type {PrintPageFrame} from '../lib/print-page-frame';
@@ -78,8 +80,9 @@
     if(!owner || !source || !node)return;
     let cancelled=false;
     const sharpen=()=>{const rect=node.getBoundingClientRect();void owner.ready(source,Math.max(1600,Math.ceil(Math.max(rect.width,rect.height)*devicePixelRatio)),()=>!cancelled).catch(error=>owner.fail(error));};
+    const releaseZoom=preparePrintZoom(node,owner,source);
     window.addEventListener('print-viewport',sharpen);sharpen();
-    return ()=>{cancelled=true;window.removeEventListener('print-viewport',sharpen);};
+    return ()=>{cancelled=true;releaseZoom();window.removeEventListener('print-viewport',sharpen);};
   });
   let fittedViewport = $state<string | null>(null);
   const viewportReady = $derived(fittedViewport === viewportKey);
@@ -100,12 +103,14 @@
   const shown=$derived.by(()=>{const ps=new Map((pageCurrent?preview:[]).map(p=>[keyId(p.strip),p]));return displayedStrips.map(s=>{const p=ps.get(keyId(s.key));return p?placed(s,p):s;});});
   const group=$derived(groupRect(shown.filter(s=>selections.some(k=>sameKey(k,s.key)))));
   // Keep the renderer's exact imagery, labels, reference circles and geometry.
-  const preparedSvg=$derived(prepared ? automaticPieceMarkup(prepared.svg,prepared.plan) : '<svg/>');
+  const preparedSvg=$derived(prepared ? screenPageMarkup(automaticPieceMarkup(prepared.svg,prepared.plan)) : '<svg/>');
+  let parsedMarkup='',parsedSvg:{header:string;pieces:Record<string,string>}|undefined;
   const svg=$derived.by(()=>{
+    if(preparedSvg===parsedMarkup && parsedSvg)return parsedSvg;
     const doc=new DOMParser().parseFromString(preparedSvg,'image/svg+xml');
     const pieces:Record<string,string>={};
     for(const g of doc.querySelectorAll('g[data-piece]')) { pieces[g.getAttribute('data-piece')!]=g.innerHTML; g.remove(); }
-    return {header:doc.documentElement.innerHTML,pieces};
+    parsedMarkup=preparedSvg;return parsedSvg={header:doc.documentElement.innerHTML,pieces};
   });
   export function active(){return gesture.active;}
   export function cancel(){drag=null;preview=[];guides=[];gesture.end();}

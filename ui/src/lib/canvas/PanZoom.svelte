@@ -7,6 +7,8 @@
   import { type View, fit, matrix } from './view';
   import { animatedView } from './animated-view';
   import { registerZoomView } from '../zoom';
+  import {SharpPrintView} from '../print-zoom';
+  import {composeAffine,inverseAffine} from '../image-edits';
 
   let { w, h, fitKey = '', layoutKey = '', onfit = (_key: string) => {}, label = 'Preview', children, gestures = {} }: { w: number; h: number; fitKey?: string; layoutKey?: string; onfit?: (key: string) => void; label?: string; children: Snippet; gestures?: Partial<Pick<GestureOptions, 'onpress' | 'ondrag' | 'onrelease' | 'oncancel' | 'ondblclick' | 'canNudge'>> } = $props();
 
@@ -14,7 +16,10 @@
   let size = $state({ w: 0, h: 0 });
   let view = $state<View>(fit(1, 1, 1, 1));
   let zoomAnimating = $state(false);
-  const navigation = animatedView(() => untrack(() => view), next => { view = next; },
+  const sharpView=new SharpPrintView(()=>untrack(()=>view),next=>{view=next;},()=>Math.max(w,h)*devicePixelRatio,
+    request=>host?.dispatchEvent(new CustomEvent('print-before-zoom',{detail:request})),
+    waiting=>host?.dispatchEvent(new Event(waiting?'print-zoom-delayed':'print-zoom-ready')));
+  const navigation = animatedView(() => untrack(() => sharpView.get()), next => sharpView.set(next),
     { onanimating: active => { zoomAnimating = active; } });
   const m = $derived(matrix(view));
   $effect(()=>{void m;window.dispatchEvent(new Event('print-viewport'));});
@@ -30,6 +35,7 @@
     const r = host.getBoundingClientRect();
     size = { w: Math.max(1, r.width), h: Math.max(1, r.height) };
     if (fitted) gestures.oncancel?.();
+    sharpView.clear();
     navigation.clear();
     view = fit(size.w, size.h, w, h);
     fitted = fitIdentity;
@@ -53,13 +59,15 @@
       flushSync(fitAll);
     });
     ro.observe(node);
-    const detach = attachGestures({ host: node, navigation, getView: () => view, setView: (v) => (view = v), fit: fitAll, rotate: false,
-      onpress: p => !fitReady || (gestures.onpress?.(p) ?? false), ondrag: p => gestures.ondrag?.(p), onrelease: p => gestures.onrelease?.(p),
+    const detach = attachGestures({ host: node, navigation, getView: () => sharpView.get(), setView: (v) => sharpView.set(v), fit: fitAll, rotate: false,
+      contentTransform:r=>composeAffine(inverseAffine(matrix(untrack(()=>view))),[1,0,0,1,-r.left,-r.top]),
+      onpress: p => {sharpView.clear();navigation.clear();return !fitReady || (gestures.onpress?.(p) ?? false);}, ondrag: p => gestures.ondrag?.(p), onrelease: p => gestures.onrelease?.(p),
       oncancel: () => gestures.oncancel?.(), ondblclick: p => fitReady && gestures.ondblclick?.(p), canNudge: () => gestures.canNudge?.() ?? true });
     return () => {
       unregisterZoom();
       ro.disconnect();
       detach();
+      sharpView.clear();
       navigation.dispose();
     };
   });

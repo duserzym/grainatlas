@@ -83,8 +83,8 @@ export class PrintScreen {
     if(bytes>SCREEN_PAGE_BUDGET)throw new Error('Print notices exceed the preview memory limit. Export or use a smaller layout to complete the checks.');
     this.noticeBytes=bytes;this.noticeCosts.set(page,cost);
     this.noticePages.add(page);
-    if(report)this.noticeReports.set(page,report);
-    if(value.spot_page)this.noticeSpots.set(page,value.spot_page);
+    if(report && JSON.stringify(this.noticeReports.get(page))!==JSON.stringify(report))this.noticeReports.set(page,report);
+    if(value.spot_page && JSON.stringify(this.noticeSpots.get(page))!==JSON.stringify(value.spot_page))this.noticeSpots.set(page,value.spot_page);
     this.notify();
   }
   async nextNotice(total:number) {
@@ -148,6 +148,8 @@ export class PrintScreen {
   private notify() { for (const listener of this.listeners) listener(); this.changed(); }
   private cacheSheet(index:number,value:ScreenSheet,cost=JSON.stringify(value).length*2) {
     if(cost>SCREEN_PAGE_BUDGET)throw new Error('This sheet exceeds the print preview memory limit. The previous sheet is still shown.');
+    const previous=this.sheets.get(index);
+    if(previous?.svg===value.svg && JSON.stringify(previous)===JSON.stringify(value))return;
     this.sheets.delete(index);this.sheetCosts.delete(index);
     while([...this.sheetCosts.values()].reduce((a,b)=>a+b,0)+cost>SCREEN_PAGE_BUDGET) {
       const oldest=this.sheets.keys().next().value;
@@ -175,7 +177,8 @@ export class PrintScreen {
       const pages=result.pages.slice(),items=result.items?.slice();
       if(sheet){pages[page]=sheet.svg;if(items && sheet.items)items[page]=sheet.items;}
       const spotPage=sheet?.spot_page ?? spot;
-      const plan=spotPage && result.plan.item_context ? {...result.plan,item_context:{...result.plan.item_context,
+      const sameSpot=spotPage && result.plan.item_context?.spot_pages?.find(p=>p.sheet===spotPage.sheet);
+      const plan=spotPage && result.plan.item_context && JSON.stringify(sameSpot)!==JSON.stringify(spotPage) ? {...result.plan,item_context:{...result.plan.item_context,
         spot_pages:[...(result.plan.item_context.spot_pages ?? []).filter(p=>p.sheet!==spotPage.sheet),spotPage].sort((a,b)=>a.sheet-b.sheet)}} : result.plan;
       const value={...result,pages,items,plan};
       this.displayed={result,page,sheet,spot,value};return value;
@@ -188,6 +191,10 @@ export class PrintScreen {
       plan:{...result.plan, ...(result.plan.item_context ? {item_context:{...result.plan.item_context,spot_pages:[...spotPages.values()].sort((a,b)=>a.sheet-b.sheet)}} : {})}};
   }
   fail(error:unknown) {if(!this.disposed && !isCancellation(error)){this.error=error instanceof Error?error.message:String(error);this.notify();}}
+  waitingForZoom(waiting:boolean) {
+    const label='Preparing sharper preview…',next=waiting?label:this.stage===label?'':this.stage;
+    if(!this.disposed && this.stage!==next){this.stage=next;this.notify();}
+  }
   updateItems(result: SheetResult) {
     for(const [index,cached] of [...this.sheets]) {
       const page=result.items?.find(p=>p.sheet===index+1);
@@ -354,6 +361,7 @@ export class PrintScreen {
     const page=this.pageIndices.get(svg),frame=page===undefined?svg:this.sheets.get(page)?.svg;
     return !!frame && bandsIn(frame).every(b=>this.satisfies(b,pixels) || (this.zoomImages.get(b)?.pixels??0)>=pixels);
   }
+  nextZoomDensity() {return 1600*2**(1+Math.ceil(Math.log2(Math.max(1600,this.foregroundDensity)/1600)));}
   /** Decode the next zoom level without touching the current page's hrefs. */
   async warmZoom(svg:string,pixels:number,signal:AbortSignal) {
     const page=this.pageIndices.get(svg),frame=page===undefined?svg:this.sheets.get(page)?.svg;

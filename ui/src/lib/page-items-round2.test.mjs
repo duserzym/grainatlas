@@ -82,10 +82,11 @@ test('item-only replies and copied spot-page containers reuse live defaults; geo
  let page=0,raw=undefined,plan={paper_mm:[297,210],params:{template:'strip'},strips:[],sheet_bodies:[],item_context:{areas:[],grains:{},spot_pages:[{sheet:1}]}},result={items:[{sheet:1,key:'invented',items:[]}],plan:{params:{}}},measurementSequence=0,liveBase,fontsReady=true,disposed=false,measured,livePage,draft={},previewPage=null,drag=null,note='',effect;
  let calls=0,fail=false;const app={core:Promise.resolve({})},gesture=undefined,snapshot=x=>structuredClone(x),untrack=f=>f(),loadFonts=async()=>{},measurePage=async()=>{calls++;if(fail){fail=false;throw Error('Invented defaults failure');}return result.items[0];};
  const $effect=fn=>effect=fn;${effect}
- return {refresh(){effect();},item(){plan={...plan,params:{...plan.params,print_items:{all:{invented:{color:'red'}}}},item_context:{...plan.item_context,spot_pages:plan.item_context.spot_pages.slice()}};},geometry(){plan={...plan,strips:plan.strips.slice()};},display(){plan={...plan,params:{...plan.params,spot_names:'short'}};},fail(){fail=true;},get calls(){return calls;},get note(){return note;}};
+ return {refresh(){effect();},item(){plan={...plan,params:{...plan.params,print_items:{all:{invented:{color:'red'}}}},item_context:{...plan.item_context,spot_pages:plan.item_context.spot_pages.slice()}};},copied(){plan=structuredClone(plan);},geometry(){plan={...plan,strips:[...plan.strips,{origin_mm:[plan.strips.length+1,0]}]};},display(){plan={...plan,params:{...plan.params,spot_names:'short'}};},fail(){fail=true;},get calls(){return calls;},get note(){return note;}};
  `)(itemPages,readItems,emptyItems);
  create.refresh();await flush();assert.equal(create.calls,1);
  create.item();create.refresh();await flush();assert.equal(create.calls,1,'no second engine job after changing only items');
+ create.copied();create.refresh();await flush();assert.equal(create.calls,1,'equivalent plan snapshots do not measure again');
  create.geometry();create.refresh();await flush();assert.equal(create.calls,2);
  create.display();create.refresh();await flush();assert.equal(create.calls,3);
  create.fail();create.geometry();create.refresh();await flush();assert.match(create.note,/Invented defaults failure/);

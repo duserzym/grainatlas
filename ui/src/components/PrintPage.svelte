@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {screenPageMarkup} from '../lib/print-screen-markup';
+  import {preparePrintZoom} from '../lib/print-zoom';
   import {isCancellation} from '../lib/cancellation';
   import {onDestroy,untrack} from 'svelte';
   import type {PrintScreen} from '../lib/print-screen';
@@ -66,10 +68,17 @@
     const install=(svg:string)=>{
       if(cancelled)return;
       if(svg.includes('data-print-deferred-sheet='))throw new Error('The labelled print sheet is not ready.');
-      const markup=style+(sharp?svg:decorative(svg));
+      const shown=screenPageMarkup(svg),markup=style+(sharp?shown:decorative(shown));
       // A deferred handle becoming a labelled handle is the same frame. Keep
       // its DOM and subscriptions instead of parsing/binding it a second time.
-      if(markup===mountedMarkup && entry.screen===mountedScreen){committed();return;}
+      if(markup===mountedMarkup){
+        if(entry.screen!==mountedScreen){
+          const release=bindScreenImages(root,entry.screen);
+          releaseMounted();releaseMounted=release;mountedScreen=entry.screen;
+          if(sharp)untrack(()=>frame?.remember(markup,entry.screen,requestedLabel));
+        }
+        committed();return;
+      }
       releaseStaged();
       staged.innerHTML=markup;
       const release=bindScreenImages(staged,entry.screen);
@@ -103,8 +112,9 @@
         void entry.screen.ready(entry.svg,Math.max(1600,Math.ceil(Math.max(rect.width,rect.height)*devicePixelRatio)),()=>!cancelled).catch(error=>entry.screen.fail(error));
       }
     };
+    const releaseZoom=sharp?preparePrintZoom(host,entry.screen,entry.svg):()=>{};
     window.addEventListener('print-viewport',sharpen);
-    return ()=>{cancelled=true;gate?.forget(slot);releaseStaged();observer.disconnect();window.removeEventListener('print-viewport',sharpen);};
+    return ()=>{cancelled=true;releaseZoom();gate?.forget(slot);releaseStaged();observer.disconnect();window.removeEventListener('print-viewport',sharpen);};
   });
 </script>
 <div {...{alt:label}} bind:this={host} data-print-ready={settled} aria-busy={!settled} class={className} role={alt ? 'img' : undefined} aria-label={label || undefined} aria-hidden={alt ? undefined : true} style:aspect-ratio={aspect} style:width={width ? `${width}px` : undefined} style:height={height ? `${height}px` : undefined} {...attributes}></div>

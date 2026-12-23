@@ -113,7 +113,7 @@ fn staged_full_result_is_byte_identical_and_preview_keeps_geometry() {
     }
 }
 #[test]
-fn replaced_cancelled_and_changed_sources_are_rejected() {
+fn candidates_preserve_the_displayed_job_and_cancelled_or_changed_sources_are_rejected() {
     let (mut session, project, pixels) = support::synthetic();
     let grains = project.extra["grainatlas_ui"]["grains"].to_string();
     let make = |session: &grainatlas_core::project::session::Session| -> usize {
@@ -126,8 +126,9 @@ fn replaced_cancelled_and_changed_sources_are_rejected() {
         v["job_id"].as_u64().unwrap() as usize
     };
     let first = make(&session);
+    session.print_task(first,"accept",0).unwrap();
     let second = make(&session);
-    assert!(session.print_task(first, "quality", 0).is_err());
+    session.print_task(first,"quality",0).unwrap();
     assert!(session.print_task(second, "quality", 1).is_err());
     session.print_task(second, "cancel", 0).unwrap();
     assert!(session.print_task(second, "quality", 0).is_err());
@@ -198,3 +199,33 @@ fn host_plan_rejects_invalid_per_sample_scale_before_rendering() {
         assert!(error.to_string().contains("invalid plan"));
     }
 }
+
+#[test]
+fn native_print_snapshots_keep_accepted_jobs_through_refused_failed_and_cancelled_candidates() {
+    let (session,project)=support::print_edit();
+    let grains=project.extra["grainatlas_ui"]["grains"].to_string();
+    let initial:Value=serde_json::from_str(&session.print_sheets_open(r#"{"um_per_mm":4,"enhance":{"denoise":false,"sharpen":false}}"#,&grains,"{}","").unwrap()).unwrap();
+    let id=initial["job_id"].as_u64().unwrap() as usize;
+    session.print_task(id,"accept",0).unwrap();
+    let before=session.print_task(id,"screen",0).unwrap();
+    let plan=initial["plan"].to_string();
+    let key=initial["plan"]["strips"][0]["key"].clone();
+    let edits=json!([{"op":"arrange"},{"op":"transform","pieces":[{"strip":key,"sheet":0,"origin_mm":[10,30],"scale":100000,"rotation_deg":0}]}]).to_string();
+    let snapshot=session.print_snapshot().unwrap();
+    let refused:Value=serde_json::from_str(&snapshot.print_plan_lazy(&plan,&edits,&grains,"{}",0).unwrap()).unwrap();
+    assert!(refused["dropped"].as_array().unwrap().iter().any(|d|d["reason"].as_str().unwrap().contains("does not fit")));
+    snapshot.print_task(refused["job_id"].as_u64().unwrap() as usize,"cancel",0).unwrap();
+    assert_eq!(session.print_task(id,"screen",0).unwrap(),before);
+    assert!(snapshot.print_plan_lazy("{}","[]",&grains,"{}",0).is_err());
+    assert_eq!(session.print_task(id,"screen",0).unwrap(),before);
+    let cancelled=crate_ctl_cancelled();
+    assert!(snapshot.print_sheets_lazy("{}",&grains,"{}","",0,&cancelled).is_err());
+    assert_eq!(session.print_task(id,"screen",0).unwrap(),before);
+    let a:Value=serde_json::from_str(&snapshot.print_plan_lazy(&plan,"[]",&grains,"{}",0).unwrap()).unwrap();
+    let b:Value=serde_json::from_str(&snapshot.print_plan_lazy(&plan,"[]",&grains,"{}",0).unwrap()).unwrap();
+    snapshot.print_task(a["job_id"].as_u64().unwrap() as usize,"cancel",0).unwrap();
+    assert_eq!(session.print_task(id,"screen",0).unwrap(),before);
+    snapshot.print_task(b["job_id"].as_u64().unwrap() as usize,"accept",0).unwrap();
+    assert_eq!(session.print_task(id,"screen",0).unwrap(),before,"accepting another job cannot erase a still mounted predecessor");
+}
+fn crate_ctl_cancelled()->grainatlas_core::Ctl<'static> { grainatlas_core::Ctl {cancel:&||true,progress:&|_,_|{}} }

@@ -395,8 +395,8 @@ test('refused UI and engine actions never reach shared history or saved project 
   assert.deepEqual(refused, { refused: 'Sheet is locked' }); assert.equal(calls, 0);
   delete p.locked_sheets;
   const op = { op: 'place', strip: key('s1'), sheet: 1, row: 0, index: 0 };
-  assert.deepEqual(await proposeLayoutEdit(p, current, op, async list => ({ dropped: list.length>current.length ? [{ index: 1, reason: 'No room' }] : [] })), { refused: 'No room', result: { dropped: [] } });
-  assert.deepEqual(await proposeLayoutEdit(p, current, op, async () => ({ dropped: [{ index: 0, reason: 'Earlier band is no longer available' }] })), { refused: 'Earlier band is no longer available', result: { dropped: [{ index: 0, reason: 'Earlier band is no longer available' }] } });
+  assert.deepEqual(await proposeLayoutEdit(p, current, op, async list => ({ dropped: list.length>current.length ? [{ index: 1, reason: 'No room' }] : [] })), { refused: 'No room' });
+  assert.deepEqual(await proposeLayoutEdit(p, current, op, async () => ({ dropped: [{ index: 0, reason: 'Earlier band is no longer available' }] })), { refused: 'Earlier band is no longer available' });
   assert.equal(await proposeLayoutEdit(p, current, op, async () => null), null);
   const accepted = await proposeLayoutEdit(p, current, op, async edits => ({ dropped: [], count: edits.length }));
   assert.deepEqual(accepted.edits, [...current, op]); assert.equal(accepted.result.count, 2);
@@ -468,7 +468,7 @@ test('a multi-area gesture replays once, rejects any refused member and never mu
   const proposed = await proposeLayoutEdits(p, current, actions, async list => { calls++; assert.equal(list.length, 3); return { dropped: [] }; });
   assert.equal(calls, 1); assert.deepEqual(proposed.edits, [...current, ...actions]);
   const refused = await proposeLayoutEdits(p, current, actions, async list => ({ dropped: list.length>current.length ? [{ index: 1, reason: 'Row is locked' }] : [] }));
-  assert.deepEqual(refused, { refused: 'Row is locked', result: { dropped: [] } }); assert.deepEqual({ p, current }, before);
+  assert.deepEqual(refused, { refused: 'Row is locked' }); assert.deepEqual({ p, current }, before);
   p.strips[0].locked = true; calls = 0;
   assert.deepEqual(await proposeLayoutEdits(p, current, actions, async () => { calls++; return {}; }), { refused: 'Row is locked' }); assert.equal(calls, 0);
 });

@@ -83,7 +83,7 @@ test('saved default is on the thumbnail and does not lengthen the card name',()=
 
 test('transient transforms of zero-span lines and groups stay finite',()=>{
  const source=readFileSync(new URL('../components/page-items/MeasuredLayer.svelte',import.meta.url),'utf8');
- const expression=source.match(/node.setAttribute\('transform', (`[^;]+`)\);/)[1];
+ const expression=source.match(/const value=(`[^;]+`);/)[1];
  const transform=new Function('item','base','transform',`return ${expression}`);
  for(const [w,h] of [[0,17],[30,0],[0,0]]) {
   const base=item({w,h}),moved={...base,x:15,y:25};

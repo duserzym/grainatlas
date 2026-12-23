@@ -7,15 +7,17 @@ const {EMPTY_PRINT_THUMBNAIL}=await import('./print-opening-pages.ts');
 const {bindScreenImages}=await import('./print-screen-images.ts');
 const {PrintPageFrame}=await import('./print-page-frame.ts');
 const {PrintGesture}=await import('./print-gesture.ts');
+const {screenPageMarkup}=await import('./print-screen-markup.ts');
+const {preparePrintZoom}=await import('./print-zoom.ts');
 const source=readFileSync(new URL('../components/PrintPage.svelte',import.meta.url),'utf8');
 const script=source.slice(source.indexOf('>')+1,source.indexOf('</script>'));
 const ast=ts.createSourceFile('PrintPage.ts',script,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const effect=ast.statements.find(n=>ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='$effect'&&n.getText(ast).includes('root.replaceChildren')).getText(ast);
-const run=new Function('host','src','entry','alt','frame','document','window','IntersectionObserver','bindScreenImages','devicePixelRatio','EMPTY_PRINT_THUMBNAIL','gesture',ts.transpileModule(`
-  let ready=false,shownSrc='',shownLabel='',releaseMounted=()=>{},mountedMarkup='',mountedScreen,cleanup;
-  const untrack=f=>f(),$effect=f=>cleanup=f();
+const run=new Function('host','src','entry','alt','frame','document','window','IntersectionObserver','bindScreenImages','devicePixelRatio','EMPTY_PRINT_THUMBNAIL','gesture','preparePrintZoom','screenPageMarkup',ts.transpileModule(`
+  let ready=false,shownSrc='',shownLabel='',releaseMounted=()=>{},mountedMarkup='',mountedScreen,cleanup,effect;
+  const untrack=f=>f(),$effect=f=>{effect=f;cleanup=f();};
   ${effect}
-  return {get ready(){return ready;},get label(){return shownLabel;},close(){cleanup?.();releaseMounted();}};
+  return {get ready(){return ready;},get label(){return shownLabel;},refresh(s,e){cleanup?.();src=s;entry=e;cleanup=effect();},close(){cleanup?.();releaseMounted();}};
 `,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText);
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
@@ -27,16 +29,16 @@ class Element {
   querySelectorAll(){return this.images;}
 }
 function setup(markup='old sharp page') {
-  const root={childNodes:markup?[new Element(markup)]:[],swaps:0,replaceChildren(...children){this.swaps++;this.childNodes=children;}};
+  const root={childNodes:markup?[new Element(markup)]:[],swaps:0,querySelectorAll(){return this.childNodes.flatMap(node=>node.images);},replaceChildren(...children){this.swaps++;this.childNodes=children;}};
   const observers=[];
   class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}disconnect(){}show(){this.callback([{isIntersecting:true}]);}}
   const document={createElement:()=>new Element()},window=new EventTarget();
-  const host={shadowRoot:root,getBoundingClientRect:()=>({width:900,height:650})};
-  return {root,document,host,observers,render:(src,entry,alt='Page 2',frame,gesture)=>run(host,src,entry,alt,frame,document,window,Observer,bindScreenImages,1,EMPTY_PRINT_THUMBNAIL,gesture)};
+  const host={shadowRoot:root,closest:()=>null,getBoundingClientRect:()=>({width:900,height:650})};
+  return {root,document,host,observers,render:(src,entry,alt='Page 2',frame,gesture)=>run(host,src,entry,alt,frame,document,window,Observer,bindScreenImages,1,EMPTY_PRINT_THUMBNAIL,gesture,preparePrintZoom,screenPageMarkup)};
 }
 function owner(wait) {
   const errors=[];
-  return {errors,resolved:()=>undefined,complete:()=>wait.promise,image:key=>`blob:${key}`,dimensions:()=>[1600,300],retain:()=>undefined,subscribeImages:()=>()=>{},fail:e=>errors.push(e)};
+  return {errors,waitingForZoom:()=>{},resolved:()=>undefined,complete:()=>wait.promise,image:key=>`blob:${key}`,dimensions:()=>[1600,300],retain:()=>undefined,subscribeImages:()=>()=>{},fail:e=>errors.push(e)};
 }
 const svg=n=>`<svg viewBox="0 0 210 297"><text>Page ${n}</text><image href="grainatlas-band:${n}"/><image href="grainatlas-frame:${n}"/></svg>`;
 test('a deferred page is never mounted; rapid page changes atomically install only the last labelled page',async()=>{
@@ -102,4 +104,18 @@ test('superseded and destroyed page work cannot reappear when the gesture ends',
  const next=h.render('next',{svg:svg(2),screen:owner(latest)},'Page 2',undefined,gesture);
  latest.resolve(svg(2));await flush();assert.equal(h.root.swaps,0);
  gesture.end();assert.equal(h.root.swaps,1);assert.match(h.root.childNodes[0].markup,/>Page 2</);next.close();
+});
+test('real page effect: equivalent late frames and replacement jobs never rewrite the completed page',async t=>{
+ const operations=['Arrange opening','corner resize','Position x','Position y','Height','Piece rotation','Auto-arrange','Arrange drag','item resize','Re-pack the others','label size','scale','grain select','Remove empty page'];
+ const h=setup(''),wait=deferred(),screen=owner(wait),view=h.render('first',{svg:svg(1),screen},'Page 1');
+ wait.resolve(svg(1));await flush();assert.equal(h.root.swaps,1);
+ for(const operation of operations){
+  const before=h.root.swaps;
+  view.refresh(`${operation}: labelled handle`,{svg:svg(1),screen});await flush();
+  const next=owner({promise:Promise.resolve(svg(1))});
+  view.refresh(`${operation}: equivalent new job`,{svg:svg(1),screen:next});await flush();
+  assert.equal(h.root.swaps,before,operation);
+  t.diagnostic(JSON.stringify({operation,late_page_writes:h.root.swaps-before,cause:'PrintPage install equality; image bindings transferred in place'}));
+ }
+ view.close();
 });

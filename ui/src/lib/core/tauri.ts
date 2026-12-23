@@ -1,3 +1,4 @@
+import {PrintJobs,restoredPrintItems} from './print-jobs';
 import {CoreWorkQueue} from './work-queue';
 import {PrintInputTransport,PrintResults} from './print-transport';
 import {GrainTransport,ImmutableGrainJson} from './transport';
@@ -64,7 +65,7 @@ export class TauriCore implements Core {
 
   async dispose(): Promise<void> {
     this.printClosed = true;
-    this.printResults.clear();this.printInputs.clear();this.printGrains.clear();
+    this.printResults.clear();this.printInputs.clear();this.printGrains.clear();this.printJobs.clear();this.printFrames.clear();
     this.printParser?.terminate();
     for (const reply of this.printReplies.values()) reply.reject(new Error('Project closed'));
     this.printReplies.clear();
@@ -240,9 +241,14 @@ export class TauriCore implements Core {
   async register(pairs: [[number, number], [number, number]][]) {
     return JSON.parse(await this.call<string>('register', { pairs: JSON.stringify(pairs) }));
   }
-  async printPages(job: number): Promise<string[]> { return (await this.printResult<{ pages: string[] }>('print_task', { job, action: 'full', page: 0 })).pages; }
+  async printPages(job: number): Promise<string[]> {
+    return this.printJobs.task(job,'full',async(id,action,page)=>{
+      if(action==='full')return (await this.printResult<{pages:string[]}>('print_task',{job:id,action,page})).pages;
+      await this.call<ArrayBuffer>('print_task',{job:id,action,page});return [];
+    });
+  }
   async printTask(job: number, action: string, page = 0, paper?: import('../paper-brightness').PaperBrightness, idle = false): Promise<Uint8Array> {
-    return bytes(await this.call<ArrayBuffer>('print_task', { job, action, page, ...(paper ? { paper: JSON.stringify(paper) } : {}) },idle || action==='notices' || action==='strip_notice'));
+    return this.printJobs.task(job,action,async(id,op,requestedPage)=>bytes(await this.call<ArrayBuffer>('print_task', { job:id, action:op, page:requestedPage, ...(paper ? { paper: JSON.stringify(paper) } : {}) },idle || op==='notices' || op==='strip_notice')),page);
   }
   async paperOutput(pages: string[] | null, settings: import('../paper-brightness').PaperBrightness): Promise<string[]> {
     return this.printResult('paper_output', { pages: JSON.stringify(pages), settings: JSON.stringify(settings) });
@@ -331,23 +337,24 @@ export class TauriCore implements Core {
     return this.printResult('print_whole', { params: JSON.stringify(params), tone: JSON.stringify(tone) });
   }
 
-  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number, idle=false): Promise<import('../page-items/types').ItemPage | null> { return nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args,idle), plan, data, sheet); }
+  async printPageItems(plan: SheetPlan | null, data: unknown, sheet: number, idle=false): Promise<import('../page-items/types').ItemPage | null> { const run=()=>nativeItems((op,args)=>this.call<string | ArrayBuffer>(op,args,idle), plan, data, sheet); return plan?run():this.printJobs.items(data,run,id=>this.printTask(id,'accept')); }
   async printFonts(): Promise<import('../page-items/types').FontData[]> { return nativeFonts((op,args)=>this.call<string | ArrayBuffer>(op,args)); }
   private printFrames = new PrintFrameMerge();
+  private printJobs = new PrintJobs();
   async printPlanRender(plan: SheetPlan, edits: StripEdit[] | PrintEdits, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, page?: number): Promise<SheetResult> {
     const print=this.printInputs.prepare('printPlanRender',{plan,edits,grains,tone});
     const payload=this.printGrains.prepare('printPlanRender',print.args);
     const request=this.printMessage<Record<string,string>>({encode:true,args:payload.args,printReuse:print.reuse,grainKeys:payload.grainKeys,grainOutlines:payload.grainOutlines},payload.transfers);
     const args=await request;
     payload.commit();print.commit();
-    return this.printFrames.accept(await this.printResult<SheetResult>('print_plan_render', {...args,page:page ?? null,frameBase:this.printFrames.job}));
+    return this.printJobs.remember(this.printFrames.accept(await this.printResult<SheetResult>('print_plan_render', {...args,page:page ?? null,frameBase:this.printFrames.job})),items=>this.printPlanRender(items===undefined?plan:{...plan,params:{...plan.params,print_items:items}},restoredPrintItems(edits,items),grains,tone,page));
   }
   async printBandImage(areaId: string, mosaicRectUm: SheetRect, tone: Record<string, ToneParams>): Promise<Uint8Array> {
     return bytes(await this.call<ArrayBuffer>('print_band_image', { areaId, mosaicRectUm, tone: JSON.stringify(tone) }));
   }
 
   async printSheets(params: SheetParams, grains: Record<string, Grain[]>, tone: Record<string, ToneParams>, edits?: PrintEdits, page?: number): Promise<SheetResult> {
-    return this.printFrames.accept(await this.printResult<SheetResult>('print_sheets', { params: JSON.stringify(params), grains: this.grainJson.map(grains), tone: JSON.stringify(tone), edits: edits ? JSON.stringify(edits) : null, page: page ?? null }));
+    return this.printJobs.remember(this.printFrames.accept(await this.printResult<SheetResult>('print_sheets', { params: JSON.stringify(params), grains: this.grainJson.map(grains), tone: JSON.stringify(tone), edits: edits ? JSON.stringify(edits) : null, page: page ?? null })),items=>this.printSheets(items===undefined?params:{...params,print_items:items},grains,tone,restoredPrintItems(edits,items),page));
   }
 }
 

@@ -312,8 +312,8 @@ impl Session {
         r.registration.project_path = self.project_path.clone();
         r.dropped = edited.dropped;
         let cached_plan=r.plan.clone();
-        // Leave unchanged frame trees out of serde traversal. Move their existing
-        // JSON values into the next job; only changed sheets allocate new trees.
+        // Leave unchanged frame trees out of serde traversal. Clone their JSON
+        // values so a candidate cannot consume the displayed job's state.
         let frame_pages=incremental.then(||std::mem::take(&mut r.pages));
         let frame_items=incremental.then(||std::mem::take(&mut r.items));
         let mut value = serde_json::to_value(&r).map_err(invalid)?;
@@ -324,9 +324,9 @@ impl Session {
             if self.sheet_images.sequence.load(std::sync::atomic::Ordering::SeqCst) != id {frame_cache.clear();return Err(invalid("print attempt replaced; make sheets again"));}
             value["job_id"] = id.into();
             let json=if incremental {
-                let previous=job.as_mut().filter(|j|j.id==frame_cache.published && !j.ready && !j.items_dirty);
+                let previous=job.jobs.get(&frame_cache.published).filter(|j|!j.ready && !j.items_dirty);
                 let (mut old_pages,mut old_items)=if let Some(previous)=previous {
-                    (previous.result["pages"].take(),previous.result["items"].take())
+                    (previous.result["pages"].clone(),previous.result["items"].clone())
                 }else{(serde_json::Value::Null,serde_json::Value::Null)};
                 let reuse_value=|old:&mut serde_json::Value,i:usize| -> Option<serde_json::Value> {
                     if frame_cache.changed.contains(&i) {return None;}
@@ -351,8 +351,8 @@ impl Session {
                 value["pages"]=pages;value["items"]=items; json
             } else {serde_json::to_string(&value).map_err(invalid)?};
             if incremental {frame_cache.published=id;}
-            *self.sheet_images.last.lock().unwrap() = Some(last_sheet);
-            *job = Some(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value, fallback: None, pdf: None });
+            if job.active.is_none() { *self.sheet_images.last.lock().unwrap() = Some(last_sheet); }
+            job.insert(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value, fallback: None, pdf: None });
             Ok(json)
         } else { *self.sheet_images.last.lock().unwrap() = Some(last_sheet); serde_json::to_string(&value).map_err(invalid) }
     }
@@ -360,7 +360,7 @@ impl Session {
     fn fallback_job(&self, request: FullRequest, mut result: serde_json::Value) -> Result<String> {
         let id = self.sheet_images.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         result["job_id"] = id.into();
-        *self.sheet_images.job.lock().unwrap() = Some(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: BTreeMap::new(), plan: None, grains: Default::default(), tone: BTreeMap::new(), full: BTreeMap::new(), result: result.clone(), fallback: Some(request), pdf: None });
+        self.sheet_images.job.lock().unwrap().insert(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),std::sync::Arc::downgrade(&o.base))).collect(), styles: BTreeMap::new(), plan: None, grains: Default::default(), tone: BTreeMap::new(), full: BTreeMap::new(), result: result.clone(), fallback: Some(request), pdf: None });
         serde_json::to_string(&result).map_err(invalid)
     }
     pub fn layout_preview(&self, params: &str, grains: &str, spots: &str, labels: &str, tone: &str) -> Result<String> {
@@ -433,8 +433,14 @@ impl Session {
     }
     pub fn print_task_with_paper(&self, id: usize, action: &str, page: usize, paper: Option<crate::layout::paper_lift::PaperBrightness>) -> Result<Vec<u8>> {
         let mut guard = self.sheet_images.job.lock().unwrap();
-        let job = guard.as_mut().filter(|j| j.id == id).ok_or_else(|| invalid("print job replaced; make sheets again"))?;
-        if action == "cancel" { *guard = None; return Ok(b"{}".to_vec()); }
+        if action == "cancel" { guard.remove(id); return Ok(b"{}".to_vec()); }
+        if action == "accept" {
+            let job=guard.jobs.get(&id).ok_or_else(||invalid("print job replaced; make sheets again"))?;
+            if let Some(plan)=&job.plan { *self.sheet_images.last.lock().unwrap()=Some(LastSheet {params:plan.params.clone(),grains:job.grains.clone()}); }
+            guard.active=Some(id);
+            return Ok(b"{}".to_vec());
+        }
+        let job = guard.jobs.get_mut(&id).ok_or_else(|| invalid("print job replaced; make sheets again"))?;
         if action == "pdf_abort" { job.pdf = None; return Ok(b"{}".to_vec()); }
         if !job.sources.iter().all(|(id, source)| self.outputs.get(id).is_some_and(|o| source.ptr_eq(&std::sync::Arc::downgrade(&o.base)))) { return Err(invalid("print source changed; make sheets again")); }
         if action == "notices" || action == "screen" {
@@ -674,7 +680,7 @@ pub(super) struct BandImageCache {
     last: std::sync::Mutex<Option<LastSheet>>,
     sequence: std::sync::atomic::AtomicUsize,
     clock: std::sync::atomic::AtomicUsize,
-    job: std::sync::Mutex<Option<PrintJob>>,
+    job: std::sync::Mutex<PrintJobs>,
     #[cfg(test)]
     misses: std::sync::atomic::AtomicUsize,
 }
@@ -686,7 +692,7 @@ impl Default for BandImageCache {
     }
 }
 impl BandImageCache {
-    pub(super) fn clear(&self) { *self.geometry.lock().unwrap()=None; self.frames.lock().unwrap().clear(); *self.replay.lock().unwrap()=Default::default(); self.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst); self.images.lock().unwrap().clear(); *self.last.lock().unwrap() = None; *self.job.lock().unwrap() = None; }
+    pub(super) fn clear(&self) { *self.geometry.lock().unwrap()=None; self.frames.lock().unwrap().clear(); *self.replay.lock().unwrap()=Default::default(); self.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst); self.images.lock().unwrap().clear(); *self.last.lock().unwrap() = None; *self.job.lock().unwrap() = PrintJobs::default(); }
     fn image(&self, img: &crate::layout::AreaImage, rect: [f64; 4], style: &str, source: &std::sync::Arc<Vec<u8>>, grains: &[Grain], enhance: &EnhanceParams) -> (Vec<u8>, String) {
         let key = format!("{}:{:p}:{}:{}:{}:{:?}:{}", img.id, std::sync::Arc::as_ptr(source), img.w, img.h, img.um_per_px.to_bits(), rect.map(f64::to_bits), style);
         let used = self.clock.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -775,6 +781,21 @@ struct PrintJob {
     result: serde_json::Value,
     fallback: Option<FullRequest>,
     pdf: Option<crate::layout::pdf::PdfBuilder>,
+}
+// Candidates own their state until the caller explicitly accepts or cancels them.
+// The displayed job remains addressable across failed renders and stale replies.
+#[derive(Default)]
+struct PrintJobs { active: Option<usize>, jobs: BTreeMap<usize,PrintJob> }
+impl PrintJobs {
+    fn insert(&mut self, job:PrintJob) {
+        // One accepted job and one successor; superseded probes are disposable.
+        self.jobs.retain(|id,_|Some(*id)==self.active);
+        self.jobs.insert(job.id,job);
+    }
+    fn remove(&mut self,id:usize) { self.jobs.remove(&id);if self.active==Some(id){self.active=None;} }
+    fn current(&self)->Option<usize> { self.active.or_else(||self.jobs.last_key_value().map(|(id,_)|*id)) }
+    fn as_ref(&self)->Option<&PrintJob> { self.jobs.get(&self.current()?) }
+    fn as_mut(&mut self)->Option<&mut PrintJob> { let id=self.current()?;self.jobs.get_mut(&id) }
 }
 fn preview_band(a: &SheetArea, rect: [f64; 4], output: &super::pipeline::AreaOutput, k: f64, paper: [f64; 2]) -> (Vec<u8>, String) {
     // Compatibility API: persisted legacy-preview goldens retain their pixels.

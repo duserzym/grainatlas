@@ -24,7 +24,7 @@ export function createTransactions(app,base,renderer,lazyFrames=false,initialPag
  const history=new StripHistory(),placement=true,editorState={arrange:false};let page=initialPage;
  const pendingEvents=[],onpending=value=>pendingEvents.push({value,result}),announce=()=>{},onrefused=reason=>refusals.push(reason),refusals=[];
  const onresult=r=>result=r,onchange=()=>{storePrintEdits(app,base,history.edits,result.plan,true);app.persist();};
- app.core=Promise.resolve({printPlanRender:renderer,printSheets:(params)=>renderer({...base,params},[])});
+ app.core=Promise.resolve({printTask:async()=>{},printPlanRender:renderer,printSheets:(params)=>renderer({...base,params},[])});
  app.run=async(_label,fn)=>fn();
  ${section('  let queue:', '  function edit(')}
  ${section('  export function setPageDesign(', '  function selectMany(').replaceAll('export function','function')}
@@ -91,9 +91,9 @@ test('an accepted mixed move commits the band recipe and item design as one undo
  await editor.commitItems(design(),[move]);assert.deepEqual(json(app.project.print_items),design());assert.equal(app.project.print_sheets.edits[0].op,'move');
  app.undo();assert.equal(app.project.print_items,undefined);assert.equal(app.project.print_sheets,undefined);assert.equal(app.canUndo,false);
 });
-test('a refused mixed move restores the accepted export job and never checkpoints item changes',async()=>{
+test('a refused mixed move preserves the accepted export job and never checkpoints item changes',async()=>{
  const calls=[];const {app,editor}=setup(async(plan,input)=>{const edits=input.edits??input;calls.push({plan:json(plan),edits:json(edits)});return {plan,pages:['page'],dropped:edits.length?[{index:0,reason:'Synthetic refusal'}]:[]};});
- await editor.commitItems(design(),[move]);assert.equal(calls.length,2);assert.equal(calls[1].plan.params.print_items,undefined);assert.deepEqual(calls[1].edits,[]);
+ await editor.commitItems(design(),[move]);assert.equal(calls.length,1,'a refusal leaves the accepted job in place without a second replay');
  assert.equal(app.project.print_items,undefined);assert.equal(app.canUndo,false);assert.deepEqual(editor.refusals,['Synthetic refusal']);
 });
 test('locked mixed selections never render or change the project',async()=>{
