@@ -1,3 +1,4 @@
+import { stringifySavedProject } from './saved-json.ts';
 import { transportSnapshot } from './core/transport.ts';
 import { readProjectTone } from './project-tone.ts';
 import { timed } from './sync-perf.ts';
@@ -111,13 +112,15 @@ export function newerStoredCopy(file: Project, path: string, modifiedMs: number,
   }
 }
 
-/** Saved projects use their uuid and location; packages alone retain their legacy storage. */
-export function persistProject(project: Project, path: string | null, when = new Date().toISOString(), storage?: CopyStorage): boolean {
+/** Saved projects use their uuid and location; packages alone retain their legacy storage.
+ * Only the interactive store opts into caching its immutable rows. */
+export function persistProject(project: Project, path: string | null, when = new Date().toISOString(), storage?: CopyStorage, immutableRows = false): boolean {
   if (!canWrite()) return true;
   try {
     const target = storage ?? appStorage;
-    if (path) target.setItem(storedCopyKey(project.uuid, path), timed('project.stringify', () => JSON.stringify({ saved_at: when, path, project })));
-    else target.setItem(PROJECT_PREFIX + project.package.name, timed('project.stringify', () => JSON.stringify(project)));
+    const serialize = () => immutableRows ? stringifySavedProject(project) : JSON.stringify(project);
+    if (path) target.setItem(storedCopyKey(project.uuid, path), timed('project.stringify', () => `{"saved_at":${JSON.stringify(when)},"path":${JSON.stringify(path)},"project":${serialize()}}`));
+    else target.setItem(PROJECT_PREFIX + project.package.name, timed('project.stringify', serialize));
     const recent = JSON.parse(target.getItem(RECENT_KEY) || '[]') as ReturnType<typeof readRecent>;
     const thumbnail = recent.find(r => r.id === project.uuid)?.thumbnail;
     const entries = recent.filter((r) => r.name !== project.package.name);

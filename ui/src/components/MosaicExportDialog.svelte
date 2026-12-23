@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { mosaicPlanProject } from '../lib/mosaic-plan-project';
   import ProgressBar from '../lib/ui/ProgressBar.svelte';
   import { onMount } from 'svelte';
   import { current } from '../lib/store.svelte';
@@ -42,8 +43,9 @@
     })();
     return () => { disposed = true; revision++; previous?.focus(); };
   });
+  const planningProject = $derived(project ? mosaicPlanProject(project) : null);
   $effect(() => {
-    const c = core, p = project, selected = [...ids], mode = format === 'jpg' ? 'displayed' : format === 'png' && pngBits === 16 ? 'original' : values, mount = scope === 'mount', fmt = format, depth = pngBits, q = quality, choice = sizeChoice;
+    const c = core, p = planningProject, selected = [...ids], mode = format === 'jpg' ? 'displayed' : format === 'png' && pngBits === 16 ? 'original' : values, mount = scope === 'mount', fmt = format, depth = pngBits, q = quality, choice = sizeChoice;
     const tone = $state.snapshot(app.tone);
     if (!c || !p) return;
     const token = ++revision;

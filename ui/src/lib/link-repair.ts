@@ -9,8 +9,12 @@ export interface LinkIssue {
   reason: string;
 }
 
-/** Build once per snapshot. Bounds come from the outline, never a cached centroid/bbox. */
-function geometryIndex(mine: Elements) {
+const geometryCache = new WeakMap<Elements['grains'], Map<string, { grain: SyncGrain; bounds: number[] }[]>>();
+
+/** Build once per immutable grain snapshot. Bounds come from the outline, never a cached centroid/bbox. */
+function geometryIndex(mine: Elements, immutable: boolean) {
+  const cached = immutable ? geometryCache.get(mine.grains) : undefined;
+  if (cached) return cached;
   const areas = new Map<string, { grain: SyncGrain; bounds: number[] }[]>();
   for (const grain of mine.grains) {
     const points = grain.polygon_um;
@@ -24,12 +28,13 @@ function geometryIndex(mine: Elements) {
     rows.push({ grain, bounds }); areas.set(grain.area_id, rows);
   }
   for (const rows of areas.values()) rows.sort((a, b) => a.bounds[0] - b.bounds[0]);
+  if (immutable) geometryCache.set(mine.grains, areas);
   return areas;
 }
 
 /** Only present spots participate. A removed spot is never recreated by spatial inference. */
-export function linkIssues(mine: Elements, database: ReadElements, uuid: string, held: ReadonlySet<string> = new Set()): LinkIssue[] {
-  const index = geometryIndex(mine);
+export function linkIssues(mine: Elements, database: ReadElements, uuid: string, held: ReadonlySet<string> = new Set(), immutable = false): LinkIssue[] {
+  const index = geometryIndex(mine, immutable);
   const originals = new Map(database.spots.map(s => [s.id, s]));
   const grains = new Map(mine.grains.map(g => [g.id, g]));
   const registered = new Map(database.grains.filter(g => g.id).map(g => [g.id, g]));

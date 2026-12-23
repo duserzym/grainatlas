@@ -6,9 +6,9 @@ import type { View } from './view.ts';
 export function screenTransform(sample: () => Affine | null) {
   let cached: { live: View; rendered: View; bounds: DOMRect; inverse: Affine | null } | undefined;
   return (live: View, rendered: View, bounds: DOMRect): Affine | null => {
-    if (cached?.live === live && cached.rendered === rendered && cached.bounds === bounds) return cached.inverse;
+    if (cached?.live === live && cached.rendered === rendered && cached.bounds.x === bounds.x && cached.bounds.y === bounds.y && cached.bounds.width === bounds.width && cached.bounds.height === bounds.height && cached.bounds.left === bounds.left && cached.bounds.top === bounds.top) return cached.inverse;
     const inverse = sample();
-    cached = inverse ? { live, rendered, bounds, inverse } : undefined;
+    cached = inverse ? { live, rendered, bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, left: bounds.left, top: bounds.top } as DOMRect, inverse } : undefined;
     return inverse;
   };
 }

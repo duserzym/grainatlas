@@ -75,9 +75,13 @@ export class FileStorage {
     }
     return { path, values };
   }
-  async write(key: string, value: string | null): Promise<void> {
+  async write(key: string, value: string | null, valueJSON?: string): Promise<void> {
     const entry: Entry = { ...this.entries.get(key), version: 1, value, committed: true };
-    await this.commands.write(key, JSON.stringify(entry));
+    // AppStorage already escaped this exact value for the synchronous journal.
+    // Reuse those bytes without scanning the multi-megabyte string again.
+    const contents = valueJSON === undefined ? JSON.stringify(entry)
+      : `{${Object.keys(entry).map(k => `${JSON.stringify(k)}:${k === 'value' ? valueJSON : JSON.stringify(entry[k as keyof Entry])}`).join(',')}}`;
+    await this.commands.write(key, contents);
     this.entries.set(key, entry);
   }
 }

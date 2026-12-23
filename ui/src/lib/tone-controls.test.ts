@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { midpoint, midpointGamma, remapBins, clipping, identityLut, DISPLAY_DEFAULTS, baseTone } from './tone-controls';
 import { neutralTone, curveTone, isNeutral, overlayFor } from './bundle-tone';
 import { pixelSignature, comparablePixelKey } from './sync-pixels';
@@ -35,9 +35,12 @@ test('old signatures match neutral extension fields, every new non-neutral opera
     expect(isNeutral(overlayFor(q,'a','different').display)).toBe(true);
   }
 });
-function fakeGL(){
+afterEach(() => vi.restoreAllMocks());
+function fakeGL(uploadMs=0){
+  let clock=0;
+  if(uploadMs)vi.spyOn(performance,'now').mockImplementation(()=>clock);
   const calls:{data:unknown;w:number;h:number}[]=[];
-  const methods = Object.fromEntries(Object.entries({getShaderParameter:()=>true,getProgramParameter:()=>true,createShader:()=>({}),createProgram:()=>({}),createBuffer:()=>({}),createTexture:()=>({}),getAttribLocation:()=>0,getUniformLocation:(_p:unknown,name:string)=>name,texImage2D:(_a:unknown,_b:unknown,_c:unknown,w:number,h:number,_d:unknown,_e:unknown,_f:unknown,data:unknown)=>calls.push({data,w,h})}).map(([name,fn])=>[name,vi.fn(fn)]));
+  const methods = Object.fromEntries(Object.entries({getShaderParameter:()=>true,getProgramParameter:()=>true,createShader:()=>({}),createProgram:()=>({}),createBuffer:()=>({}),createTexture:()=>({}),getAttribLocation:()=>0,getUniformLocation:(_p:unknown,name:string)=>name,texImage2D:(_a:unknown,_b:unknown,_c:unknown,w:number,h:number,_d:unknown,_e:unknown,_f:unknown,data:unknown)=>{clock+=uploadMs;return calls.push({data,w,h});}}).map(([name,fn])=>[name,vi.fn(fn)]));
   const constants: Record<string,number> = {};
   const gl=new Proxy(methods as Record<string,unknown>,{get:(o,k)=>{
     const name=String(k);
@@ -48,7 +51,7 @@ function fakeGL(){
 }
 test('GPU selection falls back on missing/failed contexts; forced fallback does not allocate GL',()=>{
   const ctx=vi.fn(()=>null),canvas={getContext:ctx} as unknown as HTMLCanvasElement;
-  expect(selectToneRenderer(canvas)).toBeNull();expect(selectToneRenderer(canvas,true)).toBeNull();expect(ctx).toHaveBeenCalledTimes(1);
+  expect(selectToneRenderer(canvas)).toBeNull();expect(selectToneRenderer(canvas,true)).toBeNull();expect(ctx).toHaveBeenCalledTimes(1);expect(ctx).toHaveBeenCalledWith('webgl2',expect.objectContaining({failIfMajorPerformanceCaveat:true}));
 });
 test('GPU init executes the single image program with both filtering/clipping variants before the first tile',()=>{
   const {gl,methods}=fakeGL(),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
@@ -63,8 +66,8 @@ test('GPU init executes the single image program with both filtering/clipping va
   for(const name of ['compileShader','linkProgram','getUniformLocation'])expect(methods[name].mock.calls.length,name).toBe(0);
   renderer.dispose();
 });
-for(const adjusted of [false,true])test(`GPU paints bound ${adjusted?'adjusted':'identity'} tile preparation to one and keep a ready coarse fallback`,()=>{
-  const {gl,methods}=fakeGL(),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
+for(const adjusted of [false,true])test(`GPU paints bound ${adjusted?'adjusted':'identity'} tile preparation to one on slow GL and keep a ready coarse fallback`,()=>{
+  const {gl,methods}=fakeGL(4),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
   const renderer=new ToneGL(canvas),lut=identityLut();if(adjusted)lut[128]=192;renderer.setLut(lut);
   const tile=()=>({w:256,h:256,width:256,height:256,data:new Uint8Array(256*256)});
   const coarse=tile(),detail=Array.from({length:12},tile);
@@ -112,7 +115,7 @@ test('GPU switches nearest/bilinear in the shader without changing raw texture s
   renderer.dispose();
 });
 test('deferred GPU tiles finish painting without further input and leave no idle repaint loop',()=>{
-  const {gl}=fakeGL(),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
+  const {gl}=fakeGL(4),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
   const renderer=new ToneGL(canvas);renderer.setLut(identityLut());
   const tiles=Array.from({length:8},()=>({w:1,h:1,width:1,height:1,data:new Uint8Array([128])}));
   let scene=0,id=0,paints=0;
@@ -217,4 +220,14 @@ test('fallback coalesces a burst during mapping to the latest LUT; stale results
   const old={width:1,height:1,close:vi.fn()} as unknown as ImageBitmap;release.shift()!(old);await Promise.resolve();await Promise.resolve();await Promise.resolve();
   expect(mapped).toEqual([128,99]);const newest={width:1,height:1,close:vi.fn()} as unknown as ImageBitmap;release.shift()!(newest);
   expect(await ready).toBe(newest);expect(old.close).toHaveBeenCalledOnce();cache.clear();
+});
+
+test('fast GPU uploads consume the four millisecond budget and cached tiles remain immediately available',()=>{
+  const {gl}=fakeGL(.5),canvas={getContext:()=>gl,width:1280,height:800} as unknown as HTMLCanvasElement;
+  const renderer=new ToneGL(canvas);renderer.setLut(identityLut());renderer.fillRect(0,0,1280,800);
+  const tiles=Array.from({length:24},()=>({w:256,h:256,width:256,height:256,data:new Uint8Array(256*256)}));
+  for(const tile of tiles)renderer.prepare(tile);
+  expect(renderer.uploads).toBe(8);expect(renderer.pending).toBe(true);
+  for(const tile of tiles.slice(0,8))expect(renderer.prepare(tile)).toBe(true);
+  expect(renderer.uploads).toBe(8);renderer.dispose();
 });

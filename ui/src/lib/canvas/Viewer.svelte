@@ -24,6 +24,8 @@
   import { framePaint } from './frame-paint';
   import { overlayCamera, overlayDelta, OVERLAY_MARGIN } from './overlay-camera';
   import { screenTransform } from './screen-transform';
+  import { pixelRevision } from './pixel-revision';
+  import { watchImageBackground } from './image-background';
   import { animatedView } from './animated-view';
   import { navigationIdle } from './navigation-idle';
 
@@ -33,6 +35,7 @@
   let {
     core,
     areaId,
+    sceneKey = areaId,
     mosaic,
     extent,
     lut,
@@ -67,6 +70,7 @@
     /** Where pyramid tiles come from: the core, or a published bundle on a server. */
     core: Pick<Core, 'pyramidTile'>;
     areaId: string;
+    sceneKey?: string;
     mosaic: MosaicJson | null;
     /** Size in mosaic pixels when there is no mosaic. */
     extent?: { w: number; h: number };
@@ -240,6 +244,7 @@
     }
   }
 
+  let imageBackground = '#05070b';
   function drawImage(cache: TileCache) {
     const dpr = window.devicePixelRatio || 1;
     const W = Math.round(size.w * dpr), H = Math.round(size.h * dpr);
@@ -248,9 +253,9 @@
       canvas.height = H;
     }
     if (gpu) gpu.showClipping = showClipping;
-    const ctx = gpu ?? canvas.getContext('2d')!;
+    const ctx = gpu ?? canvas.getContext('2d', { willReadFrequently: true })!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (!gpu) ctx.fillStyle = getComputedStyle(host).getPropertyValue('--image-bg').trim() || '#05070b';
+    if (!gpu) ctx.fillStyle = imageBackground;
     ctx.fillRect(0, 0, W, H);
     if (!mosaic) return;
     const levels = mosaic.levels;
@@ -312,11 +317,11 @@
     for (const t of coarse) get(t.area, t.level, t.col, t.row);
     const got = new Map<string, ImageBitmap | RawTile | null>();
     for (const t of visible) got.set(`${t.col}/${t.row}`, get(t.area, t.level, t.col, t.row));
-    // Both bitmap re-toning and real pixel revisions publish the whole visible
-    // set together. Until then every visible tile comes from the retained set.
+    // Keep missing replacements visible from the retained generation; CPU
+    // mappings publish individually and finish with the exact current LUT.
     cache.commitDisplay([...got.values()].every(Boolean));
     if (cache.hasPrevious) for (const t of visible)
-      got.set(`${t.col}/${t.row}`, cache.peekPrevious(t.area, t.level, t.col, t.row));
+      if (!got.get(`${t.col}/${t.row}`)) got.set(`${t.col}/${t.row}`, cache.peekPrevious(t.area, t.level, t.col, t.row));
     // The backdrop only while some visible tile is still loading.
     if ([...got.values()].some((b) => !b)) drawPreview();
     for (let r = r0; r <= r1; r++) {
@@ -353,6 +358,7 @@
     untrack(()=>gpu?.clear());
     cache = new TileCache(core);
     cache.atomic = true;
+    cache.progressive = true;
     drawnLut = null;
     cache.rawOnly=!!untrack(()=>gpu);
     cache.onLoad = () => { tileScene++; schedule(); };
@@ -363,18 +369,24 @@
     gpu; lut; drawnLut = null;
     schedule();
   });
-  let seen = '';
-  let seenArea = '';
+  const revision = pixelRevision();
   $effect(() => {
-    const key = `${version}/${areaId}`;
-    if (key !== seen) {
-      if (seen) {
-        if (seenArea === areaId) cache?.invalidatePixels();
-        else { cache?.clear(); gpu?.clear(); }
-      }
-      seen = key; seenArea = areaId;
-    }
-    schedule();
+    const id = areaId, pixels = version;
+    untrack(() => {
+      const action = revision(id, pixels);
+      if (action === 'invalidate') cache?.invalidatePixels();
+      if (action === 'clear') { cache?.clear(); gpu?.clear(); }
+      schedule();
+    });
+  });
+  $effect(() => {
+    sceneKey;
+    untrack(() => {
+      navigation.clear();
+      camera.immediate(view ?? fittedView());
+      ringPixels.clear();
+      schedule();
+    });
   });
   $effect(() => {
     v;
@@ -406,6 +418,10 @@
   }
 
   onMount(() => {
+    const stopTheme = watchImageBackground(host, colour => {
+      imageBackground = colour;
+      schedule();
+    });
     // A keyed area replacement must not inherit the previous area's frozen camera.
     overlayView = v;
     cameraMoving = false;
@@ -448,6 +464,7 @@
       canNudge: () => canNudge?.() ?? true,
     });
     return () => {
+      stopTheme();
       unregisterZoom();
       ro.disconnect();
       detach();
@@ -529,12 +546,18 @@
       <svg class="overlay" width={size.w} height={size.h}>
         <g bind:this={overlayRoot} transform="matrix({m.join(' ')})">
           {@render overlay?.(rendered)}
-          {#if imageEdits}<g transform="scale({1/umPerPx})"><ImageEditOverlay edits={imageEdits} width={ext.w*umPerPx} height={ext.h*umPerPx} /></g>{/if}
-          {@render imageControls?.(rendered)}
         </g>
       </svg>
     </div>
   </div>
+  {#if imageEdits || imageControls}
+    <svg class="overlay moving-overlay image-controls" width={size.w} height={size.h}>
+      <g transform="matrix({matrix(v).join(' ')})">
+        {#if imageEdits}<g transform="scale({1/umPerPx})"><ImageEditOverlay edits={imageEdits} width={ext.w*umPerPx} height={ext.h*umPerPx} /></g>{/if}
+        {@render imageControls?.(v)}
+      </g>
+    </svg>
+  {/if}
   {#if screenOverlay}<svg class="screen-overlay" width={size.w} height={size.h}>{@render screenOverlay(v)}</svg>{/if}
   {@render pointerOverlay?.(v)}
   {#if movingOverlay}
@@ -571,6 +594,7 @@
     contain: paint;
     transform: translateZ(0);
   }
+  .image-controls :global([data-image-handle]) { pointer-events: all; }
   .screen-overlay { pointer-events: none; }
   .overlay, .screen-overlay {
     position: absolute;

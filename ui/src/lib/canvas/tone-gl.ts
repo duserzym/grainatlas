@@ -41,6 +41,7 @@ export class ToneGL {
   private version = 0;
   private smoothingValue: boolean | null = null;
   private preparations = 0;
+  private uploadStarted = 0;
   private cameraDirty = true;
   private clippingValue: boolean | null = null;
   pending = false;
@@ -54,7 +55,7 @@ export class ToneGL {
 
   constructor(readonly canvas: HTMLCanvasElement) {
     // Retain the displayed pixels for contrast, screenshots and bitmap copying.
-    const g = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
+    const g = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true, failIfMajorPerformanceCaveat: true });
     if (!g) throw new Error('WebGL2 unavailable');
     this.gl = g;
     g.disable(g.DITHER);
@@ -143,12 +144,12 @@ export class ToneGL {
 
   fillRect(_x: number, _y: number, _w: number, _h: number) {
     const g = this.gl;
-    this.preparations = 0; this.pending = false; this.cameraDirty = true;
+    this.preparations = 0; this.uploadStarted = performance.now(); this.pending = false; this.cameraDirty = true;
     g.viewport(0, 0, this.canvas.width, this.canvas.height);
     g.clearColor(.02, .027, .043, 1); g.clear(g.COLOR_BUFFER_BIT);
   }
 
-  /** At most one new tile upload per paint. Cached tiles are always ready,
+  /** Upload within four milliseconds per paint. Cached tiles are always ready,
    * including immediately after a tone change. */
   prepare(raw: RawTile): boolean {
     const g = this.gl;
@@ -159,7 +160,7 @@ export class ToneGL {
       cached.touched = ++this.clock;
       return true;
     }
-    if (this.preparations >= 1) { this.pending = true; return false; }
+    if (this.preparations >= 1 && performance.now() - this.uploadStarted >= 4) { this.pending = true; return false; }
     this.preparations++;
     g.activeTexture(g.TEXTURE0);
     if (!cached) {

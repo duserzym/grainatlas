@@ -3,6 +3,7 @@ import { TileCache, TILE_CONCURRENCY } from './canvas/tiles';
 import { mapGrey, decodeGrey } from './canvas/tile-pixel-data';
 import { TilePixels } from './canvas/tile-pixels';
 import type { RawImage } from './core/core';
+import { pixelRevision } from './canvas/pixel-revision';
 
 const raw = (): RawImage => ({ w: 2, h: 2, data: new Uint8Array([0, 90, 180, 255]) });
 const bitmap = () => ({ width: 2, height: 2, close: vi.fn() }) as unknown as ImageBitmap;
@@ -216,4 +217,71 @@ for (const rawOnly of [false,true]) test(`pixel revisions keep the last displaye
   cache.commitDisplay(true); expect(cache.hasPrevious).toBe(false);
   if (rawOnly) expect(cache.peekRaw('a',0,0,0)!.data[0]).toBe(3);
   cache.clear();
+});
+
+test('interactive CPU tone publishes completed obsolete work during continuous input and refines to exact latest bytes', async () => {
+  vi.useFakeTimers();
+  const releases: (() => void)[] = [], mapped: number[][] = [];
+  const created: ImageBitmap[] = [];
+  let initial = true;
+  const core = { pyramidTile: vi.fn(async () => raw()) };
+  const cache = new TileCache(core, 32, 8, async (r,lut) => {
+    mapped.push([...r.data].map(v=>lut[v]));
+    const b = bitmap(); created.push(b);
+    if (!initial) await new Promise<void>(resolve=>releases.push(resolve));
+    return b;
+  });
+  cache.atomic = cache.progressive = true;
+  const first = cache.ready('a',0,0,0); await tick(); await first; initial = false;
+  cache.setLut(Uint8Array.from({length:256},(_,i)=>255-i));
+  cache.get('a',0,0,0); await tick();
+  // Change tone while the first CPU job is running, then complete it.
+  const latest = Uint8Array.from({length:256},(_,i)=>Math.min(255,i+20));
+  cache.setLut(latest);releases.shift()!();await tick();
+  expect(cache.peekPrevious('a',0,0,0)).toBe(created[1]);
+  expect(cache.peek('a',0,0,0)).toBeNull();
+  expect(core.pyramidTile).toHaveBeenCalledTimes(1);
+  expect(mapped).toEqual([[0,90,180,255],[255,165,75,0],[20,110,200,255]]);
+  releases.shift()!();await tick();
+  expect(cache.peek('a',0,0,0)).toBe(created[2]);
+  cache.commitDisplay(true);expect(cache.hasPrevious).toBe(false);
+  expect(created[1].close).toHaveBeenCalledOnce();
+  cache.clear();expect(created[2].close).toHaveBeenCalledOnce();
+});
+
+test('progressive tones across areas retain at most one budget of fallback bitmaps', async () => {
+  vi.useFakeTimers();
+  const created: ImageBitmap[] = [];
+  const cache = new TileCache({ pyramidTile: async () => raw() }, 32, 8, async () => {
+    const b = bitmap(); created.push(b); return b;
+  });
+  cache.atomic = cache.progressive = true;
+  for (let i = 0; i < 100; i++) {
+    cache.setLut(new Uint8Array(256).fill(i));
+    const next = cache.ready(`area-${i % 6}`, 0, i, 0);
+    await tick(); await next;
+    const m = cache.memoryReport();
+    expect(m.retainedBitmapBytes).toBeLessThanOrEqual(32);
+    expect(m.bitmapBytes).toBeLessThanOrEqual(32);
+    expect(m.rawBytes).toBeLessThanOrEqual(8);
+  }
+  cache.clear();
+  for (const b of created) expect(b.close).toHaveBeenCalledOnce();
+});
+
+test('six area switches reuse exact cached tiles and pixel revisions still discard stale pixels', async () => {
+  vi.useFakeTimers();
+  const core = { pyramidTile: vi.fn(async () => raw()) }, cache = new TileCache(core, 1024, 1024, async () => bitmap());
+  const revision = pixelRevision(), displayed = new Map<string, ImageBitmap>();
+  for (let pass = 0; pass < 2; pass++) for (let i = 0; i < 6; i++) {
+    const area = `area-${i}`; expect(revision(area, 0)).toBeNull();
+    const promise = cache.ready(area, 0, 0, 0); await tick(); const image = await promise;
+    if (pass) expect(image).toBe(displayed.get(area)); else displayed.set(area, image);
+  }
+  expect(core.pyramidTile).toHaveBeenCalledTimes(6);
+  expect(revision('area-5', 1)).toBe('invalidate'); cache.invalidatePixels();
+  const refreshed = cache.ready('area-5', 0, 0, 0); await tick();
+  expect(await refreshed).not.toBe(displayed.get('area-5')); expect(core.pyramidTile).toHaveBeenCalledTimes(7);
+  expect(revision('area-0', 2)).toBe('clear'); cache.clear();
+  expect(cache.peek('area-5', 0, 0, 0)).toBeNull();
 });

@@ -5,7 +5,7 @@
   import { toneWork } from '../lib/tone-work';
   import { app } from '../lib/store.svelte';
   import { tileBitmap } from '../lib/canvas/tile-pixels';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { cubicOut } from 'svelte/easing';
   import type { Core } from '../lib/core/core';
   import type { AreaRecord, MosaicJson, Spot } from '../lib/core/types';
@@ -300,7 +300,16 @@
       }, () => {});
     }
   });
-  /** Data URLs of the pictures, made again only when a tile lands or the tone changes. */
+  const pictureURLs = new Set<string>();
+  onDestroy(() => { for (const url of pictureURLs) URL.revokeObjectURL(url); });
+  function publishPictures(out: typeof hrefs) {
+    hrefs = out;
+    void tick().then(() => {
+      const used = new Set([...Object.values(hrefs).map(p => p.href), ...[...encoded.values()].map(c => c.picture.href)]);
+      for (const url of pictureURLs) if (!used.has(url)) { URL.revokeObjectURL(url); pictureURLs.delete(url); }
+    });
+  }
+  /** Object URLs of the pictures, made again only when a tile lands or the tone changes. */
   const encoded=new Map<string,{raw:Raw;key:string;picture:{href:string;w:number;h:number;level:number}}>();
   let hrefs=$state<Record<string,{href:string;w:number;h:number;level:number}>>({});
   const pictureWork = {};
@@ -322,12 +331,15 @@
           if(cancelled){bitmap.close();return;}
           const canvas=document.createElement('canvas');canvas.width=raw.w;canvas.height=raw.h;
           canvas.getContext('2d')?.drawImage(bitmap,0,0);bitmap.close();
-          out[id]={href:canvas.toDataURL('image/png'),w:raw.w,h:raw.h,level:L};
+          const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+          if (cancelled || !blob) return;
+          const href = URL.createObjectURL(blob); pictureURLs.add(href);
+          out[id]={href,w:raw.w,h:raw.h,level:L};
           encoded.set(id,{raw,key,picture:out[id]});
         }
         if(!cancelled) {
-          if (toneWork.active) toneWork.defer(pictureWork,()=>{if(!cancelled)hrefs=out;});
-          else hrefs=out;
+          if (toneWork.active) toneWork.defer(pictureWork,()=>{if(!cancelled)publishPictures(out);});
+          else publishPictures(out);
         }
       })().catch(() => { /* Keep the previous picture if a thumbnail cannot be mapped. */ });
     });
