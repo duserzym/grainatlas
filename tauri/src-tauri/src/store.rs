@@ -87,19 +87,31 @@ fn list(root: &Path) -> io::Result<Listing> {
 /// Only rename after the full file has been written and synced. The hook tests
 /// failures before rename without depending on disk quota or OS permissions.
 fn atomic_write(root: &Path, key: &str, contents: &str, before_rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    atomic_write_steps(root, key, contents, before_rename, |_| Ok(()))
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteStep { Created, Written, Flushed, Synced, Closed, Renamed, DirectorySynced }
+fn atomic_write_steps(root: &Path, key: &str, contents: &str, before_rename: impl FnOnce() -> io::Result<()>, mut step: impl FnMut(WriteStep) -> io::Result<()>) -> io::Result<()> {
     let destination = root.join(encoded(key)?);
     regular(&destination)?;
     let temporary = root.join(format!(".{}-{}.tmp", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)));
     let file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
     let result = (|| {
         let mut file = file;
+        step(WriteStep::Created)?;
         serde_json::to_writer(&mut file, &Stored { key: key.into(), contents: contents.into() })?;
+        step(WriteStep::Written)?;
         file.flush()?;
+        step(WriteStep::Flushed)?;
         file.sync_all()?;
+        step(WriteStep::Synced)?;
         drop(file); // Closed before rename, which Windows needs.
+        step(WriteStep::Closed)?;
         before_rename()?;
         fs::rename(&temporary, &destination)?;
-        sync_folder(root)
+        step(WriteStep::Renamed)?;
+        sync_folder(root)?;
+        step(WriteStep::DirectorySynced)
     })();
     if result.is_err() { let _ = fs::remove_file(&temporary); }
     result
@@ -114,21 +126,32 @@ fn remove(root: &Path, key: &str) -> io::Result<()> {
     }
 }
 
+// Filesystem work, including fsync, never runs on the webview event thread.
+// AppStorage still awaits each command in order and retains its journal until
+// this exact atomic write and directory sync have completed.
 #[tauri::command]
-pub fn store_list(app: AppHandle) -> Result<Listing, String> {
-    list(&folder(&app)?).map_err(|e| e.to_string())
+pub async fn store_list(app: AppHandle) -> Result<Listing, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list(&folder(&app)?).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub fn store_read(app: AppHandle, key: String) -> Result<Option<String>, String> {
-    read(&folder(&app)?, &key).map_err(|e| e.to_string())
+pub async fn store_read(app: AppHandle, key: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read(&folder(&app)?, &key).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub fn store_write(app: AppHandle, key: String, contents: String) -> Result<(), String> {
-    atomic_write(&folder(&app)?, &key, &contents, || Ok(())).map_err(|e| e.to_string())
+pub async fn store_write(app: AppHandle, key: String, contents: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        atomic_write(&folder(&app)?, &key, &contents, || Ok(())).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub fn store_remove(app: AppHandle, key: String) -> Result<(), String> {
-    remove(&folder(&app)?, &key).map_err(|e| e.to_string())
+pub async fn store_remove(app: AppHandle, key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        remove(&folder(&app)?, &key).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -183,6 +206,37 @@ mod tests {
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
         atomic_write(&temp.0, key, "new", || Ok(())).unwrap();
         assert_eq!(read(&temp.0, key).unwrap().as_deref(), Some("new"));
+    }
+    #[test]
+    fn reopen_after_every_write_step_preserves_the_last_complete_bytes() {
+        for crash in [WriteStep::Created, WriteStep::Written, WriteStep::Flushed, WriteStep::Synced, WriteStep::Closed, WriteStep::Renamed, WriteStep::DirectorySynced] {
+            let temp = Temp::new();
+            let key = "grainatlas.project.invented";
+            atomic_write(&temp.0, key, "old \n é", || Ok(())).unwrap();
+            let original = fs::read(temp.0.join(encoded(key).unwrap())).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "store::tests::interrupted_writer_child", "--nocapture"])
+                .env("GRAINATLAS_STORE_CRASH_ROOT", &temp.0)
+                .env("GRAINATLAS_STORE_CRASH_STEP", format!("{crash:?}"))
+                .status().unwrap();
+            assert_eq!(status.code(), Some(71));
+            let committed = matches!(crash, WriteStep::Renamed | WriteStep::DirectorySynced);
+            assert_eq!(read(&temp.0, key).unwrap().as_deref(), Some(if committed { "new \n 𐐀" } else { "old \n é" }));
+            if !committed { assert_eq!(fs::read(temp.0.join(encoded(key).unwrap())).unwrap(), original); }
+            assert_eq!(list(&temp.0).unwrap().keys, vec![key.to_string()]);
+        }
+    }
+    #[test]
+    fn interrupted_writer_child() {
+        let Some(root) = std::env::var_os("GRAINATLAS_STORE_CRASH_ROOT") else { return; };
+        let crash = std::env::var("GRAINATLAS_STORE_CRASH_STEP").unwrap();
+        atomic_write_steps(Path::new(&root), "grainatlas.project.invented", "new \n 𐐀", || Ok(()), |at| {
+            // A process exit leaves temporary files and skips cleanup/destructors,
+            // as closing a crashed application does. Reopen must ignore them.
+            if format!("{at:?}") == crash { std::process::exit(71); }
+            Ok(())
+        }).unwrap();
+        panic!("Crash point was not reached");
     }
     #[cfg(unix)]
     #[test]

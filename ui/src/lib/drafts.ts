@@ -1,3 +1,4 @@
+import { stringifySavedDraft } from './saved-json.ts';
 import { timed } from './sync-perf.ts';
 import { canWrite } from './presentation.ts';
 import { appStorage } from './app-storage.ts';
@@ -81,11 +82,12 @@ export function normalizeDraft(draft: Draft): Draft {
     .filter(id => !held.has(`${kind}:${id}`)).map(id => ({ kind, id })));
   return { ...draft, ...(draft.base ? { changes } : {}), element_semantics: 1, review_required: review };
 }
-export function writeDraft(draft: Draft, storage?: DraftStorage): boolean {
+/** Session snapshots can opt into immutable row caching; generic callers may mutate their input. */
+export function writeDraft(draft: Draft, storage?: DraftStorage, immutableRows = false): boolean {
   if (!canWrite()) return true;
   try {
     const s = target(storage);
-    const bytes = timed('draft.stringify', () => JSON.stringify(draft));
+    const bytes = timed('draft.stringify', () => immutableRows ? stringifySavedDraft(draft) : JSON.stringify(draft));
     const different = s.getItem(DRAFT_PREFIX + draft.uuid) !== bytes;
     s.setItem(DRAFT_PREFIX + draft.uuid, bytes);
     s.setItem(DISCARDED, JSON.stringify(arrayAt<string>(s, DISCARDED).filter(id => id !== draft.uuid)));

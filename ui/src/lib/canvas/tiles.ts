@@ -32,13 +32,31 @@ export class TileCache {
   /** Viewer transactions retain one bounded displayed generation until every
    * visible replacement is ready. Export caches keep their immediate semantics. */
   atomic = false;
+  /** Interactive viewers may show completed CPU mappings while refining. */
+  progressive = false;
   private previous: { raw: Map<string, RawImage>; bmp: Map<string, ImageBitmap> } | null = null;
   get hasPrevious() { return this.previous !== null; }
 
   private retainDisplay() {
     if (!this.previous) this.previous = { raw: new Map(this.raw), bmp: this.bmp };
-    else for (const b of this.bmp.values()) b.close();
+    else if (!this.progressive) for (const b of this.bmp.values()) b.close();
+    else for (const [key, b] of this.bmp) {
+      this.retainBitmap(key, b);
+    }
     this.bmp = new Map(); this.bitmapBytes = 0;
+  }
+
+  private retainBitmap(key: string, bitmap: ImageBitmap) {
+    const images = this.previous!.bmp;
+    images.get(key)?.close();
+    images.delete(key); images.set(key, bitmap);
+    let bytes = [...images.values()].reduce((sum, b) => sum + b.width * b.height * 4, 0);
+    while (bytes > this.bitmapBudget) {
+      const first = images.keys().next().value!;
+      const old = images.get(first)!;
+      bytes -= old.width * old.height * 4;
+      old.close(); images.delete(first);
+    }
   }
 
   commitDisplay(ready: boolean) {
@@ -229,7 +247,13 @@ export class TileCache {
       bmp=await timedAsync('tile-bitmap',()=>this.bitmap(raw,lut));
       if(gen!==this.gen){bmp.close();return;}
       if(lut===this.lut)break;
-      bmp.close();
+      // A completed CPU mapping is useful immediately during a continuous
+      // slider gesture. Keep it as a bounded fallback, then refine to the
+      // newest LUT. Never publish an obsolete mapping as the final generation.
+      if (this.atomic && this.progressive && this.previous) {
+        this.retainBitmap(k, bmp);
+        this.onLoad();
+      } else bmp.close();
     }
     this.bmp.set(k, bmp);
     this.bitmapBytes += bmp.width * bmp.height * 4;

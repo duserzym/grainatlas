@@ -636,7 +636,10 @@ class AppState {
   refreshOwnership() {
     if (this.ownershipTimer) clearTimeout(this.ownershipTimer);
     this.ownershipTimer = setTimeout(async () => {
-      const grains = $state.snapshot(this.grains) as Record<string, Grain[]>;
+      // Raw grain rows are immutable (also shared by undo and fullProject).
+      // Core transport owns its boundary copy; snapshotting here walks every
+      // polygon a second time before that copy.
+      const grains = this.grains;
       if (Object.values(grains).filter((g) => g.length).length < 2 || this.readOnly) {
         this.ownership = null;
         return;
@@ -715,7 +718,7 @@ class AppState {
       if (toneWork.active) { toneWork.defer(this.tonePersistence, () => this.persistNow(), true); return; }
       const p = this.fullProject(false);
       if (p) {
-        appStorage.track(this, 'project', () => persistProject(p, path));
+        appStorage.track(this, 'project', () => persistProject(p, path, undefined, undefined, true));
         this.sync.track();
       }
     });
@@ -730,7 +733,7 @@ class AppState {
     const p = this.fullProject();
     if (!p) return false;
     const path = this.projectPath?.path ?? null;
-    const saved = await appStorage.trackDurable(this, 'project', () => persistProject(p, path));
+    const saved = await appStorage.trackDurable(this, 'project', () => persistProject(p, path, undefined, undefined, true));
     if (this.project?.uuid !== p.uuid || (this.projectPath?.path ?? null) !== path) return false;
     this.sync.track();
     return saved;
@@ -746,7 +749,7 @@ class AppState {
       if (toneWork.active) { toneWork.defer(this.printLabelWrite, () => this.persistPrintLabels(), true); return; }
       const p = this.fullProject(false);
       if (p) {
-        appStorage.track(this, 'project', () => persistProject(p, path));
+        appStorage.track(this, 'project', () => persistProject(p, path, undefined, undefined, true));
         this.sync.trackPrintRecipe();
       }
     });

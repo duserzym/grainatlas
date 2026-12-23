@@ -16,7 +16,7 @@ import { timed } from '${new URL('./sync-perf.ts',import.meta.url).href}';
 import { emptyAddPreview, previewTransition, nextGrainName, namedNewGrain, detectGrainPreview, commitGrainPreview } from '${new URL('./add-grain.ts',import.meta.url).href}';
 import { editedOutline, outlineHandle } from '${new URL('./outline-vertices.ts',import.meta.url).href}';
 import { polygonGrain } from '${new URL('./polygon-edit.ts',import.meta.url).href}';
-import { latestFrame } from '${new URL('./canvas-pointer.ts',import.meta.url).href}';
+import { pointerFrame } from '${new URL('./canvas/pointer-frame.ts',import.meta.url).href}';
 import { CLICK_SLOP } from '${new URL('./canvas/gestures.ts',import.meta.url).href}';
 import { formatName, newId, grainAt } from '${new URL('./spots.ts',import.meta.url).href}';
 import { spotSample } from '${new URL('./grain-owners.ts',import.meta.url).href}';
@@ -32,6 +32,7 @@ export function create(app) {
   const addName=$derived(nextGrainName(detections,sample,patternFor()));
   let addPreview=$state.raw(emptyAddPreview()), addSensitivity=50, addNeedsPixels=$state(false),
       addMode=$state('click'), sensitivityTimer=null, thenSpot=false, spotAfterGrain=null, addBox=null, selGrains=[], cursorScreen=null;
+  const selectedSpotIds=$derived(new Set(app.selection)),selectedGrainIds=$derived(new Set(selGrains));
   const noPixels=$derived(addNeedsPixels);
   ${section('const effectiveAddMode =', 'const addName =')}
   let collapseSpot=null, pressScreen=null, dragCrossedSlop=false, livePrevious=null,
@@ -39,7 +40,7 @@ export function create(app) {
       splitStroke=null, lasso=null, lassoHover=null, stroke=null, imageDrag=null, imageDraft=null,
       rectangle=null, drawing=null, queued=null, snapEdges=false;
   const imagePress=()=>false, hoverFrame={flush(){},clear(){}};
-  const dragFrame=latestFrame(dragNow,fn=>{queued=fn;return 1;},()=>{queued=null;});
+  const dragFrame=pointerFrame(dragNow,()=>!!(splitStroke||lasso||stroke||imageDrag),fn=>{queued=fn;return 1;},()=>{queued=null;});
   let resolver=null;
   const core={
     grainAt:async()=>polygonGrain([[0,0],[80,0],[80,80],[0,80]]),

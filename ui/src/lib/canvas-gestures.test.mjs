@@ -235,7 +235,7 @@ test('tool input caches the rendered screen transform for the drag, including co
   h.send('pointermove'); assert.equal(reads, 1, 'hover uses the live mathematical view without an SVG read');
 });
 
-test('180 tool moves reuse the CTM; camera, settlement, scroll, resize and a new press refresh it', t => {
+test('180 tool moves and unchanged presses reuse CTM; camera, settlement and actual host movement refresh it', t => {
   let live = { cx: 0, cy: 0, w: 800, h: 600, zoom: 1, rot: 0 }, rendered = live;
   let reads = 0;
   const cached = screenTransform(() => { reads++; return inverseAffine(matrix(live)); });
@@ -243,13 +243,16 @@ test('180 tool moves reuse the CTM; camera, settlement, scroll, resize and a new
   h.send('pointerdown');
   for (let i=0; i<180; i++) h.send('pointermove', { clientX: i, clientY: i });
   h.send('pointerup'); assert.equal(reads, 1);
-  h.send('pointerdown'); assert.equal(reads, 2, 'new interaction refreshes repositioned hosts');
+  h.send('pointerdown'); assert.equal(reads, 1, 'unchanged host bounds reuse the rendered transform');
+  h.send('pointerup');h.host.bounds.left=20;h.host.bounds.top=10;
+  h.send('pointerdown'); assert.equal(reads, 2, 'new interaction refreshes actually repositioned hosts');
   live = { ...live, zoom: 2 };
   h.send('pointermove'); assert.equal(reads, 3);
   assert.deepEqual([h.calls.drag.at(-1).x,h.calls.drag.at(-1).y], [-150,-100]);
   rendered = live;
   h.send('pointermove'); assert.equal(reads, 4, 'settling the SVG also invalidates browser precision');
   for (const event of ['scroll','resize']) {
+    h.host.bounds.left++;h.host.bounds.width++;
     h.window.dispatchEvent(new Event(event));
     h.send('pointermove');
   }

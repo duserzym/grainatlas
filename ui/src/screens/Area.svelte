@@ -16,6 +16,8 @@
   import { findGrainsInArea } from '../lib/grain-finding';
   import { autoTone, changeScale, exportPng, resetTone, scaleText, stitch, stitchAll } from '../lib/actions';
   import { rawToCanvas } from '../lib/files';
+  import { loadAreaThumbnails } from '../lib/area-thumbnails';
+  import { onDestroy } from 'svelte';
   import ProjectToneNotice from '../components/ProjectToneNotice.svelte';
   import ToneControls from '../components/ToneControls.svelte';
   import { identityLut } from '../lib/tone-controls';
@@ -106,22 +108,26 @@
     tileSel = b ? b.i : null;
   }
 
+  const thumbnailURLs = new Set<string>();
+  onDestroy(() => { for (const url of thumbnailURLs) URL.revokeObjectURL(url); });
   $effect(() => {
     const m = meta, idx = areaIdx;
-    if (!m || idx < 0) return;
-    (async () => {
-      const core = await app.core;
-      for (const t of m.tiles) {
-        const k = `${m.id}/${t.index}`;
-        if (thumbs[k]) continue;
-        try {
-          const img = await core.tileThumb(idx, t.index, 240);
-          thumbs = { ...thumbs, [k]: rawToCanvas(img).toDataURL('image/jpeg', 0.8) };
-        } catch {
-          /* unreadable tile: leave blank */
-        }
-      }
+    if (!m || idx < 0 || summary) return;
+    let cancelled = false;
+    const source = app.core;
+    void (async () => {
+      const core = await source;
+      if (cancelled) return;
+      await loadAreaThumbnails(m.tiles, index => core.tileThumb(idx, index, 240),
+        index => !!thumbs[`${m.id}/${index}`], async (index, image) => {
+          const blob = await new Promise<Blob | null>(resolve => rawToCanvas(image).toBlob(resolve, 'image/jpeg', 0.8));
+          if (cancelled || !blob) return;
+          const url = URL.createObjectURL(blob);
+          thumbnailURLs.add(url);
+          thumbs = { ...thumbs, [`${m.id}/${index}`]: url };
+        }, () => cancelled);
     })();
+    return () => { cancelled = true; };
   });
 
   $effect(() => {
@@ -204,9 +210,7 @@
       </div>
       <div class="grid" data-testid="area-view" data-live={app.liveBusy[meta.id] ? 'busy' : 'idle'}>
         {#if tiles}
-          {#key viewKey}
-            {@const sourceKey = viewKey}
-            <Viewer bind:this={viewer} bind:view={() => view, next => setView(sourceKey, next)} core={tiles} areaId={meta.id} mosaic={summary?.mosaic ?? null} extent={frame} lut={imageLut} {showClipping} onrenderer={v=>gpu=v} {imageEdits} umPerPx={viewScale} version={app.pixelsVersion}
+            <Viewer bind:this={viewer} bind:view={() => view, next => setView(viewKey, next)} core={tiles} sceneKey={viewKey} areaId={meta.id} mosaic={summary?.mosaic ?? null} extent={frame} lut={imageLut} {showClipping} onrenderer={v=>gpu=v} {imageEdits} umPerPx={viewScale} version={app.pixelsVersion}
               preview={app.preview[meta.id] ?? null} onlevel={(l) => (app.drawLevel = l)} onclick={tileClick}>
               {#snippet overlay(v)}
                 {#each boxes as b (b.i)}
@@ -231,7 +235,6 @@
                 {/if}
               {/snippet}
             </Viewer>
-          {/key}
         {/if}
         {#if app.liveBusy[meta.id] || app.rendering}<span class="rendering" role="status" data-testid="area-tuning-busy"><StatusChip text="Updating image…" /></span>{/if}
         {#if tiles}

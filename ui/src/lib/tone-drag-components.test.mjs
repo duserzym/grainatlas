@@ -12,6 +12,7 @@ const editorEffect=editor.slice(editor.indexOf('  $effect(()=>{'),editor.indexOf
 const pictureEffect=inset.slice(inset.indexOf('  const pictureWork ='),inset.indexOf('  const pictures ='));
 const source=`
 import { toneWork } from '${new URL('./tone-work.ts',import.meta.url).href}';
+import { tick } from '${import.meta.resolve('svelte')}';
 import { displayToneTable } from '${new URL('./tone-table.svelte.ts',import.meta.url).href}';
 import { toneTables } from '${new URL('./tone-table.ts',import.meta.url).href}';
 import { processingTone } from '${new URL('./tone-table.ts',import.meta.url).href}';
@@ -44,8 +45,10 @@ export function insetModel(bitmap, document) {
   const luts={},current='a',rawVersion=1;
   const mosaics={a:{sha256:'pixels',levels:[{}]}},raw={w:1,h:1,data:new Uint8Array([128])};
   const raws=new Map([['a/pixels/0',raw]]),encoded=new Map();
-  const tileBitmap=bitmap;
+  const tileBitmap=bitmap, pictureURLs=new Set();
+  const URL={createObjectURL:blob=>blob,revokeObjectURL(){}};
   let hrefs=$state({});
+  ${inset.slice(inset.indexOf('  function publishPictures('),inset.indexOf('  /** Object URLs'))}
   const destroy=$effect.root(()=>{${pictureEffect}});
   return {destroy(){unsubscribe();destroy();},get picture(){return hrefs.a?.href;},set active(v){active=v;},set tone(v){lut=new Uint8Array(256).fill(v);}};
 }`;
@@ -71,7 +74,7 @@ test('actual screen table binding coalesces input, suspends inactive screens, an
 });
 function fakeDocument() {
   let pictures=0;
-  return {createElement:()=>({getContext:()=>({drawImage(){}}),toDataURL:()=>`picture-${++pictures}`})};
+  return {createElement:()=>({getContext:()=>({drawImage(){}}),toBlob:callback=>callback(`picture-${++pictures}`)})};
 }
 test('actual MountInset retains its picture across 60 changes, then maps once; collapsed/inactive maps do no work',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});let maps=0;

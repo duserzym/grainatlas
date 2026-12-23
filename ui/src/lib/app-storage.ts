@@ -255,7 +255,7 @@ export class AppStorage {
     const job = this.queue.then(async () => {
       try {
         if (this.files) {
-          await timedAsync('storage.file-write.wall', () => this.files!.write(key, value));
+          await timedAsync('storage.file-write.wall', () => this.files!.write(key, value, journal === null ? undefined : journal.slice(9, -1)));
           this.fallback.delete(key);
           this.clearJournal(key, journal);
           return true;

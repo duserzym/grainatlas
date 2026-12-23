@@ -72,6 +72,9 @@ export interface Elements { spots: SyncSpot[]; grains: SyncGrain[]; labels: Labe
 /** Local-only parents have no database lineage. Keep the project's history intact. */
 export function withKnownLineage(elements: Elements, known: Set<string>): Elements {
   return { ...elements, grains: elements.grains.map(grain => {
+    const unchangedParent = !('split_from' in grain) || !!grain.split_from && known.has(grain.split_from);
+    const unchangedMerged = !grain.merged_from || grain.merged_from.length > 0 && grain.merged_from.every(id => known.has(id));
+    if (unchangedParent && unchangedMerged) return grain;
     const out = { ...grain };
     if (!out.split_from || !known.has(out.split_from)) delete out.split_from;
     if (out.merged_from) {
@@ -90,6 +93,7 @@ export function withStoredLineage(elements: Elements, database: ReadElements): E
     if (!previous) return g;
     const parent = splitParent(previous.split_from);
     const merged = previous.merged_from ?? [];
+    if ((g.split_from || !parent) && !merged.length) return g;
     return { ...g, ...(!g.split_from && parent ? { split_from: parent } : {}),
       ...(merged.length ? { merged_from: [...new Set([...merged, ...(g.merged_from ?? [])])] } : {}) };
   }) };
@@ -148,6 +152,7 @@ export function uiSpots(spots: SyncSpot[], grains: ReadGrain[], previous: Spot[]
  * The tiny absolute floor also covers floating arithmetic at zero. Never use
  * a relative tolerance: that can hide micrometre edits at large coordinates. */
 const equal = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
   if (typeof a === 'number' && typeof b === 'number') return Number(a.toPrecision(9)) === Number(b.toPrecision(9)) || Math.abs(a - b) <= 1e-8 + Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b));
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equal(v, b[i]));
   if (a && b && typeof a === 'object' && typeof b === 'object') {
@@ -173,14 +178,15 @@ function equalElement(kind: Kind, before: Element | undefined, after: Element | 
   return equal(before, candidate);
 }
 /** Diff only one immutable collection, preserving legacy identities and protections. */
-export function diffElementKind<K extends Kind>(kind: K, base: ReadElements[K], mine: ReadElements[K]): Changes[K] {
+export function diffElementKind<K extends Kind>(kind: K, base: ReadElements[K], mine: ReadElements[K],
+  project: (rows: ReadElements) => Elements = storedElements, same = equalElement): Changes[K] {
   const beforeInput = { ...emptyElements(), [kind]: base } as ReadElements;
   const afterInput = { ...emptyElements(), [kind]: mine } as ReadElements;
-  const a = storedElements(mapLegacyGrains(beforeInput, afterInput))[kind];
-  const b = storedElements(afterInput)[kind];
+  const a = project(mapLegacyGrains(beforeInput, afterInput))[kind];
+  const b = project(afterInput)[kind];
   const before = new Map<string, Element>(a.map(e => [e.id, e]));
   const after = new Set(b.map(e => e.id));
-  const upsert = b.filter(e => !equalElement(kind, before.get(e.id), e));
+  const upsert = b.filter(e => !same(kind, before.get(e.id), e));
   let removed = a.filter(e => !after.has(e.id)).map(e => e.id);
   if (kind === 'spots') removed = removed.filter(id => !(base as ReadElements['spots']).some(s => s.id === id && s.acquisition_ids?.length));
   return (kind === 'grains' ? { upsert, retire: removed, delete: [] } : { upsert, delete: removed }) as Changes[K];
@@ -189,12 +195,21 @@ export function diffElements(base: ReadElements, mine: ReadElements): Changes {
   return { spots: diffElementKind('spots', base.spots, mine.spots), grains: diffElementKind('grains', base.grains, mine.grains), labels: diffElementKind('labels', base.labels, mine.labels) };
 }
 /** Reuse a kind's result when immutable inputs survive another kind's edit. */
-export function elementDiffer() {
+export function elementDiffer(project: (rows: ReadElements) => Elements = storedElements) {
+  const comparisons = new WeakMap<Element, WeakMap<Element, boolean>>();
+  const same = (kind: Kind, before: Element | undefined, after: Element | undefined): boolean => {
+    if (!before || !after) return before === after;
+    let rows = comparisons.get(before);
+    if (!rows) { rows = new WeakMap(); comparisons.set(before, rows); }
+    const cached = rows.get(after);
+    if (cached !== undefined) return cached;
+    const result = equalElement(kind, before, after); rows.set(after, result); return result;
+  };
   const cache: Partial<{ [K in Kind]: { base: ReadElements[K]; mine: ReadElements[K]; result: Changes[K] } }> = {};
   return <K extends Kind>(kind: K, base: ReadElements[K], mine: ReadElements[K]): Changes[K] => {
     const previous = cache[kind];
     if (previous?.base === base && previous.mine === mine) return previous.result as Changes[K];
-    const result = diffElementKind(kind, base, mine);
+    const result = diffElementKind(kind, base, mine, project, same);
     Object.assign(cache, { [kind]: { base, mine, result } });
     return result;
   };

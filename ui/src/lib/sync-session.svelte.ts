@@ -1,3 +1,6 @@
+import { toneWork } from './tone-work';
+import { immutableElements } from './immutable-elements';
+import { normalizedGrains } from './sync-grains';
 import { FrameUpdate } from './frame-update';
 import { syncCompute, yieldToInput } from './sync-compute';
 import { timed, timedAsync } from './sync-perf';
@@ -137,7 +140,7 @@ export class SyncSession {
   private linkReviewDatabase = $derived.by(() => this.serverElements ?? this.draft?.base ?? this.emptyBase);
   private linkReviewUuid = $derived.by(() => this.draft?.linked_uuid ?? this.app.project?.uuid ?? '');
   // Draft paths, pointer previews and label edits do not invalidate spatial work.
-  private cachedLinkIssues = $derived.by(() => linkIssues({ grains: this.cachedGrains, spots: this.app.spots, labels: [] }, this.linkReviewDatabase, this.linkReviewUuid, this.heldSpotIds));
+  private cachedLinkIssues = $derived.by(() => linkIssues({ grains: this.cachedGrains, spots: this.app.spots, labels: [] }, this.linkReviewDatabase, this.linkReviewUuid, this.heldSpotIds, true));
   get linkRepairs(): LinkIssue[] { return this.cachedLinkIssues; }
   get linkAudits() { return this.app.spots.filter(s => s.grain_link_review && s.grain_link_review.action !== 'review'); }
   get editingIssueCount() { return this.held.length + this.linkRepairs.filter(i => !this.heldSpotIds.has(i.spot.id)).length; }
@@ -285,7 +288,7 @@ export class SyncSession {
     if (this.backgroundPending) { if (!this.busy) this.automatic.wake(); return true; }
     return false;
   }
-  dispose() { this.imageFrame.cancel(); this.disposed = true; this.automatic.cancel(); this.imageTimer.cancel(); }
+  dispose() { this.stopTone(); this.imageFrame.cancel(); this.disposed = true; this.automatic.cancel(); this.imageTimer.cancel(); }
   private async runAutomatic() {
     if (!this.backgroundPending || this.busy) return;
     await this.runQuietSync();
@@ -343,7 +346,7 @@ export class SyncSession {
     const key = JSON.stringify([job.server, job.mount, job.account, job.atlas_sha256, job.upload_id, job.start_key, job.commit_key, job.zip_key, job.replace_current, job.completed_at]);
     if (key === this.imageCheckpoint) return;
     flushWrites();
-    if (!this.draft || !await appStorage.trackDurable(this.app, 'draft', () => writeDraft(this.draft!))) {
+    if (!this.draft || !await appStorage.trackDurable(this.app, 'draft', () => writeDraft(this.draft!, undefined, true))) {
       throw new PublishError(422, 'storage', 'The image upload could not be saved on this computer. Free some space, then try again.');
     }
     this.imageCheckpoint = key;
@@ -471,8 +474,17 @@ export class SyncSession {
   private viewHashes = $state.raw<ProjectStatus['hashes'] | null>(null);
   private get ready() { return !!this.app.project && !this.app.loadingProject && !this.app.storedCopy; }
   private isCurrent(identity: string) { return this.ready && this.identity === identity; }
-  constructor(app: AppState) { this.app = app; }
-  private cachedGrains = $derived.by<Elements['grains']>(() => Object.entries(this.app.grains).flatMap(([area_id, grains]) => grains.map(g => ({ ...g, area_id, sample: g.sample !== undefined ? g.sample : this.app.project?.areas.find(a => a.id === area_id)?.sample ?? null }))));
+  private toneHeld = $state(false);
+  private previousPixelKey: string | null = null;
+  private previousPixelUUID: string | null = null;
+  private stopTone: () => void;
+  constructor(app: AppState) {
+    this.app = app;
+    this.toneHeld = toneWork.held;
+    this.stopTone = toneWork.subscribe(() => { this.toneHeld = toneWork.held; });
+  }
+  private normalizeGrains = normalizedGrains();
+  private cachedGrains = $derived.by<Elements['grains']>(() => this.normalizeGrains(this.app.grains, new Map(this.app.project?.areas.map(a => [a.id, a.sample ?? null]) ?? [])));
   private cachedElements = $derived.by<Elements>(() => ({ spots: this.app.spots, labels: this.app.labels, grains: this.cachedGrains }));
   get elements(): Elements { return this.cachedElements; }
   get firstSync(): boolean {
@@ -484,7 +496,8 @@ export class SyncSession {
   get baseRevision() { return this.app.readOnly ? this.viewRevision : this.draft?.base_revision ?? null; }
   private localBase = $derived.by(() => this.firstSync ? this.emptyBase : (this.app.readOnly || this.app.draftHere != null ? this.serverElements : this.draft?.base ?? this.draft?.base_seen ?? this.serverElements) ?? this.viewBase ?? this.emptyBase);
   private emptyBase = emptyElements();
-  private diffKind = elementDiffer();
+  private projectRows = immutableElements();
+  private diffKind = elementDiffer(rows => ({ grains: this.projectRows('grains', rows.grains), spots: this.projectRows('spots', rows.spots), labels: this.projectRows('labels', rows.labels) }));
   // Lineage depends only on grains and database identities, never on spot edits.
   private knownGrainKey = $derived.by(() => [...this.knownGrains()].sort().join('|'));
   private storedGrains = $derived(this.serverElements?.grains ?? this.draft?.base?.grains ?? this.emptyBase.grains);
@@ -505,16 +518,19 @@ export class SyncSession {
     return !oversightSession.readOnly && this.ready && !this.app.readOnly && this.app.link.syncOnSave && this.registered === true && this.reachable === true && this.status?.can_edit === true;
   }
   private pixelKey = $derived.by(() => {
-    if ((!this.app.pkg && !bundlePixels(this.app)) || !Object.keys(this.app.stitched).length || !this.app.project) return null;
+    const uuid = this.app.project?.uuid ?? null;
+    if (this.toneHeld && uuid === this.previousPixelUUID) return this.previousPixelKey;
+    this.previousPixelUUID = uuid;
+    if ((!this.app.pkg && !bundlePixels(this.app)) || !Object.keys(this.app.stitched).length || !this.app.project) return this.previousPixelKey = null;
     // Snapshot only pixel inputs. In particular, never visit grainatlas_ui geometry.
     const adopted = $state.snapshot({ grainatlas_ui: {
       tone: (this.app.project.grainatlas_ui as { tone?: unknown } | undefined)?.tone,
       bundle_tone: (this.app.project.grainatlas_ui as { bundle_tone?: unknown } | undefined)?.bundle_tone,
     } }) as unknown as import('./core/types').Project;
-    const p = $state.snapshot({ areas: this.app.project.areas, image_edits: this.app.project.image_edits, grainatlas_ui: { tone: this.app.tone, tone_defaults: this.app.toneState } }) as unknown as import('./core/types').Project;
-    saveBundleTones(p, $state.snapshot(this.app.bundle), $state.snapshot(this.app.params), $state.snapshot(this.app.tone), adopted);
+    const p = $state.snapshot({ areas: this.app.project.areas.map(a => ({ id: a.id, mosaic: a.mosaic, params: { tone: a.params.tone } })), image_edits: this.app.project.image_edits, grainatlas_ui: { tone: this.app.tone, tone_defaults: this.app.toneState } }) as unknown as import('./core/types').Project;
+    saveBundleTones(p, $state.snapshot(this.app.bundle), $state.snapshot(Object.fromEntries(Object.entries(this.app.params).map(([id, params]) => [id, { tone: params.tone }])) ) as Record<string, import('./core/types').AreaParams>, $state.snapshot(this.app.tone), adopted);
     if (!this.app.bundle) p.areas = p.areas.map(a => ({ ...a, params: this.app.params[a.id] ?? a.params, mosaic: this.app.stitched[a.id]?.mosaic ?? a.mosaic }));
-    return pixelSignature(p);
+    return this.previousPixelKey = pixelSignature(p);
   });
   private storedSyncStatus = $state.raw({ pixels: false, unlinked: false });
   private cachedSyncStatus = $derived.by(() => this.draft ? draftSyncStatus(this.draft, undefined, { changes: this.counts, pixelsKey: this.pixelKey, stored: this.storedSyncStatus }) : null);
@@ -594,13 +610,14 @@ export class SyncSession {
     if (defer && canWrite() && !this.suppressDraft) {
       const draft = this.draft;
       deferredWrites.enqueue(this, () => {
-        if (!this.suppressDraft && this.draft === draft) appStorage.track(this.app, 'draft', () => writeDraft(draft));
+        if (!this.suppressDraft && this.draft === draft) appStorage.track(this.app, 'draft', () => writeDraft(draft, undefined, true));
       });
     }
   }
-  private pendingSpots = $derived.by(() => pendingElements({ ...this.emptyBase, spots: this.app.spots }).spots);
-  private pendingGrains = $derived.by(() => pendingElements({ ...this.emptyBase, grains: this.cachedGrains }).grains);
-  private pendingLabels = $derived.by(() => pendingElements({ ...this.emptyBase, labels: this.app.labels }).labels);
+  private pendingRows = immutableElements(true);
+  private pendingSpots = $derived.by(() => this.pendingRows('spots', this.app.spots));
+  private pendingGrains = $derived.by(() => this.pendingRows('grains', this.cachedGrains));
+  private pendingLabels = $derived.by(() => this.pendingRows('labels', this.app.labels));
   private pendingElements = $derived.by(() => ({ spots: this.pendingSpots, grains: this.pendingGrains, labels: this.pendingLabels }));
   track(edited = true) { return timed('register.track', () => this.trackNow(edited)); }
   /** Print presentation has no element, image or automatic-sync edit intent. */
@@ -672,7 +689,7 @@ export class SyncSession {
       const stored = draftSyncStatus(this.draft);
       this.storedSyncStatus = { pixels: stored.pixels, unlinked: stored.unlinked };
       if (fresh && !this.app.readOnly) this.save({ base_seen: clone(this.elements) });
-      appStorage.track(this.app, 'draft', () => writeDraft(this.draft!)); // ready open adopts even when the subsequent lookup is offline
+      appStorage.track(this.app, 'draft', () => writeDraft(this.draft!, undefined, true)); // ready open adopts even when the subsequent lookup is offline
       this.registered = undefined; this.status = null; this.reachable = null; this.review = null; this.dialog = null; this.syncedAt = this.draft.synced_at ?? null; this.viewRevision = null; this.viewBase = null; this.viewHashes = null; this.serverHashes = null; this.elementsRevision = null; this.serverSpots = []; this.serverElements = null; this.snapshotNeeded = false; this.notice = ''; this.intentFailure = this.draft.incomplete?.reason ?? ''; this.omissions = this.draft.incomplete?.omissions ?? { spots: [], grains: [], labels: [] }; this.candidates = this.draft.link_candidates ?? []; this.heldBack = this.draft.held_back ?? [];
     }
     // A view may enter Edit without opening the file again. Only inspect it
@@ -1178,7 +1195,7 @@ export class SyncSession {
             // that write's durability. The previous path wrote it twice.
             flushWrites();
             this.saveIsolated(isolated, false);
-            if (!this.draft || !await appStorage.trackDurable(this.app, 'draft', () => writeDraft(this.draft!))) throw new SyncApiError(422, ['Your changes could not be saved on this computer. Free some space, then try again.']);
+            if (!this.draft || !await appStorage.trackDurable(this.app, 'draft', () => writeDraft(this.draft!, undefined, true))) throw new SyncApiError(422, ['Your changes could not be saved on this computer. Free some space, then try again.']);
           };
           await persistRequest();
           if (!this.isCurrent(identity)) return;

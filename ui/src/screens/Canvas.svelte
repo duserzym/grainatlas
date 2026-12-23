@@ -52,6 +52,9 @@
   import HoverPreview from '../lib/canvas/HoverPreview.svelte';
   import { timed } from '../lib/sync-perf';
   import { SelectionMove } from '../lib/selection-move';
+  import VirtualRows from '../lib/canvas/VirtualRows.svelte';
+  import { indexOwnerGrains } from '../lib/canvas/grain-owners';
+  import { pointerFrame } from '../lib/canvas/pointer-frame';
   import { BoundsGrid, SnapIndex, SpotIndex, latestFrame } from '../lib/canvas-pointer';
   import { editedOutline, outlineHandle } from '../lib/outline-vertices';
   import { emptyAddPreview, previewTransition, nextGrainName, namedNewGrain, overlappingGrains, detectGrainPreview, commitGrainPreview, type AddMode, type AddPreview, type AddSource } from '../lib/add-grain';
@@ -306,14 +309,18 @@
     else imageDraft={...base,crop:{kind:'rect',points_um:[imageDrag.start,pt]}};
   }
   const insetMosaics = $derived(Object.fromEntries(Object.entries(app.stitched).flatMap(([id, s]) => (s?.mosaic ? [[id, s.mosaic]] : []))));
-  const insetSpots = $derived(app.spots.filter((s) => app.selection.includes(s.id)));
+  const insetSpots = $derived(app.spots.filter((s) => selectedSpotIds.has(s.id)));
   let lut = $state<Uint8Array>(Uint8Array.from({ length: 256 }, (_, i) => i));
   let cursorScreen = $state<[number, number] | null>(null);
   const cursorUm = $derived(cursorScreen && view ? toMosaic(view, ...cursorScreen).map((x) => x * umPerPx) as [number, number] : null);
   let selGrains = $state<string[]>([]);
+  const selectedGrainIds = $derived(new Set(selGrains));
+  const selectedSpotIds = $derived(new Set(app.selection));
   let spotAnchor: string | null = null;
   let grainAnchor: string | null = null;
   let side = $state<HTMLElement>();
+  let spotRows = $state<{ reveal(id: string): Promise<void> }>();
+  let grainRows = $state<{ reveal(id: string): Promise<void> }>();
   // Notices float in main, outside the canvas's layout. Measure the toolbar,
   // floating controls and actual panels rather than duplicating their sizes in App's CSS.
   function publishNoticeBounds(canvas: HTMLDivElement) {
@@ -335,7 +342,10 @@
       }
       const bottom = Math.min(area.bottom, ...['.legend', '.owner-legend', '.status', '.zoom-controls'].map(selector => bounds(selector)?.top ?? area.bottom));
       const values = [Math.max(toolbar?.bottom ?? area.top, entry?.bottom ?? area.top) - area.top, left - area.left, area.right - right, area.bottom - bottom];
-      properties.forEach((property, i) => main.style.setProperty(property, `${Math.max(0, values[i])}px`));
+      properties.forEach((property, i) => {
+        const value = `${Math.max(0, values[i])}px`;
+        if (main.style.getPropertyValue(property) !== value) main.style.setProperty(property, value);
+      });
     }
     const resize = new ResizeObserver(update);
     const changes = new MutationObserver(records => {
@@ -399,7 +409,7 @@
   let pendingFinding = $state<string | null>(null);
   $effect(() => {
     if (!pendingFinding || pendingFinding !== areaId || !viewer || !view) return;
-    const ss = app.spots.filter((s) => app.selection.includes(s.id) && s.area_id === areaId);
+    const ss = app.spots.filter((s) => selectedSpotIds.has(s.id) && s.area_id === areaId);
     pendingFinding = null;
     if (!ss.length) return;
     const xs = ss.flatMap((s) => [Math.min(s.x_um, s.x2_um ?? s.x_um) - (spotDiameter(s) ?? 0)/2, Math.max(s.x_um, s.x2_um ?? s.x_um) + (spotDiameter(s) ?? 0)/2]);
@@ -491,7 +501,7 @@
   let livePrevious: Spot | null = null;
   let pendingMoveSnap: { p: CanvasPoint; point: Point; hint: SnapTarget | null } | null = null;
   const hoverFrame = latestFrame<CanvasPoint | null>(updateHover);
-  const dragFrame = latestFrame<CanvasPoint>(p => timed('drag.preview', () => dragNow(p)));
+  const dragFrame = pointerFrame<CanvasPoint>(p => timed('drag.preview', () => dragNow(p)), () => !!(splitStroke || lasso || stroke || imageDrag));
   onDestroy(() => { hoverFrame.clear(); dragFrame.clear(); });
   $effect(() => { areaId; app.id; app.tool; ro; hoverFrame.clear(); dragFrame.clear(); vertexDrag = null; snapHint = null; lastHover = null; livePrevious = null; pendingMoveSnap = null; gesture = null; moveOffset = [0, 0]; });
   $effect(() => {
@@ -591,7 +601,9 @@
   });
 
   const imageLut = $derived(before?identityLut():levelsLut(lut, imageEdits));
-  const cropExcluded = $derived(new Set(grains.filter(g => !imagePointVisible(g.centroid_um, imageEdits)).map(g=>g.id)));
+  // Crop/mask counts describe committed geometry; a pointer preview never scans all grains.
+  const committedImageEdits = $derived(areaImageEdits(app.project, areaId));
+  const cropExcluded = $derived(new Set(grains.filter(g => !imagePointVisible(g.centroid_um, committedImageEdits)).map(g=>g.id)));
   const cropRegistered = $derived(new Set(areaSpots.filter(s=>s.grain_id && cropExcluded.has(s.grain_id)).map(s=>s.grain_id)).size);
   const spotNameOrder = new Intl.Collator(undefined, { numeric: true });
   const tableSpots = $derived(spotSort === 'name' ? [...spots].sort((a, b) => spotNameOrder.compare(a.name, b.name))
@@ -701,10 +713,11 @@
     return `${name}${app.grains[id] === undefined ? ' ○' : ''}`;
   }
   /** "duplicate of HH4 #12" for a grain owned by another area. */
+  const ownerGrains = $derived(indexOwnerGrains(app.grains));
   function ownerNote(g: Grain): string {
     const o = owners.get(g.id);
     if (!o) return '';
-    const og = app.grains[o.owner_area]?.find((q) => q.id === o.duplicate_of);
+    const og = o.duplicate_of ? ownerGrains.get(o.owner_area)?.get(o.duplicate_of) : undefined;
     const note = o.duplicate_of ? `duplicate of ${areaLabel(o.owner_area)} #${og ? grainNumber(og) : '?'}`
       : `owned by this area${o.cut ? ', cut by the area edge' : ''}`;
     return `${note}${o.outside_drawn ? '; outside every drawn area' : ''}`;
@@ -835,7 +848,7 @@
     return diameter === null ? 5 * unit : diameter / 2;
   }
   const rotDeg = $derived(view ? (view.rot * 180) / Math.PI : 0);
-  const selSpots = $derived(areaSpots.filter((s) => app.selection.includes(s.id)));
+  const selSpots = $derived(areaSpots.filter((s) => selectedSpotIds.has(s.id)));
   const selectedHere = $derived(selSpots.length);
   const sizeSummary = $derived(selectionSize(selSpots, app.diameter));
   const sizeCaption = $derived(selSpots.length ? `${sizeSummary.caption} · sets next spot` : sizeSummary.caption);
@@ -855,7 +868,7 @@
     if (next.some((s, i) => s !== app.spots[i])) { app.checkpoint(); app.spots = next; app.persist(); }
     sizeRepairs = null;
   }
-  const selectedGrains = $derived(detections.filter((g) => selGrains.includes(g.id)));
+  const selectedGrains = $derived(detections.filter((g) => selectedGrainIds.has(g.id)));
   const outlineHint = $derived(app.tool === 'grain-outline' ? 'Click three or more corners, then Enter to finish; or drag an outline. Shift extends, Alt cuts. Esc cancels the path.'
     : app.tool === 'grain-split' ? 'Draw all the way across one grain. Hold Shift for a straight cut. Esc cancels; Select leaves Split.'
     : app.tool === 'grain-brush' ? 'Paint along a grain edge; Alt erases. Esc cancels the stroke; Select leaves Brush.'
@@ -864,6 +877,7 @@
   async function scrollAnchor(kind: 'spot' | 'grain', id: string | null) {
     if (!id || (kind === 'spot' ? tab !== 'spots' : tab !== 'grains')) return;
     await tick();
+    await (kind === 'spot' ? spotRows : grainRows)?.reveal(id);
     const row = side?.querySelector<HTMLElement>(`[data-${kind}-id="${CSS.escape(id)}"]`);
     if (!row) return;
     const details = row.closest('details');
@@ -1097,17 +1111,17 @@
       return { ...g, artifact: undefined, kept: true, number, label: g.label ? `${areaId}/${number}${suffix}` : undefined };
     }), true);
   }
-  function keepAsGrain(id: string) { keepAsGrains(selGrains.includes(id) ? selGrains : [id]); }
+  function keepAsGrain(id: string) { keepAsGrains(selectedGrainIds.has(id) ? selGrains : [id]); }
   /** Marks the selected grains as artifacts (unnumbered, left off sheets); re-runs keep the mark. */
   function markArtifact() {
     if (!selGrains.length) return;
-    setGrains(detections.map((g) => (selGrains.includes(g.id) ? { ...g, artifact: 'manual' as ArtifactReason, kept: false, number: 0 } : g)), true);
+    setGrains(detections.map((g) => (selectedGrainIds.has(g.id) ? { ...g, artifact: 'manual' as ArtifactReason, kept: false, number: 0 } : g)), true);
   }
   async function refine() {
     if (!core || !areaId) return;
     const id = areaId;
     const out: Grain[] = [];
-    for (const g of grains.filter((g) => selGrains.includes(g.id))) {
+    for (const g of grains.filter((g) => selectedGrainIds.has(g.id))) {
       const r = await app.run('Refining grain', () => core!.refineGrain(id, $state.snapshot(g) as Grain));
       if (r) out.push({ ...g, ...r });
     }
@@ -1116,7 +1130,7 @@
   async function merge() {
     if (!core || !areaId || selGrains.length < 2) return;
     const id = areaId;
-    const targets = grains.filter((g) => !g.artifact && selGrains.includes(g.id)).map((g) => $state.snapshot(g) as Grain);
+    const targets = grains.filter((g) => !g.artifact && selectedGrainIds.has(g.id)).map((g) => $state.snapshot(g) as Grain);
     if (targets.length < 2) return;
     try {
       // Check topology in either mode; pixel merge still supplies pixel measurements.
@@ -1135,7 +1149,7 @@
 
   function deleteGrains() {
     if (!selGrains.length) return;
-    setGrains(detections.filter((g) => !selGrains.includes(g.id)), true);
+    setGrains(detections.filter((g) => !selectedGrainIds.has(g.id)), true);
     selGrains = [];
   }
   async function renumber(fromHere = false) {
@@ -1290,8 +1304,8 @@
     if (!app.selection.length) return false;
     if (app.sync.refuseSpotDeletion(app.selection)) return true;
     app.checkpoint();
-    app.spots = app.spots.filter((s) => !app.selection.includes(s.id));
-    app.labels = app.labels.filter((l) => !app.selection.includes(l.id));
+    app.spots = app.spots.filter((s) => !selectedSpotIds.has(s.id));
+    app.labels = app.labels.filter((l) => !selectedSpotIds.has(l.id));
     app.selection = [];
     return true;
   }
@@ -1514,13 +1528,13 @@
         return true;
       }
       const how = clickHow(ev, false);
-      if (how === 'only' && app.selection.includes(s.id)) {
+      if (how === 'only' && selectedSpotIds.has(s.id)) {
         collapseSpot = s.id;
         spotAnchor = s.id;
         selGrains = [];
         void scrollAnchor('spot', s.id);
       } else pickSpot(s.id, how, true);
-      if (!app.selection.includes(s.id)) return true;
+      if (!selectedSpotIds.has(s.id)) return true;
       const here = new Set(areaSpots.map(q => q.id));
       const ids = app.selection.filter(i => here.has(i));
       moveOffset = [0, 0];
@@ -1554,8 +1568,7 @@
       livePrevious = { ...previous, x_um: original.x + (point[0] - original.x), y_um: original.y + (point[1] - original.y) };
     }
     // Freehand tools retain every path sample. Live point/selection updates need only the last.
-    if (splitStroke || lasso || stroke || imageDrag) dragNow(p);
-    else dragFrame.push(p);
+    dragFrame.push(p);
   }
   function dragNow(p: CanvasPoint) {
     if (app.tool === 'grain-add' && addBox) { addBox = { ...addBox, end: [p.x * umPerPx, p.y * umPerPx] }; return; }
@@ -1680,6 +1693,7 @@
     }
     if (splitStroke) {
       drag(p); // Include the release position even when no final move was dispatched.
+      dragFrame.flush();
       const path = splitStroke.straight
         ? [splitStroke.points[0], splitStroke.end]
         : simplifyPath([...splitStroke.points, splitStroke.end], Math.max(.5 * umPerPx, .5 * k));
@@ -1791,7 +1805,7 @@
       // Spots and labels went in press(); here the click is on a grain (or nothing).
       const g = indexedGrainAt(x, y, app.layers.artifacts);
       if (g) {
-        if (!selGrains.includes(g.id)) selGrains = [g.id];
+        if (!selectedGrainIds.has(g.id)) selGrains = [g.id];
         const count = selGrains.length;
         deleteGrains();
         app.notice = `Deleted ${count > 1 ? `${count} grains` : g.artifact ? 'a flagged detection' : 'the grain'} (${modName}+Z brings it back).`;
@@ -2079,7 +2093,7 @@
       const step = e.shiftKey ? 10 : 1;
       const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key] as [number, number];
       app.checkpoint();
-      app.spots = app.spots.map((s) => (app.selection.includes(s.id) ? { ...s, x_um: s.x_um + dx, y_um: s.y_um + dy, x2_um: s.x2_um == null ? null : s.x2_um + dx, y2_um: s.y2_um == null ? null : s.y2_um + dy } : s));
+      app.spots = app.spots.map((s) => (selectedSpotIds.has(s.id) ? { ...s, x_um: s.x_um + dx, y_um: s.y_um + dy, x2_um: s.x2_um == null ? null : s.x2_um + dx, y2_um: s.y2_um == null ? null : s.y2_um + dy } : s));
     } else if (e.key === 'Escape') {
       e.preventDefault();
       if (!app.selection.length && !selGrains.length) app.tool = 'select';
@@ -2137,7 +2151,7 @@
 {/snippet}
 
 {#snippet spotShape(s: Spot, active: boolean, unit = active ? k : overlayK)}
-  {@const sel = app.selection.includes(s.id)}
+  {@const sel = selectedSpotIds.has(s.id)}
   {@const colour = reviewColour(s.id)}
   {@const colourHalo = colour && (sel || active)}
   <g class="spot {s.kind}" class:sel class:active
@@ -2234,9 +2248,7 @@
     {#if rectangle?.moved}
       <div class="selection-rectangle" style:left="{Math.min(rectangle.x, rectangle.x2)}px" style:top="{Math.min(rectangle.y, rectangle.y2)}px" style:width="{Math.abs(rectangle.x2 - rectangle.x)}px" style:height="{Math.abs(rectangle.y2 - rectangle.y)}px"></div>
     {/if}
-    {#key areaId}
-      {@const viewerArea = areaId}
-      <Viewer bind:this={viewer} bind:overlayView bind:cameraMoving bind:navigating bind:view={() => view, (next) => setAreaView(viewerArea, next)} core={tiles!} {areaId} {mosaic} lut={imageLut} {showClipping} onrenderer={v=>gpu=v} {imageEdits} {umPerPx} version={app.pixelsVersion} cursor={editImage && imageTool ? 'crosshair' : cursor}
+      <Viewer bind:this={viewer} bind:overlayView bind:cameraMoving bind:navigating bind:view={() => view, (next) => setAreaView(areaId!, next)} core={tiles!} {areaId} {mosaic} lut={imageLut} {showClipping} onrenderer={v=>gpu=v} {imageEdits} {umPerPx} version={app.pixelsVersion} cursor={editImage && imageTool ? 'crosshair' : cursor}
         preview={app.preview[areaId] ?? null} onlevel={(l) => (app.drawLevel = l)} ondraw={() => scheduleContrast(true)} canNudge={() => isViewer || !selSpots.length}
         onpress={press} ondrag={drag} onrelease={release} oncancel={cancelGesture} onclick={click} ondblclick={dblclick} onhover={hover}>
         {#snippet pointerOverlay(pointerView)}
@@ -2246,14 +2258,14 @@
                 {@const g = hoverGrain}
                 {@const own = g.artifact ? undefined : owners.get(g.id)}
                 <polygon class="hover-grain hov" class:artifact={!!g.artifact} class:cropped={cropExcluded.has(g.id)}
-                  class:added={!!g.added} class:sel={selGrains.includes(g.id)} class:dup={!!own?.duplicate_of}
+                  class:added={!!g.added} class:sel={selectedGrainIds.has(g.id)} class:dup={!!own?.duplicate_of}
                   class:cut={!!own?.cut && !own?.duplicate_of} style:--grain-owner={own?.duplicate_of ? ownerColourToken(own.owner_area, app.project?.areas ?? []) : undefined}
                   style:fill="none" points={outlinePoints.get(g.id)} data-testid="grain-hover" />
               {:else if hoverSpot}
                 {@const s = hoverSpot}
                 {@const colour = reviewColour(s.id)}
                 {@const active = activeIds.has(s.id)}
-                <g class="hover-spot hov {s.kind}" class:sel={app.selection.includes(s.id)} class:active
+                <g class="hover-spot hov {s.kind}" class:sel={selectedSpotIds.has(s.id)} class:active
                   class:review-coloured={!!colour} style:--review-spot-colour={colour ?? undefined}
                   style:--active-spot-colour={active ? activeColour(s.id) : undefined}
                   style:--active-spot-halo={active ? activeHalo(s.id) : undefined} data-testid="spot-hover">
@@ -2279,12 +2291,59 @@
         {/snippet}
         {#snippet imageControls()}
           <g transform="scale({1 / umPerPx})">
-            {#if editImage && !ro}<ImageEditOverlay edits={imageEdits} width={(mosaic?.w??1)*umPerPx} height={(mosaic?.h??1)*umPerPx} handles k={overlayK} />
+            {#if editImage && !ro}<ImageEditOverlay edits={imageEdits} width={(mosaic?.w??1)*umPerPx} height={(mosaic?.h??1)*umPerPx} handles {k} />
             {#if cursorUm && !cameraMoving && (imageTool==='mask' || imageTool==='erase')}<circle cx={cursorUm[0]} cy={cursorUm[1]} r={brushRadius} fill="none" stroke="var(--accent)" pointer-events="none" />{/if}
             {#if polygonPoints.length}<polyline points={polygonPoints.map(p=>p.join(',')).join(' ')} fill="none" stroke="var(--accent)" />{/if}{/if}
           </g>
         {/snippet}
         {#snippet movingOverlay()}
+          <g transform="scale({1 / umPerPx})" style:--canvas-label-axes={labelAxes}>
+            {#if snapHint && app.tool !== 'spot' && !gesture}
+              <g class="snap"><circle cx={snapHint.x} cy={snapHint.y} r={7 * k} /><line x1={snapHint.x - 10 * k} x2={snapHint.x + 10 * k} y1={snapHint.y} y2={snapHint.y} /><line y1={snapHint.y - 10 * k} y2={snapHint.y + 10 * k} x1={snapHint.x} x2={snapHint.x} /></g>
+            {/if}
+            {#if !ro && app.tool === 'grain-add' && addPreview.grain}
+              <polygon class="add-preview" points={addPoints.map(p => p.join(',')).join(' ')} stroke-width="2" data-testid="add-grain-preview" data-revision={addPreview.revision} />
+              {#each addPoints as point, i (i)}
+                <circle cx={point[0]} cy={point[1]} r={4*k} fill="var(--bg)" stroke="var(--accent)" stroke-width="1.5" data-testid="add-grain-vertex" />
+              {/each}
+            {/if}
+            {#if addBox}
+              <rect class="add-preview" x={Math.min(addBox.start[0],addBox.end[0])} y={Math.min(addBox.start[1],addBox.end[1])} width={Math.abs(addBox.end[0]-addBox.start[0])} height={Math.abs(addBox.end[1]-addBox.start[1])} stroke-width="2" />
+            {/if}
+            {#if !ro && app.tool === 'grain-edit' && editableGrain}
+              <polygon points={vertexPoints.map(p => p.join(',')).join(' ')} fill="none" stroke="var(--accent)" stroke-width="2" data-testid="outline-edit-preview" />
+              {#each vertexPoints as point, i (i)}
+                <circle cx={point[0]} cy={point[1]} r={4 * k} fill="var(--bg)" stroke="var(--accent)" stroke-width="1.5" data-testid="outline-vertex" />
+              {/each}
+            {/if}
+            {#if drawing}
+              {#if drawing.kind === 'raster'}
+                <rect class="drawing" x={Math.min(drawing.x, drawing.x2)} y={Math.min(drawing.y, drawing.y2)} width={Math.abs(drawing.x2 - drawing.x)} height={Math.abs(drawing.y2 - drawing.y)} />
+              {:else}
+                <line class="drawing" x1={drawing.x} y1={drawing.y} x2={drawing.x2} y2={drawing.y2} />
+              {/if}
+              {#if drawing.kind === 'measure'}
+                <text class="mlabel" style:transform={screenLabel(drawing.x2, drawing.y2)} dx="8" dy="-6">{Math.hypot(drawing.x2 - drawing.x, drawing.y2 - drawing.y).toFixed(1)} µm</text>
+              {/if}
+            {/if}
+            {#if measure}
+              <line class="measure" x1={measure[0]} y1={measure[1]} x2={measure[2]} y2={measure[3]} />
+              <text class="mlabel" style:transform={screenLabel(measure[2], measure[3])} dx="8" dy="-6">{Math.hypot(measure[2] - measure[0], measure[3] - measure[1]).toFixed(1)} µm</text>
+            {/if}
+            {#if splitStroke}
+              <polyline class="splitline" points={splitPreview.map(p => p.join(',')).join(' ')} />
+            {/if}
+            {#if lasso}
+              <polyline class="lasso" class:cut={lasso.op === 'cut'} points={[...lasso.pts, ...(lassoHover && !(lasso.clicks === 1 && lasso.dragged) ? [lassoHover] : [])].map((q) => q.join(',')).join(' ')} data-testid="lasso" />
+              {#if lasso.pts.length > 2}<circle class="lasso-start" cx={lasso.pts[0][0]} cy={lasso.pts[0][1]} r={5 * k} />{/if}
+            {/if}
+            {#if stroke}
+              <polyline class="brushstroke" class:cut={stroke.op === 'cut'} points={stroke.pts.map((q) => q.join(',')).join(' ')} stroke-width={brushUm} />
+            {/if}
+            {#if app.tool === 'grain-brush' && cursorUm && !stroke && !cameraMoving}
+              <circle class="brushcursor" cx={cursorUm[0]} cy={cursorUm[1]} r={brushUm / 2} />
+            {/if}
+          </g>
           {#if gesture}
             <g transform="scale({1 / umPerPx})" style:--canvas-label-axes={labelAxes}>
               <g transform="translate({moveOffset[0]} {moveOffset[1]})" data-testid="move-preview">
@@ -2316,13 +2375,13 @@
             {/if}
             {#if app.layers.outlines && app.layers.artifacts}
               {#each artifacts as g (g.id)}
-                <polygon class="grain artifact" class:added={!!g.added} class:sel={selGrains.includes(g.id)} points={outlinePoints.get(g.id)} data-testid="grain-artifact" />
+                <polygon class="grain artifact" class:added={!!g.added} class:sel={selectedGrainIds.has(g.id)} points={outlinePoints.get(g.id)} data-testid="grain-artifact" />
               {/each}
             {/if}
             {#if isViewer || app.layers.outlines}
               {#each outlinedGrains as g (g.id)}
                 {@const own = owners.get(g.id)}
-                <polygon class="grain" class:cropped={cropExcluded.has(g.id)} class:added={!!g.added} class:sel={selGrains.includes(g.id)} class:dup={!!own?.duplicate_of} style:--grain-owner={own?.duplicate_of ? ownerColourToken(own.owner_area, app.project?.areas ?? []) : undefined} class:cut={!!own?.cut && !own?.duplicate_of} points={outlinePoints.get(g.id)} data-testid={own?.duplicate_of ? 'grain-dup' : undefined} />
+                <polygon class="grain" class:cropped={cropExcluded.has(g.id)} class:added={!!g.added} class:sel={selectedGrainIds.has(g.id)} class:dup={!!own?.duplicate_of} style:--grain-owner={own?.duplicate_of ? ownerColourToken(own.owner_area, app.project?.areas ?? []) : undefined} class:cut={!!own?.cut && !own?.duplicate_of} points={outlinePoints.get(g.id)} data-testid={own?.duplicate_of ? 'grain-dup' : undefined} />
               {/each}
             {/if}
             {#if tab === 'laser'}
@@ -2352,7 +2411,7 @@
             {/if}
             {#if app.layers.numbers}
               {#each outlinedGrains as g (g.id)}
-                <text class="gnum" class:cropped={cropExcluded.has(g.id)} class:sel={selGrains.includes(g.id)} style:transform={screenLabel(g.bbox_um[0], g.bbox_um[1])} dy="-3">{grainNumber(g)}</text>
+                <text class="gnum" class:cropped={cropExcluded.has(g.id)} class:sel={selectedGrainIds.has(g.id)} style:transform={screenLabel(g.bbox_um[0], g.bbox_um[1])} dy="-3">{grainNumber(g)}</text>
               {/each}
             {/if}
             {#each outlinedGrains as g (g.id)}
@@ -2385,59 +2444,14 @@
             {#if app.layers.labels}
               {#each labels as l (l.id)}
                 {#if editing?.id !== l.id}
-                  <text visibility={activeIds.has(l.id) ? 'hidden' : undefined} class="flabel" class:sel={app.selection.includes(l.id)} style:transform={screenLabel(l.x_um, l.y_um)}>{l.text}</text>
+                  <text visibility={activeIds.has(l.id) ? 'hidden' : undefined} class="flabel" class:sel={selectedSpotIds.has(l.id)} style:transform={screenLabel(l.x_um, l.y_um)}>{l.text}</text>
                 {/if}
               {/each}
             {/if}
-            {#if snapHint && app.tool !== 'spot' && !gesture}
-              <g class="snap"><circle cx={snapHint.x} cy={snapHint.y} r={7 * overlayK} /><line x1={snapHint.x - 10 * overlayK} x2={snapHint.x + 10 * overlayK} y1={snapHint.y} y2={snapHint.y} /><line y1={snapHint.y - 10 * overlayK} y2={snapHint.y + 10 * overlayK} x1={snapHint.x} x2={snapHint.x} /></g>
-            {/if}
-            {#if !ro && app.tool === 'grain-add' && addPreview.grain}
-              <polygon class="add-preview" points={addPoints.map(p => p.join(',')).join(' ')} stroke-width="2" data-testid="add-grain-preview" data-revision={addPreview.revision} />
-              {#each addPoints as point, i (i)}
-                <circle cx={point[0]} cy={point[1]} r={4*overlayK} fill="var(--bg)" stroke="var(--accent)" stroke-width="1.5" data-testid="add-grain-vertex" />
-              {/each}
-            {/if}
-            {#if addBox}
-              <rect class="add-preview" x={Math.min(addBox.start[0],addBox.end[0])} y={Math.min(addBox.start[1],addBox.end[1])} width={Math.abs(addBox.end[0]-addBox.start[0])} height={Math.abs(addBox.end[1]-addBox.start[1])} stroke-width="2" />
-            {/if}
-            {#if !ro && app.tool === 'grain-edit' && editableGrain}
-              <polygon points={vertexPoints.map(p => p.join(',')).join(' ')} fill="none" stroke="var(--accent)" stroke-width="2" data-testid="outline-edit-preview" />
-              {#each vertexPoints as point, i (i)}
-                <circle cx={point[0]} cy={point[1]} r={4 * overlayK} fill="var(--bg)" stroke="var(--accent)" stroke-width="1.5" data-testid="outline-vertex" />
-              {/each}
-            {/if}
-            {#if drawing}
-              {#if drawing.kind === 'raster'}
-                <rect class="drawing" x={Math.min(drawing.x, drawing.x2)} y={Math.min(drawing.y, drawing.y2)} width={Math.abs(drawing.x2 - drawing.x)} height={Math.abs(drawing.y2 - drawing.y)} />
-              {:else}
-                <line class="drawing" x1={drawing.x} y1={drawing.y} x2={drawing.x2} y2={drawing.y2} />
-              {/if}
-              {#if drawing.kind === 'measure'}
-                <text class="mlabel" style:transform={screenLabel(drawing.x2, drawing.y2)} dx="8" dy="-6">{Math.hypot(drawing.x2 - drawing.x, drawing.y2 - drawing.y).toFixed(1)} µm</text>
-              {/if}
-            {/if}
-            {#if measure}
-              <line class="measure" x1={measure[0]} y1={measure[1]} x2={measure[2]} y2={measure[3]} />
-              <text class="mlabel" style:transform={screenLabel(measure[2], measure[3])} dx="8" dy="-6">{Math.hypot(measure[2] - measure[0], measure[3] - measure[1]).toFixed(1)} µm</text>
-            {/if}
-            {#if splitStroke}
-              <polyline class="splitline" points={splitPreview.map(p => p.join(',')).join(' ')} />
-            {/if}
-            {#if lasso}
-              <polyline class="lasso" class:cut={lasso.op === 'cut'} points={[...lasso.pts, ...(lassoHover && !(lasso.clicks === 1 && lasso.dragged) ? [lassoHover] : [])].map((q) => q.join(',')).join(' ')} data-testid="lasso" />
-              {#if lasso.pts.length > 2}<circle class="lasso-start" cx={lasso.pts[0][0]} cy={lasso.pts[0][1]} r={5 * overlayK} />{/if}
-            {/if}
-            {#if stroke}
-              <polyline class="brushstroke" class:cut={stroke.op === 'cut'} points={stroke.pts.map((q) => q.join(',')).join(' ')} stroke-width={brushUm} />
-            {/if}
-            {#if app.tool === 'grain-brush' && cursorUm && !stroke && !cameraMoving}
-              <circle class="brushcursor" cx={cursorUm[0]} cy={cursorUm[1]} r={brushUm / 2} />
-            {/if}
+
           </g>
         {/snippet}
       </Viewer>
-    {/key}
 
     {#if !isViewer && editing}
       <input class="inline-edit" data-ui style:left="{editing.sx}px" style:top="{editing.sy}px" bind:value={editing.text} use:focusInput
@@ -2657,7 +2671,7 @@
               <tr><td>id</td><td class="mono small">{focusGrain.id}</td></tr>
             </tbody>
           </table>
-          {#if selGrains.includes(focusGrain.id)}
+          {#if selectedGrainIds.has(focusGrain.id)}
             <div class="row">
               {#if !focusGrain.artifact}
                 <button onclick={editOutline} disabled={!editableGrain || !!app.busy} title="Edit outline (E)" data-testid="card-edit-outline">Edit outline</button>
@@ -2744,17 +2758,18 @@
 
         {/if}
         <div class="list">
-          <table class="data">
+          <table class="data" aria-rowcount={Math.max(2, tableSpots.length + 1)}>
             <thead><tr><th aria-sort={spotSort === 'name' ? 'ascending' : 'none'}><button class="link" onclick={() => spotSort = spotSort === 'name' ? null : 'name'}>Name</button></th><th aria-sort={spotSort === 'diameter' ? 'ascending' : 'none'}><button class="link" onclick={() => spotSort = spotSort === 'diameter' ? null : 'diameter'}>⌀ (µm)</button></th></tr></thead>
-            <tbody>
-              {#each tableSpots as s (s.id)}
-                <tr data-spot-id={s.id} class:selected={app.selection.includes(s.id)} onclick={(e) => spotRow(s, e)}>
+            <VirtualRows bind:this={spotRows} items={tableSpots} columns={2}>
+              {#snippet row(s, index)}
+                <tr aria-rowindex={index + 2} data-spot-id={s.id} class:selected={selectedSpotIds.has(s.id)} onclick={(e) => spotRow(s, e)}>
                   <td class="spot-name">{s.name}</td><td class="num">{spotDiameter(s) ?? 'not set'}</td>
                 </tr>
-              {:else}
+              {/snippet}
+              {#snippet empty()}
                 <tr><td colspan="2" class="muted">{areaSpots.length ? 'No spots match the current filter' : ro ? 'No registered spots in this area.' : 'Pick the Spot tool (S) and click on a grain.'}</td></tr>
-              {/each}
-            </tbody>
+              {/snippet}
+            </VirtualRows>
           </table>
         </div>
       {:else if tab === 'checks'}
@@ -2944,18 +2959,19 @@
           <p class="muted small-text" data-testid="dup-note">{dupCount} of {grains.length} are duplicates of grains another area owns (dashed outlines; left off print sheets).</p>
         {/if}
         <div class="list">
-          <table class="data">
+          <table class="data" aria-rowcount={Math.max(2, tableGrains.length + 1)}>
             <thead><tr><th>Grain</th><th>⌀ µm</th><th>L × W µm</th><th>spots</th><th>owner</th></tr></thead>
-            <tbody>
-              {#each tableGrains as g (g.id)}
-                <tr class:cropped={cropExcluded.has(g.id)} title={cropExcluded.has(g.id)?'Left off print sheets by image crop or mask':undefined} data-grain-id={g.id} class:selected={selGrains.includes(g.id)} onclick={(e) => grainRow(g, e)}>
+            <VirtualRows bind:this={grainRows} items={tableGrains} columns={5}>
+              {#snippet row(g, index)}
+                <tr aria-rowindex={index + 2} class:cropped={cropExcluded.has(g.id)} title={cropExcluded.has(g.id)?'Left off print sheets by image crop or mask':undefined} data-grain-id={g.id} class:selected={selectedGrainIds.has(g.id)} onclick={(e) => grainRow(g, e)}>
                   <td>{grainNumber(g)}</td><td class="num">{fmt(g.eq_diameter_um)}</td><td class="num">{fmt(g.major_um)} × {fmt(g.minor_um)}</td><td class="num">{grainSpotCounts.get(g.id) || ''}</td>
                   <td class="owner" title={ownerNote(g)}>{#if owners.get(g.id)?.duplicate_of}{@const o = owners.get(g.id)!}→ {areaLabel(o.owner_area)}{:else if owners.get(g.id)?.cut}cut{/if}</td>
                 </tr>
-              {:else}
+              {/snippet}
+              {#snippet empty()}
                 <tr><td colspan="5" class="muted">{showOnlyNew || !app.showNeighbourGrains ? 'No grains match the current filter' : 'No grains in this area.'}</td></tr>
-              {/each}
-            </tbody>
+              {/snippet}
+            </VirtualRows>
           </table>
         </div>
         {#if artifacts.length}
@@ -2965,7 +2981,7 @@
               <thead><tr><th>why</th><th>⌀ µm</th><th></th></tr></thead>
               <tbody>
                 {#each tableArtifacts as g (g.id)}
-                  <tr class:cropped={cropExcluded.has(g.id)} title={cropExcluded.has(g.id)?'Left off print sheets by image crop or mask':undefined} data-grain-id={g.id} class:selected={selGrains.includes(g.id)} onclick={(e) => grainRow(g, e)}>
+                  <tr class:cropped={cropExcluded.has(g.id)} title={cropExcluded.has(g.id)?'Left off print sheets by image crop or mask':undefined} data-grain-id={g.id} class:selected={selectedGrainIds.has(g.id)} onclick={(e) => grainRow(g, e)}>
                     <td title={ARTIFACT_LABELS[g.artifact!]}>{g.artifact}</td><td class="num">{fmt(g.eq_diameter_um)}</td>
                     <td><button class="link" onclick={(e) => { e.stopPropagation(); keepAsGrain(g.id); }} data-testid="keep-artifact">Keep as grain</button></td>
                   </tr>
