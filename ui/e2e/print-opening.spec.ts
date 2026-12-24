@@ -13,10 +13,11 @@ async function inventedSpots() {
 }
 async function instrument(page:Page) {
   await page.addInitScript(()=>{
-    const w=window as any;w.__openingCalls=0;w.__screenCalls=0;
+    const w=window as any;w.__openingCalls=0;w.__retimeCalls=0;w.__screenCalls=0;
     const send=Worker.prototype.postMessage;
     Worker.prototype.postMessage=function(message:any,...args:any[]) {
       if(message?.op==='printTask' && message.args?.action==='screen')w.__screenCalls++;
+      if(message?.op==='printPlanRender')w.__retimeCalls++;
       if(message?.op==='printSheets') {w.__openingCalls++;setTimeout(()=>send.call(this,message,...args as [any]),1000);return;}
       return send.call(this,message,...args as [any]);
     } as typeof send;
@@ -27,6 +28,7 @@ async function enter(page:Page) {
   await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();
 }
 test('opening and a Make click share one automatic attempt; returning reuses it',async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-12-23T12:00:00Z'));
   const writes=await mockServer(page);await instrument(page);await enter(page);
   await page.getByTestId('sheets').click();
   await expect(page.getByTestId('sheet-stats')).toBeVisible();await expect(page.getByTestId('page')).toBeVisible();
@@ -34,6 +36,21 @@ test('opening and a Make click share one automatic attempt; returning reuses it'
   const nav=page.getByRole('navigation',{name:'Screens'});await nav.getByRole('button',{name:'Canvas',exact:true}).click();
   await nav.getByRole('button',{name:'Print Layout',exact:true}).click();await expect(page.getByTestId('page')).toBeVisible();
   expect(await page.evaluate(()=>(window as any).__openingCalls)).toBe(1);expect(writes).toEqual([]);
+});
+test('a prepared minute change retimes once without a second planning call',async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-12-23T12:00:00Z'));
+  await mockServer(page);await instrument(page);
+  await page.goto(url);await page.getByTestId('edit-copy').click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__openingCalls)).toBe(1);
+  // Hold the real delayed planning request across exactly one clock minute.
+  await page.clock.setFixedTime(new Date('2026-12-23T12:01:00Z'));
+  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();
+  await pictures(page);
+  expect(await page.evaluate(()=>(window as any).__openingCalls)).toBe(1);
+  expect(await page.evaluate(()=>(window as any).__retimeCalls)).toBe(1);
+  await page.getByTestId('sheets').click();await pictures(page);
+  expect(await page.evaluate(()=>(window as any).__openingCalls)).toBe(1);
+  expect(await page.evaluate(()=>(window as any).__retimeCalls)).toBe(1);
 });
 test('partial images show progress, start when ready, and no grains give a clear instruction',async({page})=>{
   const record=JSON.parse(await readFile('../target/print-edit-bundle/project.json','utf8'));

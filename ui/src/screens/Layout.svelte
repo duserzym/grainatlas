@@ -361,8 +361,8 @@
     void import('../lib/print-page-oracle').then(({installPrintPageOracle})=>{
       if(closed)return;
       releaseOracle=installPrintPageOracle(()=>{
-        if(!sheets || !app.project)throw Error('No current print sheet to verify');
-        return $state.snapshot({project:printProject(app.project,app.spots,app.printLabels),plan:sheets.plan,grains:app.grains,tone:publishedPrintTones(app),page:pageIdx});
+        if(!sheets || !automaticPlan || !app.project || !isSheetsStyle(style))throw Error('No current print sheet to verify');
+        return $state.snapshot({project:printProject(app.project,app.spots,app.printLabels),automaticPlan,style:style as 'sheets'|'spots',grains:app.grains,tone:publishedPrintTones(app),page:pageIdx});
       });
     });
     onDestroy(()=>{closed=true;releaseOracle?.();});

@@ -17,7 +17,20 @@ export function arrangeSpeedValues(values:{x:number;y:number;width:number;height
 /** Preparation, action and verification can each fail independently. Report
  * each failure and return control to the category so its later steps run. */
 export async function runPrintSpeedStep<T,U>(arm:()=>Promise<void>,action:()=>Promise<unknown>,finish:(error?:unknown)=>Promise<T>,failed:(error:unknown)=>U):Promise<T|U> {
+ try {await arm();}catch(error){return failed(error);}
  let error:unknown;
- try {await arm();await action();}catch(value){error=value;}
+ try {await action();}catch(value){error=value;}
  try {return await finish(error);}catch(value){return failed(value);}
+}
+
+/** Page membership comes from the accepted plan replay, never from page one. */
+export function firstSpotPage(pageAreas:string[][],spots:Spot[],named=false):number {
+ const areas=new Set(spots.filter(s=>!named || s.name?.trim()).map(s=>s.area_id));
+ return pageAreas.findIndex(ids=>ids.some(id=>areas.has(id)));
+}
+/** Every JSON line has the same keys, including failed preparation and N/A. */
+export function printSpeedRecord(value:Record<string,unknown>):Record<string,unknown> {
+ const record:Record<string,unknown>={};
+ for(const key of ['name','rate','status','error','refused','failure','settled','visible','sharp','first_response','longest_ui_task','blurred','blank','missing','frames','content_matched','content_changed','started','source_resolution','marks','settled_definition','content_note'])record[key]=value[key] ?? null;
+ return record;
 }

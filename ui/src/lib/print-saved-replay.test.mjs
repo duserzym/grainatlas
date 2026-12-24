@@ -26,11 +26,12 @@ const harness=ts.transpileModule(`
  export function opening(app,core,warm=null,previous=null) {
   const Date=class extends globalThis.Date {constructor(){super('2026-12-23T12:00:00.000Z');}};
   const $state={snapshot:v=>v},sheet=printFileParams(defaultPrintSheet(app.project),app.project.package.name);
-  const params={},spotText='15,20,25,30,35,50',style='sheets',sheetMode='grains',stitchedIds=[],destroyed=false;
+  const stale=false,params={},spotText='15,20,25,30,35,50',style='sheets',sheetMode='grains',stitchedIds=[],destroyed=false;
   const fingerprint=()=> 'accepted',controls=()=>({}),geometryKey=()=> 'geometry';
   const opening=new PrintOpening(),history=new StripHistory(),printUiWork={plans:0,installedPages:0};
   const printAhead=()=>({join:async()=>null}),takeWarmOpening=async()=>warm,preparationKey=()=>'',publishedPrintTones=()=>app.tone,preparePublishedPrintTones=async()=>{};
   const PrintTiming=class {step(){} finish(){}},stopOpening=()=>{},printProject=()=>({});
+  const screen=null;let screenRetry=0;
   let regenerateRequested=false,result=null,sheets=null,whole=null,automaticPlan=previous,warmedScreen=null,pageIdx=0,madeWith='',madeControls,renderedDisplay,renderedGeometry,savedDrops=[],refusedDrops=[];
   const displayKey=()=> 'display',showSheets=r=>{sheets=result=r;core.printTask(r.job_id,'accept');},beginQuality=()=>{},replacePages=()=>{};
   ${openingCode}
@@ -41,16 +42,16 @@ const createOpening=new Function('PrintOpening','StripHistory','defaultPrintShee
 const worker=readFileSync(new URL('./core/worker.ts',import.meta.url),'utf8');
 const operation=(name,session)=>{const line=worker.split('\n').find(line=>line.startsWith(`  ${name}:`));return new Function('s','printGrains',`return (${line.trim().slice(name.length+2).replace(/,$/,'')});`)(()=>session,{map:JSON.stringify});};
 function engine(project,pixels) {
- const session=new wasm.Session('Invented saved replay'),frames=new PrintFrameMerge(),jobs=new PrintJobs(),calls=[];
+ const session=new wasm.Session('Invented saved replay'),frames=new PrintFrameMerge(),jobs=new PrintJobs(),calls=[],plans=[];
  session.load_project(JSON.stringify(project));for(const a of project.areas)session.load_bundle_area(a.id,1600,2400,pixels);
  const render=operation('printPlanRender',session),sheets=operation('printSheets',session);
  const core={loadProject:async text=>session.load_project(text),sheetMeta:async()=>JSON.parse(session.sheet_meta()),
-  printSheets:async(params,grains,tone,edits,page)=>frames.accept(sheets({params,grains,tone,edits,page})),
+  printSheets:async(params,grains,tone,edits,page)=>{plans.push(params);return frames.accept(sheets({params,grains,tone,edits,page}));},
   printPlanRender:async(plan,edits,grains,tone,page)=>{
    calls.push({plan,edits});const r=frames.accept(render({plan,edits,grains,tone,page,frameBase:0}));
    return jobs.remember(r,()=>core.printPlanRender(plan,edits,grains,tone,page));
   },printTask:async(id,action,page=0)=>action==='accept'?session.print_task(id,action,page):jobs.task(id,action,(id,action,p)=>Promise.resolve(session.print_task(id,action,p)),page)};
- return {session,core,calls,jobs,close(){jobs.clear();session.free();}};
+ return {session,core,calls,plans,jobs,close(){jobs.clear();session.free();}};
 }
 function fixture() {
  const f=printBrowserFixture(),project=f.project;
@@ -111,7 +112,7 @@ test('independent real-wasm oracle follows saved edits, including hidden strips 
   const app={project:f.project,core:Promise.resolve(h.core),spots:ui.spots,printLabels:readLabelOptions(ui),grains:ui.grains,tone:ui.tone,readOnly:false,busy:false,dirty:false};
   const opened=createOpening(app,h.core);await opened.run();assert.equal(opened.error,'');
   const actual=JSON.parse(new TextDecoder().decode(h.session.print_task(opened.result.job_id,'screen',0)));
-  const expected=freshPrintPage(wasm,{project:f.project,plan:opened.result.plan,grains:ui.grains,tone:ui.tone,page:0});
+  const expected=freshPrintPage(wasm,{project:f.project,automaticPlan:opened.base,style:'sheets',grains:ui.grains,tone:ui.tone,page:0});
   assert.equal(canonicalPrintPage(actual.svg),canonicalPrintPage(expected.svg));assert.deepEqual(actual.items,expected.items);
  }finally{h.close();}
 });
@@ -152,4 +153,20 @@ test('real wasm hidden-strip totals agree for materialised/deferred screens and 
   assert.deepEqual(measured.items,visited.items.items,'item-only measurement uses the same visible plan as print rendering');
   assert.deepEqual(direct.plan.strips.filter(s=>s.hidden),deferred.plan.strips.filter(s=>s.hidden),'screen measurement retains hidden bookkeeping');
  }finally{s.free();}
+});
+
+test('real wasm minute boundary makes one retime and no second plan, including a concurrent Make click',async()=>{
+ const f=fixture();delete f.project.print_sheets;
+ const h=engine(f.project,f.pixels),ui=f.project.grainatlas_ui;
+ const app={project:f.project,core:Promise.resolve(h.core),spots:ui.spots,printLabels:readLabelOptions(ui),grains:ui.grains,tone:ui.tone,readOnly:false,busy:false,dirty:false};
+ try{
+  const warm=await prepareWarm(h.core,printFileParams(defaultPrintSheet(f.project),'Invented'),ui.grains,ui.tone,app,spotDisplay,readPrintEdits);
+  warm.base.params.printed='2026-12-23 11:59 UTC';warm.result.plan.params.printed=warm.base.params.printed;
+  const before=JSON.stringify(app.project),current=createOpening(app,h.core,warm);
+  await Promise.all([current.run(),current.run()]);await current.run();
+  assert.equal(current.error,'');assert.equal(h.plans.length,1,'printSheets is the only operation counted by __openingCalls');
+  assert.equal(h.calls.length,1,'printPlanRender is the separate timestamp-only retime');
+  assert.equal(current.base.params.printed,'2026-12-23 12:00 UTC');
+  assert.deepEqual(current.base.strips,warm.base.strips);assert.equal(JSON.stringify(app.project),before);assert.equal(app.dirty,false);
+ }finally{h.close();}
 });

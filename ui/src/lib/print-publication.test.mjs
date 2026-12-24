@@ -22,7 +22,7 @@ test('the item editor waits for the labelled frame instead of measuring its plac
   await h.settle();assert.equal(calls,0,'the current labelled reply already supplies the authoritative measured layer');
   await screen.show(r.pages[0],0,r.pages.length,()=>h.value.set(screen.display(r,0),screen));await h.settle();
   assert.equal(h.value.ready,true);assert.equal(h.value.note,'');assert.ok(calls<=1,'only default-design measurement is needed after the frame arrives');
-  assert.equal(canonicalPrintPage(h.value.painted),canonicalPrintPage(freshPrintPage(wasm,{project,plan:r.plan,grains:ui.grains,tone:ui.tone,page:0}).svg));
+  assert.equal(canonicalPrintPage(h.value.painted),canonicalPrintPage(freshPrintPage(wasm,{project,automaticPlan:r.plan,style:'sheets',grains:ui.grains,tone:ui.tone,page:0}).svg));
  }finally{h.close();screen.release();session.free();}
 });
 test('move, crop Enter and Strip label: the painted component agrees with a fresh engine, including the modern label limitation',async()=>{
@@ -41,7 +41,7 @@ test('move, crop Enter and Strip label: the painted component agrees with a fres
    await screen.show(r.pages[0],0,r.pages.length,()=>h.value.set(screen.display(r,0),screen));await flushPublication();
    assert.equal(h.value.note,'');assert.equal(h.value.ready,true);
   }
-  const freshPage=freshPrintPage(wasm,{project:{...project,print_sheets:makePrintEdits(base,edits,r.plan,[],true)},plan:r.plan,grains:ui.grains,tone:ui.tone,page:0});
+  const freshPage=freshPrintPage(wasm,{project:{...project,print_sheets:makePrintEdits(base,edits,r.plan,[],true)},automaticPlan:base,style:'sheets',grains:ui.grains,tone:ui.tone,page:0});
   const shown=canonicalPrintPage(h.value.painted),expected=canonicalPrintPage(freshPage.svg);
   if(shown!==expected){let at=0;while(shown[at]===expected[at])at++;assert.fail(JSON.stringify({at,shown:shown.slice(at-160,at+250),fresh:expected.slice(at-160,at+250)}));}
   assert.equal(r.plan.strips[0].label,'Invented strip');

@@ -37,3 +37,18 @@ test('only a new refusal belongs to the measured edit, including a repeated iden
   r.attributes.set('data-print-refusal-sequence','2');r.frame(220);
   assert.equal(r.context.window.__speed.refused,'Invented collision');
 });
+test('opening instrumentation counts planning and retiming separately; a minute-only render cannot increment __openingCalls',async()=>{
+  const opening=ts.createSourceFile('opening.ts',readFileSync(new URL('../../e2e/print-opening.spec.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
+  const fn=opening.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='instrument');
+  const code=ts.transpileModule(fn.getText(opening),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const sent=[],delayed=[];
+  class Worker {postMessage(message){sent.push(message);}}
+  const context=vm.createContext({window:{},Worker,setTimeout:fn=>delayed.push(fn)});
+  const install=new Function(`${code};return instrument;`)();
+  await install({addInitScript:async fn=>vm.runInContext(`(${fn.toString()})()`,context)});
+  const worker=new Worker();
+  worker.postMessage({op:'printSheets',args:{params:{printed:'2026-12-23 12:00 UTC'}}});
+  worker.postMessage({op:'printPlanRender',args:{plan:{params:{printed:'2026-12-23 12:01 UTC'}}}});
+  assert.equal(context.window.__openingCalls,1);assert.equal(context.window.__retimeCalls,1);
+  assert.equal(sent.length,1);assert.equal(delayed.length,1);delayed[0]();assert.equal(sent.length,2);
+});

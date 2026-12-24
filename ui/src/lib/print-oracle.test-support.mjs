@@ -8,7 +8,7 @@ if(!isMainThread){
  wasm.initSync({module:readFileSync(new URL('./core/pkg/grainatlas_bg.wasm',import.meta.url))});
  globalThis.self={postMessage:message=>parentPort.postMessage(message)};
  await import('./print-page-oracle.worker.ts');
- parentPort.on('message',({id,plan,page,edits})=>self.onmessage({data:{id,input:{...workerData,project:{...workerData.project,print_sheets:edits,print_items:plan.params.print_items},plan,page}}}));
+ parentPort.on('message',({id,plan,page,edits})=>self.onmessage({data:{id,input:{...workerData,project:{...workerData.project,print_sheets:edits,print_items:plan.params.print_items},automaticPlan:plan,style:'sheets',page}}}));
 }
 export function pageOracle(input,concurrency=1){
  const workers=Array.from({length:concurrency},()=>new Worker(new URL(import.meta.url),{workerData:input,execArgv:[]})),pending=new Map();let id=0;

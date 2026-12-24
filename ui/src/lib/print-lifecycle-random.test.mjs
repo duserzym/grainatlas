@@ -122,7 +122,7 @@ test('seeded 300-step real-wasm lifecycle: idle retirement, edits, undo, repack,
    }
    if(op===18){const strip=current.plan.strips.find(s=>!s.hidden && s.bands.some(b=>b.grains.length)),grain=strip?.bands.find(b=>b.grains.length)?.grains[0];if(grain && await replace([...edits,{op:'unplace_grains',area:strip.area,grains:[grain]}]))applied.unplace++;}
    const savedBase={...base,params:current.plan.params};
-   const expectedPage=oracle.page(current.plan,page,makePrintEdits(savedBase,edits,current.plan,[],true));void expectedPage.catch(()=>{});
+   const expectedPage=oracle.page(savedBase,page,makePrintEdits(savedBase,edits,current.plan,[],true));void expectedPage.catch(()=>{});
    if(random(2))controller.abort();
    release();
    for(const result of await outcomes)if(result.status==='rejected'){assert.equal(result.reason.name,'AbortError',`step ${step}: ${result.reason}`);retired++;}
