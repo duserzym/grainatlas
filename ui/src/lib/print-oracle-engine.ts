@@ -6,7 +6,7 @@ import {printKey} from './print-cache';
 import {presentedPrintEdits,presentedPrintPlan} from './print-presentation';
 import {readLabelOptions} from './print-labels';
 import {separatePage} from './page-items/adapter';
-export interface PrintOracleInput {project:Project;automaticPlan:SheetPlan;shownPlan?:SheetPlan;controls?:SheetParams;style:'sheets'|'spots';grains:Record<string,Grain[]>;tone:Record<string,ToneParams>;page:number}
+export interface PrintOracleInput {project:Project;automaticPlan:SheetPlan;shownPlan?:SheetPlan;controls?:SheetParams;style:'sheets'|'spots';grains:Record<string,Grain[]>;tone:Record<string,ToneParams>;page:number;expectedDropped?:import('./core/types').DroppedEdit[]}
 export interface PrintOraclePage {svg:string;items?:ItemPage;page:number;pageAreas:string[][]}
 export function freshPrintPage(wasm:typeof import('./core/pkg/grainatlas.js'),input:PrintOracleInput):PrintOraclePage {
  const session=new wasm.Session('Invented page verification');
@@ -37,7 +37,8 @@ export function freshPrintPage(wasm:typeof import('./core/pkg/grainatlas.js'),in
   const base=presentedPrintPlan(automatic,controls,input.style,design,
     ui.spots as import('./core/types').Spot[] ?? [],readLabelOptions(ui),input.project.sample_metadata ?? {});
   const result=JSON.parse(session.print_plan_lazy(JSON.stringify(base),JSON.stringify(presentedPrintEdits(base,stored ?? [],input.project.print_items)),grains,tone,input.page));
-  if(result.dropped?.length)throw Error(`Fresh page verification dropped edits: ${result.dropped.map((d:{index:number;reason:string})=>`${d.index+1}: ${d.reason}`).join('; ')}`);
+  if(input.expectedDropped && printKey(result.dropped??[])!==printKey(input.expectedDropped))throw Error('Fresh page verification disagrees about dropped edits');
+  if(result.dropped?.length && !input.expectedDropped)throw Error(`Fresh page verification dropped edits: ${result.dropped.map((d:{index:number;reason:string})=>`${d.index+1}: ${d.reason}`).join('; ')}`);
   const value=JSON.parse(new TextDecoder().decode(session.print_task(result.job_id,'screen',input.page)));
   // Reopening paints the measured item layer above its background. Preserve
   // that actual screen order (including the unplaced notice), without sorting

@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {PrintJobs,restoredPrintItems} from './core/print-jobs.ts';
 import {CoreWorkQueue} from './core/work-queue.ts';
 import {printSpeedMount} from './print-speed-mount.ts';
-const {presentedPrintEdits,presentedPrintPlan}=await import('./print-presentation.ts');
+const {printPresentationParams,presentedPrintEdits,presentedPrintPlan}=await import('./print-presentation.ts');
 import {readLabelOptions} from './print-labels.ts';
 import {makePrintEdits} from './strip-edit.ts';
 const {publication,flushPublication}=await import('./print-publication.test-support.mjs');
@@ -27,6 +27,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
  const started=performance.now(),timings={operations:0,publication:0,oracle_wait:0,invariant:0};
  const invariants=[];let verified=0;
  const project=printSpeedMount(JSON.parse(wasm.default_params())),ui=project.grainatlas_ui,original=JSON.stringify(project);
+ let expectedProject=original;
  const oracle=pageOracle({project,grains:ui.grains,tone:ui.tone},2);
  const session=new wasm.Session('Invented randomized lifecycle'),jobs=new PrintJobs(),queue=new CoreWorkQueue();
  session.load_project(original);
@@ -46,7 +47,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
   await settle();
  };
  let design=project.print_items,style='sheets';const labels=readLabelOptions(ui);
- let base,edits=[],redo=[],current,page=0,restores=0,retired=0;const counts={},applied={hide:0,show:0,unplace:0,remove_page:0},loaded=new Set();
+ let candidateRequest,acceptedRequest,base,edits=[],redo=[],current,page=0,restores=0,retired=0;const counts={},applied={hide:0,show:0,unplace:0,remove_page:0},loaded=new Set();
  const invoke=(id,action,p,signal)=>queue.run(async()=>session.print_task(id,action,p),false,undefined,signal).then(delayed);
  const idle=(id,action,p,signal,foreground)=>queue.run(async()=>session.print_task(id,action,p),!foreground && action!=='accept',undefined,signal).then(delayed);
  const recover=(plan,input,items,frame)=>{
@@ -55,20 +56,22 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
   return jobs.remember(r,async local=>{restores++;return recover(plan,input,local===undefined?items:local,frame);});
  };
  const render=(snapshot,items)=>{
+  if(!base){const fresh=frames.accept(JSON.parse(session.print_sheets_lazy(JSON.stringify(printPresentationParams(params,style,design)),grains,tones,'',page)));base=fresh.plan;session.print_task(fresh.job_id,'cancel',0);}
   const snapshotItems=items===undefined?design:items;
   const plan=base?presentedPrintPlan(base,params,style,snapshotItems,ui.spots,labels):undefined;
   const input=base?presentedPrintEdits(plan,makePrintEdits(plan,snapshot,current?.plan??plan,[],true),design):null;
-  const r=frames.accept(JSON.parse(base?session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(input),grains,tones,page):session.print_sheets_lazy(JSON.stringify(params),grains,tones,'',page)));
+  const r=frames.accept(JSON.parse(base?session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(input),grains,tones,page):session.print_sheets_lazy(JSON.stringify(printPresentationParams(params,style,design)),grains,tones,'',page)));
   if(!base)base=r.plan;
   // Like WasmCore/TauriCore, recovery owns the captured base and recipe. It
   // must not reconstruct them from a later history or a later edit_base.
   const capturedPlan=plan??base,capturedInput=input??makePrintEdits(base,snapshot,base,[],true),capturedPage=page;
+  candidateRequest={plan:capturedPlan,input:capturedInput};
   return jobs.remember(r,async local=>{restores++;return recover(capturedPlan,capturedInput,local===undefined?snapshotItems:local,capturedPage);});
  };
- const replace=async next=>{
+ const replace=async (next,acceptDrops=false)=>{
   const old=current,r=render(next);
-  if(r.dropped?.length){await jobs.task(r.job_id,'cancel',invoke);return false;}
-  await jobs.task(r.job_id,'accept',invoke);current=r;edits=next;page=Math.min(page,r.pages.length-1);
+  if(r.dropped?.length){if(!acceptDrops){await jobs.task(r.job_id,'cancel',invoke);return false;}const dropped=new Set(r.dropped.map(d=>d.index));next=next.filter((_,index)=>!dropped.has(index));}
+  await jobs.task(r.job_id,'accept',invoke);acceptedRequest=candidateRequest;current=r;edits=next;page=Math.min(page,r.pages.length-1);
   if(old)await jobs.task(old.job_id,'cancel',invoke);
   const previous=screen;screen=new PrintScreen(core,r.job_id,()=>{},r);screen.ready=async()=>{};
   if(!harness)harness=publication(r,screen,core,page);
@@ -83,7 +86,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
    const id=current.job_id;
    const late=Array.from({length:1+random(3)},()=>jobs.task(id,random(2)?'screen':'notices',idle,random(current.pages.length),controller.signal));
    const outcomes=Promise.allSettled(late);
-   const op=random(20);counts[op]=(counts[op]??0)+1;
+   const op=random(22);counts[op]=(counts[op]??0)+1;
    if(op===0){redo=[];await replace([...edits,{op:'lock',target:{strips:[current.plan.strips[0].key]},locked:!!random(2)}]);}
    if(op===1 && edits.length){redo.push(edits.at(-1));await replace(edits.slice(0,-1));}
    if(op===2 && redo.length)await replace([...edits,redo.pop()]);
@@ -127,8 +130,10 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
     const strip=current.plan.strips.find(s=>s.hidden);if(strip && await replace([...edits,{op:'show',strip:strip.key}]))applied.show++;
    }
    if(op===18){const strip=current.plan.strips.find(s=>!s.hidden && s.bands.some(b=>b.grains.length)),grain=strip?.bands.find(b=>b.grains.length)?.grains[0];if(grain && await replace([...edits,{op:'unplace_grains',area:strip.area,grains:[grain]}]))applied.unplace++;}
-   if(op===19){style=style==='sheets'?'spots':'sheets';await replace(edits);}
-   const expectedPage=oracle.page(base,page,makePrintEdits(base,edits,current.plan,[],true),{style,controls:params,shownPlan:current.plan,design});void expectedPage.catch(()=>{});
+   if(op===19){style=style==='sheets'?'spots':'sheets';await replace(edits,true);}
+   if(op===20){project.sample_metadata=Object.fromEntries(project.areas.map(a=>[a.sample,{mineral:`Invented random mineral ${step}`,location:'Invented random location',note:'Invented note '.repeat(8)}]));session.load_project(JSON.stringify(project));expectedProject=JSON.stringify(project);await replace(edits,true);}
+   if(op===21){base=undefined;await replace(edits,true);}
+   const expectedPage=oracle.page(acceptedRequest.plan,page,acceptedRequest.input,{style,controls:params,shownPlan:current.plan,design,details:project.sample_metadata,expectedDropped:current.dropped??[]}).catch(error=>{throw Error(`step ${step}, operation ${op}: ${error}`);});void expectedPage.catch(()=>{});
    if(random(2))controller.abort();
    release();
    for(const result of await outcomes)if(result.status==='rejected'){assert.equal(result.reason.name,'AbortError',`step ${step}: ${result.reason}`);retired++;}
@@ -157,11 +162,11 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
    });void invariant.catch(()=>{});invariants.push(invariant);
    if((step+1)%50===0)console.log(JSON.stringify({seed,completed_steps:step+1,elapsed_ms:Math.round(performance.now()-started),timings_ms:Object.fromEntries(Object.entries(timings).map(([key,value])=>[key,Math.round(value)]))}));
   }
-  await Promise.all(invariants);assert.equal(verified,STEPS);assert.equal(JSON.stringify(project),original);
+  await Promise.all(invariants);assert.equal(verified,STEPS);assert.equal(JSON.stringify(project),expectedProject);
   // Rare kinds of step are only certain to occur in the full-length run.
   if(STEPS>=300) {
     assert.ok(restores>0);assert.ok(retired>0);assert.ok(reordered>0);
-    for(let op=0;op<20;op++)assert.ok(counts[op]);
+    for(let op=0;op<22;op++)assert.ok(counts[op]);
     for(const [name,count] of Object.entries(applied))assert.ok(count>0,`${name} must really apply`);
   }
   t.diagnostic(JSON.stringify({seed,steps:STEPS,restores,quiet_aborts:retired,reordered_replies:reordered,counts,applied}));

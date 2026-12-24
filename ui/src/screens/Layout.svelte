@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {printPlanningKey} from '../lib/print-planning';
+  import {printFileParams} from '../lib/print-defaults';
   import {presentedPrintEdits,presentedPrintPlan,printPresentationParams,printPresentationReason,printCutMatches} from '../lib/print-presentation';
   import {idlePrintNotices} from '../lib/print-notices';
   import {idlePrintNeighbours} from '../lib/print-neighbours';
@@ -137,7 +139,7 @@
     if (destroyed || app.busy || editorPending || refreshPending || !result || !isSheetsStyle(style)) return;
     if (sheetMode === 'whole') { await generateSheets(); return; }
     if (!automaticPlan || geometryKey() !== renderedGeometry) return;
-    if (style === 'sheets' && !printCutMatches(automaticPlan, sheet, app.project?.print_items)) { await generateSheets(); return; }
+    if (style === 'sheets' && !printCutMatches(automaticPlan, sheet, app.project?.print_items)) return;
     const token = ++displayRequest, key = displayKey(), c = controls();
     const generationKey = fingerprint(c);
     displayFailure = '';
@@ -154,7 +156,7 @@
       const r = await core.printPlanRender(base, presentedPrintEdits(base,input,app.project?.print_items), app.grains, $state.snapshot(publishedPrintTones(app)), pageIdx);
       if (destroyed || token !== displayRequest || key !== displayKey()) { if(r.job_id) await core.printTask(r.job_id,'cancel').catch(()=>{}); return; }
       showSheets(r,core); madeControls = c; madeWith = generationKey; renderedDisplay = key;
-    } catch (error) { displayFailure = key; app.error = String(error); }
+    } catch (error) { if (!destroyed && token === displayRequest && key === displayKey()) { displayFailure = key; app.error = String(error); } }
     finally { await tick(); if (!destroyed) refreshPending = false; }
   }
   $effect(() => {
@@ -327,6 +329,9 @@
 
   let printDocument: PrintDocument | undefined;
   let windowsPrint = $state<{ doc: PrintDocument; source: string[]; title: string; paper: [number, number]; pages: number } | null>(null);
+  // Only a successful planning request advances this provenance. Display/item
+  // refreshes and editor replays deliberately leave it unchanged.
+  let plannedWith = $state('');
   let madeWith = $state('');
   const stale = $derived(!!madeWith && fingerprint() !== madeWith);
   let qualityCancelled = $state(false);
@@ -414,6 +419,18 @@
       image_edits: app.project?.image_edits,
     });
   }
+  function planningKey(c = controls()) {
+    const name=app.pkg?.name ?? app.project?.package.name ?? 'grainatlas';
+    const p=printFileParams(printPresentationParams(c.sheet,c.style,app.project?.print_items),name,app.projectPath?.path);
+    p.spot_sizes_um=c.spotText.split(/[,\s]+/).map(Number).filter(v=>v>0);
+    return printPlanningKey(app.project,p,app.grains,publishedPrintTones(app),[
+      revision(app.core),revision(app.packageSource),revision(app.pkg),revision(app.spots),app.printLabels,
+      app.project?.areas.map(a=>{
+        const m=app.stitched[a.id]?.mosaic ?? a.mosaic;
+        return [a.id,m ? [m.w,m.h,m.um_per_px,m.origin_um] : null,app.stitched[a.id]?.placement ?? a.placement,app.params[a.id] ?? a.params];
+      }),
+    ]);
+  }
   let madeControls = $state.raw<PrintControls | null>(null);
   function restoreCached() {
     const cached = printCache.take(String(app.id));
@@ -422,6 +439,7 @@
       if (cached.controls.pick) pick = cached.controls.pick;
       if (cached.fingerprint === fingerprint()) {
         ({ sheets, whole, result, automaticPlan, history, savedDrops, pageIdx, editMode, editor, urls, quality, screen } = cached);
+        plannedWith=cached.plannedWith ?? '';
         modeTouched=cached.modeTouched ?? true;
         compactEditing=cached.compactEditing ?? false;
         madeWith = cached.fingerprint;
@@ -443,7 +461,7 @@
       // At most two bytes per JS code unit plus three in its UTF-8 Blob.
       const bytes = result.pages.reduce((n, p) => n + p.length * 5, 0);
       const cached = { fingerprint: madeWith, controls: controls(),
-        sheets, whole, result, automaticPlan, history, savedDrops: $state.snapshot(savedDrops),
+        sheets, whole, result, automaticPlan, plannedWith, history, savedDrops: $state.snapshot(savedDrops),
         pageIdx, editMode, compactEditing, modeTouched, quality, screen, editor: $state.snapshot(editor), urls: $state.snapshot(urls) };
       const key = String(app.id);
       printCache.put(key, app.id, cached, bytes + (quality?.residentBytes ?? 0) + (screen?.retainedBytes ?? 0));
@@ -458,7 +476,8 @@
   }
   function storeHistory() {
     if (!automaticPlan || app.readOnly) return;
-    storePrintEdits(app, automaticPlan, $state.snapshot(history.edits), sheets?.plan ?? automaticPlan, compactEditing && !editor.arrange);
+    const base = presentedPrintPlan(automaticPlan, $state.snapshot(sheet), style, $state.snapshot(app.project?.print_items), $state.snapshot(app.spots), $state.snapshot(app.printLabels), $state.snapshot(app.project?.sample_metadata ?? {}));
+    storePrintEdits(app, base, $state.snapshot(history.edits), sheets?.plan ?? automaticPlan, compactEditing && !editor.arrange);
     app.persist();
     savedDrops = [];
     historyRendered();
@@ -631,7 +650,7 @@
       stopOpening(); opening.reset(); displayRequest++;
       quality?.release(); quality=null;
       screen?.release(); screen=null;
-      sheets=null;whole=null;result=null;automaticPlan=null;madeWith='';
+      sheets=null;whole=null;result=null;automaticPlan=null;plannedWith='';madeWith='';
       replacePages([]);
     });
   });
@@ -704,10 +723,12 @@
   async function generateSheets() {
     if (opening.busy) { if(opening.attempted!==fingerprint())regenerateRequested = true; return; }
     if (app.busy) return;
-    if (result && madeWith === fingerprint() && !stale && !presentationReason && !itemEnginePending) {
+    if (result && madeWith === fingerprint() && !stale && !presentationReason && !itemEnginePending && (sheetMode !== 'grains' || plannedWith === planningKey())) {
       if (screen?.stopped || screen?.error) screenRetry++;
       return;
     }
+    // A superseded display reply must never install the previous cut after Make.
+    displayRequest++;
     regenerateRequested = false;
     const inputKey = fingerprint();
     const timing = new PrintTiming();
@@ -752,6 +773,7 @@
         const generationControls = controls();
         const generationKey = fingerprint(generationControls);
         const generationGeometry = geometryKey(generationControls);
+        const generationPlanning = planningKey(generationControls);
         const warmKey=app.project ? preparationKey(printProject(app.project,app.spots,app.printLabels),p,app.grains,publishedPrintTones(app)) : '';
         const warmTask=style==='sheets' && sheetMode==='grains' ? takeWarmOpening(app,warmKey) : Promise.resolve(null);
         void warmTask.then(value=>{let active=valid();try{job.check();}catch{active=false;}if(value && !active){value.screen.release();void value.core.printTask(value.result.job_id!,'cancel').catch(()=>{});}},()=>{});
@@ -786,7 +808,7 @@
         if(!warmed)printUiWork.plans++;
         const request: Promise<WholeResult | SheetResult> = warmed ? Promise.resolve(warmed.result) : sheetMode === 'whole'
           ? core.printWhole({ ...wholePrintOptions(p, { areaId: wholeArea, orientation, scale: wholeScale, grid }), ...(style === 'spots' ? { print_spots: $state.snapshot(app.spots), print_labels: $state.snapshot(app.printLabels), print_grains: $state.snapshot(app.grains[wholeArea] ?? []) } : {}) }, tones)
-          : previousPlan && p.template && printCutMatches(previousPlan,p,app.project?.print_items) && (stored?.edits.length || generationGeometry === renderedGeometry)
+          : previousPlan && plannedWith === generationPlanning && p.template && printCutMatches(previousPlan,p,app.project?.print_items)
             ? core.printPlanRender(presentedPrintPlan({...$state.snapshot(previousPlan),params:{...previousPlan.params,...p}},p,style,p.print_items,$state.snapshot(app.spots),$state.snapshot(app.printLabels),$state.snapshot(app.project?.sample_metadata ?? {})), [], app.grains, tones, 0)
             : prepared ? core.printPlanRender({...prepared,params:p,meta:preparedMeta!}, [], app.grains,tones, 0)
             : core.printSheets(p, app.grains, tones, undefined, 0);
@@ -810,6 +832,7 @@
           savedDrops = replayed.dropped ?? [];
           refusedDrops = [];
           automaticPlan = accepted;
+          plannedWith = generationPlanning;
           showSheets({ ...replayed, dropped: [] },core);
           if(replayed.job_id) jobs.delete(replayed.job_id);
         } else {

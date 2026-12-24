@@ -32,6 +32,7 @@ const imports = `
 import {tick} from '${import.meta.resolve('svelte')}';
 import {PrintGesture} from '${new URL('./print-gesture.ts',import.meta.url).href}';
 import {LatestPrintValue} from '${new URL('./print-latest.ts',import.meta.url).href}';
+import {presentedPrintPlan} from '${new URL('./print-presentation.ts',import.meta.url).href}';
 import { readItems } from '${new URL('./page-items/model.ts',import.meta.url).href}';
 import { measuredFullWidthBands, bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM, ownsLayoutKeys, historyPage, emptyPages, proposeLayoutEdits, makePrintEdits, readPrintEdits, storePrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
 import { chosen, nudge } from '${new URL('./arrange.ts', import.meta.url).href}';
@@ -46,7 +47,7 @@ export function createEditor(app, base, render, lazyFrames=false) {
   const history=new StripHistory(), displayGrains=app.grains;
   let message='', notices=[], madeControls={}, madeWith='', renderedGeometry='', refusedDrops=[], savedDrops=[];
   const fingerprint=()=>JSON.stringify(app.project?.print_sheets??null), geometryKey=()=>'';
-  const automaticPlan=base, sheets={plan:base}, compactEditing=true, editor=editorState;
+  const automaticPlan=base, sheet=base.params, style='sheets', sheets={plan:base}, compactEditing=true, editor=editorState;
   ${section(layout, '  function storeHistory()', '  function replacePages(')}
   const pendingEvents=[],onchange=storeHistory, onpending=value=>pendingEvents.push({value,result}), onresult=r=>{if(r.job_id)void render.printTask?.(r.job_id,'accept',0);result=r;sheets.plan=r.plan;}, onrestored=historyRendered;
   const onrefused=reason=>{refusedDrops=[{index:history.count,reason}];notices.push(reason);};

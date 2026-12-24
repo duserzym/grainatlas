@@ -9,12 +9,12 @@ const {printSpeedMount}=await import('./print-speed-mount.ts');
 const {defaultPrintSheet,printFileParams}=await import('./print-defaults.ts');
 const {presentedPrintEdits,presentedPrintPlan,printCutMatches}=await import('./print-presentation.ts');
 const {spotDisplay,readLabelOptions,isSheetsStyle,pinLabel}=await import('./print-labels.ts');
-const {readPrintEdits,makePrintEdits}=await import('./strip-edit.ts');
+const {readPrintEdits,makePrintEdits,storePrintEdits}=await import('./strip-edit.ts');
 const {readItems}=await import('./page-items/model.ts');
 const {printProject,printProjectJson}=await import('./print-project.ts');
 const {freshPrintPage}=await import('./print-oracle-engine.ts');
 const {canonicalPrintPage}=await import('./print-page-canonical.ts');
-import {printBrowserFixture} from '../../../scripts/perf/print-browser-fixture.mjs';
+import {sevenSamplePrintFixture,printBrowserFixture} from '../../../scripts/perf/print-browser-fixture.mjs';
 wasm.initSync({module:readFileSync(new URL('./core/pkg/grainatlas_bg.wasm',import.meta.url))});
 const source=readFileSync(process.env.OPS8_LAYOUT_SOURCE ?? new URL('../screens/Layout.svelte',import.meta.url),'utf8');
 const from=source.indexOf('  async function refreshLabels()'),to=source.indexOf('  $effect(',from);
@@ -184,5 +184,33 @@ for(const template of ['strip','header','side','corner','bottom'])test(`OPS10: $
   const direct=refresh(h.app,base,first,'sheets',settings,page);await direct.run();assert.equal(h.app.error,undefined);
   assert.deepEqual(returnedBytes,outputBytes(h,direct.result,page));
   assert.equal(JSON.stringify(project.print_sheets),saved);
+ } finally {h.s.free();}
+});
+
+
+test('OPS11: seven-sample toggles, Arrange and ArrowRight agree with the fresh page oracle',async()=>{
+ const {record:project}=sevenSamplePrintFixture(printBrowserFixture().project);
+ project.grainatlas_ui.spots=project.areas.flatMap((a,n)=>project.grainatlas_ui.grains[a.id].slice(0,4).map((g,i)=>({id:`50000000-0000-4000-8000-${String(n*100+i+1).padStart(12,'0')}`,area_id:a.id,name:`Invented spot ${n}-${i}`,sample:a.sample,grain_id:g.id,grain_number:g.number,n:1,x_um:g.centroid_um[0],y_um:g.centroid_um[1],diameter_um:25})));
+ const h=engine(project);
+ try {
+  let current=h.plan();const accepted=current.plan,settings=structuredClone(accepted.params);
+  for(const [field,value] of [['spot_names','short'],['spot_names','full'],['spots','none'],['spots','placed'],['grain_labels',true]]) {
+   settings[field]=value;project.print_sheets={version:3,params:{...settings},um_per_mm:current.plan.um_per_mm,edits:[]};
+   const model=refresh(h.app,accepted,current,'sheets',settings);await model.run();assert.equal(h.app.error,undefined);current=model.result;
+  }
+  const base=presentedPrintPlan(accepted,settings,'sheets',project.print_items,h.ui.spots,h.app.printLabels);
+  const first=current.plan.strips.find(s=>!s.hidden && s.sheet===0);
+  const edits=[{op:'arrange'},{op:'transform',pieces:[{strip:first.key,sheet:first.sheet,origin_mm:[first.origin_mm[0]+1,first.origin_mm[1]],scale:1,rotation_deg:0}]}];
+  const input=makePrintEdits(base,edits,current.plan,[],false);
+  current=h.render(base,input);
+  const saveFrom=source.indexOf('  function storeHistory()'),saveTo=source.indexOf('  function historyRendered()',saveFrom);
+  const save=ts.transpileModule(source.slice(saveFrom,saveTo),{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
+  new Function('app','automaticPlan','sheet','sheets','history','presentedPrintPlan','storePrintEdits',`const $state={snapshot:v=>v},style='sheets',compactEditing=false,editor={arrange:true};let savedDrops=[];const historyRendered=()=>{};${save};storeHistory();`)
+   ({...h.app,readOnly:false,persist(){}},accepted,settings,current,{edits},presentedPrintPlan,storePrintEdits);
+  // Layout.storeHistory persists the recipe, then its controls effect reads it.
+  Object.assign(settings,{spots:project.print_sheets.params.spots,spot_names:project.print_sheets.params.spot_names,grain_labels:project.print_sheets.params.grain_labels});
+  const actual=h.screen(current),fresh=freshPrintPage(wasm,{project:printProject(project,h.ui.spots,h.app.printLabels),automaticPlan:accepted,controls:settings,shownPlan:current.plan,style:'sheets',grains:h.ui.grains,tone:h.ui.tone,page:0});
+  const shown=canonicalPrintPage(actual.svg),expected=canonicalPrintPage(fresh.svg);let at=0;while(at<shown.length && shown[at]===expected[at])at++;
+  assert.equal(shown===expected,true,JSON.stringify({at,shown:shown.slice(at-80,at+180),expected:expected.slice(at-80,at+180)}));
  } finally {h.s.free();}
 });

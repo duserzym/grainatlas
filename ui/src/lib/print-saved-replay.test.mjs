@@ -29,12 +29,13 @@ const harness=ts.transpileModule(`
   const Date=class extends globalThis.Date {constructor(){super('2026-12-23T12:00:00.000Z');}};
   const $state={snapshot:v=>v},sheet=printFileParams(defaultPrintSheet(app.project),app.project.package.name);
   const presentationReason='',itemEnginePending=false,stale=false,params={},spotText='15,20,25,30,35,50',style='sheets',sheetMode='grains',stitchedIds=[],destroyed=false;
+  let plannedWith='';const planningKey=()=> 'planning';
   const fingerprint=()=> 'accepted',controls=()=>({}),geometryKey=()=> 'geometry';
   const opening=new PrintOpening(),history=new StripHistory(),printUiWork={plans:0,installedPages:0};
   const printAhead=()=>({join:async()=>null}),takeWarmOpening=async()=>warm,preparationKey=()=>'',publishedPrintTones=()=>app.tone,preparePublishedPrintTones=async()=>{};
   const PrintTiming=class {step(){} finish(){}},stopOpening=()=>{},printProject=()=>({});
   const screen=null;let screenRetry=0;
-  let regenerateRequested=false,result=null,sheets=null,whole=null,automaticPlan=previous,warmedScreen=null,pageIdx=0,madeWith='',madeControls,renderedDisplay,renderedGeometry,savedDrops=[],refusedDrops=[];
+  let displayRequest=0,regenerateRequested=false,result=null,sheets=null,whole=null,automaticPlan=previous,warmedScreen=null,pageIdx=0,madeWith='',madeControls,renderedDisplay,renderedGeometry,savedDrops=[],refusedDrops=[];
   const displayKey=()=> 'display',showSheets=r=>{sheets=result=r;core.printTask(r.job_id,'accept');},beginQuality=()=>{},replacePages=()=>{};
   ${openingCode}
   return {run:generateSheets,history,get result(){return result;},get base(){return automaticPlan;},get error(){return opening.error;},get drops(){return savedDrops;}};

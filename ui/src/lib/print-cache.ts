@@ -81,6 +81,7 @@ export interface CachedPrint {
   screen: PrintScreen | null;
   fingerprint: string; controls: PrintControls;
   sheets: SheetResult | null; whole: WholeResult | null; result: LayoutResult | null;
+  plannedWith?: string;
   automaticPlan: SheetPlan | null; history: StripHistory; savedDrops: DroppedEdit[];
   pageIdx: number; editMode: boolean; editor: PrintEditorState; urls: string[];
   compactEditing?: boolean; modeTouched?: boolean;

@@ -4,7 +4,7 @@ import {revision,printKey} from './print-cache';
 export const PREPARED_PLAN_BUDGET=8*1024*1024;
 export function preparationKey(project:Project,params:SheetParams,grains:Record<string,Grain[]>,tone:Record<string,ToneParams>) {
   const {printed:_printed,...p}=params;
-  return printKey([project.uuid,project.areas,project.sample_metadata,project.print_items,project.print_sheets,project.image_edits,
+  return printKey([project.uuid,project.package,project.areas,project.sample_metadata,project.print_items,project.print_sheets,project.image_edits,
     p,tone,Object.keys(grains).sort().map(id=>[id,revision(grains[id])]),project.grainatlas_ui]);
 }
 /** One isolated planning worker; terminate stale work rather than queue it on
