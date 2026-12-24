@@ -307,4 +307,10 @@ test('sheets → spots → sheets and Make retain header, spots and safe PDF rea
  await nav.getByRole('button',{name:'Print Layout',exact:true}).click();await settled(page);
  await action(page,'Cached return to sheets',()=>page.getByTestId('style-sheets').click());
  expect(await primitives()).toEqual(second);await expect(page.getByTestId('export-pdf')).toBeEnabled();
+ // Sheets made as Grains with spots stay on screen, with a way back.
+ await page.getByTestId('style-spots').click();const margin=page.getByRole('spinbutton',{name:'Margin (mm)',exact:true});
+ await margin.fill('12');await margin.blur();await page.getByTestId('sheets').click();await expect(page.getByTestId('export-pdf')).toBeEnabled({timeout:30_000});
+ await page.getByTestId('style-sheets').click();const notice=page.getByTestId('print-cut-mismatch');
+ await expect(notice).toBeVisible();await expect(page.getByTestId('export-pdf')).toBeDisabled();
+ await notice.getByRole('button',{name:'Make print sheets'}).click();await expect(notice).toHaveCount(0);await expect(page.getByTestId('export-pdf')).toBeEnabled({timeout:30_000});
 });

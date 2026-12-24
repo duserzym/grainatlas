@@ -432,6 +432,8 @@
     ]);
   }
   let madeControls = $state.raw<PrintControls | null>(null);
+  // A cut made as Grains with spots stays on screen until sheets are made.
+  const cutMismatch = $derived(!!automaticPlan && !!result && style === 'sheets' && sheetMode === 'grains' && !openingState.busy && !app.busy && !printCutMatches(automaticPlan, sheet, app.project?.print_items));
   function restoreCached() {
     const cached = printCache.take(String(app.id));
     if (cached) {
@@ -1295,6 +1297,7 @@
         <button class="icon" title="Fit (double-click)" aria-label="Fit" onclick={() => panzoom?.fitAll()}>Fit</button>
       </div>
     {/if}
+    {#if cutMismatch && !previewNotice}<div class="glass panel preview-notice floating" style:top="auto" style:bottom="0" data-ui role="status" data-testid="print-cut-mismatch"><p>This page is still the Grains with spots layout.</p><button onclick={()=>void generateSheets()}>Make print sheets</button></div>{/if}
     {#if memoryLimited}<div class="preview-notice floating quiet" style:top="auto" style:bottom="0" role="status">Preview detail reduced to save memory. Prints and PDFs keep full detail.</div>{/if}
     </div>
   </section>
