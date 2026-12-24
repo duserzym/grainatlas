@@ -15,8 +15,8 @@
   import type { PiecePlacement, SheetPlan, SheetStrip, StripEdit, StripKey } from '../lib/core/types';
   import { sameKey, contains, intersects, keyId, firstFreePlace } from '../lib/strip-edit';
   import { align, chosen, clampGroup, distribute, groupMove, groupRect, groupScale, pieceLabels, pieceMatrix, pieceRect, placed, snapGroup, type Guide, type Point } from '../lib/arrange';
-  let { viewportKey = '', onfit = (_key: string) => {}, onready = (_ready: boolean) => {}, pageFrame, screen, plan, pages, urls, page=$bindable(0), selections, select, edit, snap, setSnap, undo, redo, canUndo, canRedo, automatic }: {
-    viewportKey?:string; onfit?:(key:string)=>void; onready?:(ready:boolean)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null;
+  let { onempty = (_empty: boolean) => {}, viewportKey = '', onfit = (_key: string) => {}, onready = (_ready: boolean) => {}, pageFrame, screen, plan, pages, urls, page=$bindable(0), selections, select, edit, snap, setSnap, undo, redo, canUndo, canRedo, automatic }: {
+    onempty?:(empty:boolean)=>void; viewportKey?:string; onfit?:(key:string)=>void; onready?:(ready:boolean)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null;
     plan:SheetPlan; pages:string[]; urls:string[]; page?:number; selections:StripKey[]; select:(keys:StripKey[])=>void;
     edit:(e:StripEdit,destination?:number)=>void; snap:boolean; setSnap:(v:boolean)=>void;
     undo:()=>void;redo:()=>void;canUndo:boolean;canRedo:boolean;automatic:()=>void;
@@ -89,6 +89,13 @@
   let fittedViewport = $state<string | null>(null);
   const viewportReady = $derived(fittedViewport === viewportKey);
   $effect(() => { const ready = pageReady && viewportReady; untrack(() => onready(ready)); });
+  $effect(()=>{
+    const frame=prepared;
+    if(pageReady && viewportReady && frame) {
+      const empty=frame.plan.sheet_bodies.length>1 && !frame.plan.strips.some(s=>!s.hidden && s.sheet===frame.page);
+      untrack(()=>onempty(empty));
+    }
+  });
   function fitted(key: string) { fittedViewport = key; onfit(key); }
   const PX=6;
   let view:ReturnType<typeof PanZoom>;

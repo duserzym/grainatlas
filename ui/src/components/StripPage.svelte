@@ -20,8 +20,8 @@
   import { CLICK_SLOP, type ViewPoint } from '../lib/canvas/gestures';
   import type { Grain, SheetBand, SheetRect, StripKey } from '../lib/core/types';
   import { bandImageKey, bandSlot, stepSlot, sheetRows, stripRefusal, targetRefusal, sectionScale, bandRect, cropRect, grainChanges, keyId, sameKey, snapGap, stripBlock, targetGrains, boxSelection, cornerScale, pageItems, paperGrains, moveBandSelection, moveSelectedGrains, snapBands, toggleGrainSelection, grainGroups, placeSelection, unplaceSelection, LABEL_MM } from '../lib/strip-edit';
-  let { viewportKey = '', onfit = (_key: string) => {}, onready = (_ready: boolean) => {}, pageFrame, screen, itemResult:requestedResult, itemControls, commitItems, itemBusy=false, placement = true, selectionMode = 'bands', announce = () => {}, edits = [], grainSelection = $bindable([]), onremove = () => {}, plan:requestedPlan, urls, page = $bindable(0), selected, select, edit, images, pictures = new Map<string,HTMLImageElement>(), grains, bounds, split, axis, cancelSplit, arrange = false, pages = [], selections = [], selectMany, snap = true, setSnap = () => {}, undo = () => {}, redo = () => {}, canUndo = false, canRedo = false, automatic = () => {} }: {
-    viewportKey?:string; onfit?:(key:string)=>void; onready?:(ready:boolean)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null; itemResult?: SheetResult; itemControls?: HTMLElement; commitItems?:(data:PrintItems,actions?:StripEdit[])=>Promise<void>; itemBusy?:boolean;
+  let { onempty = (_empty: boolean) => {}, viewportKey = '', onfit = (_key: string) => {}, onready = (_ready: boolean) => {}, pageFrame, screen, itemResult:requestedResult, itemControls, commitItems, itemBusy=false, placement = true, selectionMode = 'bands', announce = () => {}, edits = [], grainSelection = $bindable([]), onremove = () => {}, plan:requestedPlan, urls, page = $bindable(0), selected, select, edit, images, pictures = new Map<string,HTMLImageElement>(), grains, bounds, split, axis, cancelSplit, arrange = false, pages = [], selections = [], selectMany, snap = true, setSnap = () => {}, undo = () => {}, redo = () => {}, canUndo = false, canRedo = false, automatic = () => {} }: {
+    onempty?:(empty:boolean)=>void; viewportKey?:string; onfit?:(key:string)=>void; onready?:(ready:boolean)=>void; pageFrame?:PrintPageFrame; screen?:PrintScreen|null; itemResult?: SheetResult; itemControls?: HTMLElement; commitItems?:(data:PrintItems,actions?:StripEdit[])=>Promise<void>; itemBusy?:boolean;
     placement?: boolean; selectionMode?: 'grains' | 'bands'; announce?: (message: string) => void; edits?: StripEdit[]; grainSelection?: GrainSelection[]; onremove?: (sheet: number) => void;
     arrange?: boolean; pages?: string[]; selections?: StripKey[]; selectMany?: (keys: StripKey[]) => void; snap?: boolean; setSnap?: (v: boolean) => void;
     undo?: () => void; redo?: () => void; canUndo?: boolean; canRedo?: boolean; automatic?: () => void;
@@ -35,6 +35,7 @@
   let pageReady=$state(false);
   let arrangeReady=$state(false);
   let displayedPage=$state('');
+  let displayedSource=$state('');
   const pageCurrent=$derived(displayedPage===`Page ${page+1}`);
   const gesture=new PrintGesture();
   let plan=$state.raw(untrack(()=>requestedPlan)),itemResult=$state.raw(untrack(()=>requestedResult));
@@ -54,10 +55,19 @@
   const hasItemEditor=$derived(!!plan.params.template && (plan.params.planner_version ?? 0)>=3 && !!itemResult && !!itemControls && !!commitItems && !split);
   const labelledFrameReady=$derived.by(()=>{requestedResult;return !screen || !!screen.page(page);});
   let lastBackground:string|null=null;
+  // The old paper stays mounted during a handoff. Its empty-page offer belongs
+  // to that paper until the replacement background has actually committed.
+  const backgroundCurrent=$derived(hasItemEditor ? itemBackground?.source===itemResult?.pages[page] && displayedSource===itemBackground?.url : displayedSource===urls[page]);
+  $effect(()=>{
+    if(!arrange && pageReady && pageCurrent && backgroundCurrent) {
+      const empty=plan.sheet_bodies.length>1 && !plan.strips.some(s=>!s.hidden && s.sheet===page);
+      untrack(()=>onempty(empty));
+    }
+  });
   onDestroy(()=>{if(itemBackground)revokeScreenPage(itemBackground.url);});
   let fittedViewport = $state<string | null>(null);
   const viewportReady = $derived(fittedViewport === viewportKey);
-  $effect(() => { const ready = arrange ? arrangeReady : pageReady && pageCurrent && viewportReady && plan === requestedPlan && itemResult === requestedResult; untrack(() => onready(ready)); });
+  $effect(() => { const ready = arrange ? arrangeReady : pageReady && pageCurrent && backgroundCurrent && viewportReady && plan === requestedPlan && itemResult === requestedResult; untrack(() => onready(ready)); });
   function fitted(key: string) { fittedViewport = key; onfit(key); }
   const PX = 6;
   let panzoom = $state<ReturnType<typeof PanZoom>>();
@@ -259,7 +269,7 @@
 </script>
 
 {#if arrange && selectMany}
-  <ArrangePage {viewportKey} {onfit} onready={value=>arrangeReady=value} {pageFrame} {screen} bind:this={arrangeView} {plan} {pages} {urls} bind:page {selections} select={selectMany} {edit} {snap} {setSnap} {undo} {redo} {canUndo} {canRedo} {automatic}/>
+  <ArrangePage {onempty} {viewportKey} {onfit} onready={value=>arrangeReady=value} {pageFrame} {screen} bind:this={arrangeView} {plan} {pages} {urls} bind:page {selections} select={selectMany} {edit} {snap} {setSnap} {undo} {redo} {canUndo} {canRedo} {automatic}/>
 {:else}
 <div class="editor-view">
   <div class="page-rail">
@@ -275,7 +285,7 @@
       <div class="drop-feedback"><DropMarker kind={drag.slot?.sheet !== page ? 'sheet' : drag.target ? 'band' : 'row'} refused={drag.refused} /></div>
     {/if}
     <PanZoom layoutKey={viewportKey} onfit={fitted} bind:this={panzoom} w={plan.paper_mm[0] * PX} h={plan.paper_mm[1] * PX} fitKey={plan.paper_mm.join(',')} label="Strip editor" gestures={{ onpress: pressPage, ondrag: p => itemEditor?.active() ? itemEditor.update(p) : update(p), onrelease: releasePage, oncancel: cancel, canNudge: () => !selected && !itemEditor?.hasSelection(), ondblclick: p => pageCurrent && (itemEditor?.doubleClick(p) || !!(p.ev.target as Element).closest('[data-strip]')) }}>
-      <PrintPage {viewportReady} frame={pageFrame} {gesture} onready={v=>pageReady=v} ondisplay={v=>displayedPage=v} class="page" src={hasItemEditor ? itemBackground?.page===page ? itemBackground.url : '' : urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
+      <PrintPage {viewportReady} frame={pageFrame} {gesture} onready={v=>pageReady=v} ondisplay={(label,source)=>{displayedPage=label;displayedSource=source;}} class="page" src={hasItemEditor ? itemBackground?.page===page ? itemBackground.url : '' : urls[page]} alt="Page {page + 1}" width={plan.paper_mm[0] * PX} height={plan.paper_mm[1] * PX} data-testid="page" />
       {#if drag?.moved && !drag.selectedGrains && !split && drag.strip.bands.every(b=>pictures.has(images[bandImageKey(b)]))}
         {@const old = stripBlock(drag.strip)}
         <div class="erase" style={rectStyle(old)}></div>

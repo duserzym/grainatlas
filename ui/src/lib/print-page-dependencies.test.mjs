@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
-import {compileModule} from 'svelte/compiler';
+import {compileModule,parse} from 'svelte/compiler';
 import ts from 'typescript';
 import {effect_root} from 'svelte/internal/client';
 
@@ -17,6 +17,21 @@ function mountEffect(name,needle) {
  return ts.transpileModule(ast.statements.find(n=>ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='$effect'&&n.getText(ast).includes(needle)).getText(ast),{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
 }
 const pageEffect=mountEffect('PrintPage','root.replaceChildren'),arrangeEffect=mountEffect('ArrangePage','owner.complete');
+// Read the actual SVG host bindings from ArrangePage, rather than duplicating
+// its readiness/accessible-label expressions in the test.
+const arrangeSource=readFileSync(new URL('../components/ArrangePage.svelte',import.meta.url),'utf8');
+function svgHost(node){
+ if(!node||typeof node!=='object')return;
+ if(node.name==='svg'&&node.attributes?.some(a=>a.name==='data-testid'&&a.value?.[0]?.data==='page'))return node;
+ for(const value of Object.values(node))if(value&&typeof value==='object'){
+  if(Array.isArray(value)){for(const entry of value){const found=svgHost(entry);if(found)return found;}}
+  else {const found=svgHost(value);if(found)return found;}
+ }
+}
+const bindings=svgHost(parse(arrangeSource,{modern:true})).attributes.filter(a=>a.type==='Attribute').map(a=>{
+ const value=(Array.isArray(a.value)?a.value:[a.value]).map(part=>part.type==='Text'?JSON.stringify(part.data):`(${arrangeSource.slice(part.expression.start,part.expression.end)})`).join('+');
+ return `host.attribute(${JSON.stringify(a.name)},String(${value}));`;
+}).join('\n');
 const hooks=registerHooks({
  resolve(specifier,context,next){if(specifier==='svelte')return {url:clientEntry,shortCircuit:true};if(specifier===moduleUrl)return {url:specifier,shortCircuit:true};return next(specifier,context);},
  load(url,context,next){if(url!==moduleUrl)return next(url,context);return {format:'module',shortCircuit:true,source:compileModule(`
@@ -29,12 +44,16 @@ const hooks=registerHooks({
   ${pageEffect}
   return {get ready(){return ready;}};
  }
- export function arrange(owner){
-  const pages=['invented-page'],page=0,plan={},screen=owner,urls=[];
+ export function arrange(owner,result,state,host){
+  const displayed=$derived.by(()=>{if(!result)return null;state.area;return owner.display(result,0);});
+  const pages=$derived(displayed?.pages??['invented-page']),page=0,plan=$derived(displayed?.plan??{}),screen=owner,urls=[];
   let pageFrame,prepared=$state.raw(null),releasePrepared=()=>{};
   const screenPage=()=>null,releasePicture=()=>{},gesture={defer:(_slot,f)=>f(),forget(){}};
   ${arrangeEffect}
-  return {get ready(){return prepared?.source===pages[page] && prepared?.plan===plan;}};
+  const pageReady=$derived(prepared?.source===pages[page] && prepared?.plan===plan),viewportReady=true,PX=6;
+  let markup='';
+  $effect(()=>{if(!host||!prepared)return;${bindings}if(markup!==prepared.svg){markup=prepared.svg;host.children(markup);}});
+  return {get ready(){return pageReady;}};
  }`,{filename:'dependencies.svelte.ts',generate:'client'}).js.code};}
 });
 const {flushSync}=await import('svelte'),{model,page,arrange}=await import(moduleUrl);
@@ -55,4 +74,23 @@ test('six late area loads and density arrivals never re-run either completed vis
   for(let area=1;area<=8;area++){state.area=area;flushSync();await Promise.resolve();flushSync();assert.equal(visible.ready,true);assert.equal(arranged.ready,true);}
   assert.equal(reads,2,'background pixels must not become visible-page effect dependencies');assert.equal(swaps,1,'one completed page installation');
  }finally{stop();Object.assign(globalThis,old);}
+});
+
+test('production Arrange preparation and host attributes survive six area arrivals that fill the real metadata cache',async()=>{
+ await import('./print-publication.test-support.mjs'); // TypeScript loader for the real PrintScreen.
+ const {PrintScreen,SCREEN_PAGE_BUDGET}=await import('./print-screen.ts');
+ const state=model(),padding=' '.repeat(Math.floor(SCREEN_PAGE_BUDGET/8));
+ const result={pages:Array.from({length:33},(_,i)=>`<svg data-print-deferred-sheet="${i+1}"/>`),plan:{params:{},paper_mm:[431.8,279.4],strips:[],item_context:{spot_pages:[]}}};
+ const core={printTask:async(_job,_action,page=0)=>new TextEncoder().encode(JSON.stringify({svg:`<svg><text>Invented ${page}</text>${padding}</svg>`,items:{sheet:page+1,svg:'<svg/>'},spot_page:{sheet:page+1,markers:[]}}))};
+ const owner=new PrintScreen(core,1,()=>{},result),attrs=new Map(),writes=[];
+ const host={attribute(key,value){if(attrs.get(key)!==value){attrs.set(key,value);writes.push(['attribute',key,value]);}},children(value){writes.push(['children',value.length]);}};
+ await owner.show(result.pages[0],0,33,()=>{});let view;
+ const stop=effect_root(()=>view=arrange(owner,result,state,host));
+ try{
+  flushSync();await Promise.resolve();flushSync();assert.equal(view.ready,true);const initial=writes.length;
+  for(let area=1;area<=6;area++){
+   await owner.complete(result.pages[area],160);state.area=area;flushSync();await Promise.resolve();flushSync();
+   assert.equal(view.ready,true);assert.equal(writes.length,initial,`area ${area}: no attribute or child changes on the Arrange page host`);
+  }
+ }finally{stop();owner.release();}
 });

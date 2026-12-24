@@ -162,7 +162,7 @@ impl Session {
                 }
                 context.spot_pages.sort_by_key(|p|p.sheet);
             }
-            let page=sheets::items::page(plan,raw.as_ref(),sheet).map_err(invalid)?;
+            let page=visible_items_page(plan,raw.as_ref(),sheet).map_err(invalid)?;
             // Validate before updating any cached state. The PDF is invalidated;
             // band PNGs and the planner result are retained without modification.
             update_item_page(&mut job.result,&page)?;
@@ -172,7 +172,7 @@ impl Session {
             page
         } else {
             let plan:sheets::SheetPlan=serde_json::from_str(plan).map_err(invalid)?;
-            sheets::items::page(&plan,raw.as_ref(),sheet).map_err(invalid)?
+            visible_items_page(&plan,raw.as_ref(),sheet).map_err(invalid)?
         };
         serde_json::to_string(&page).map_err(invalid)
     }
@@ -473,6 +473,10 @@ impl Session {
                 let project = self.project.as_ref().ok_or_else(|| invalid("no project"))?;
                 let areas: Vec<_> = project.areas.iter().filter_map(|rec| Some(SheetArea {rec, img:print_geometry(project,rec,self.outputs.get(&rec.id),job.tone.get(&rec.id).unwrap_or(&rec.params.tone))?})).collect();
                 let mut screen_plan = job.plan.as_ref().ok_or_else(|| invalid("this print job has no bands"))?.clone();
+                // The complete renderer measures items against visible strips.
+                // Keep the saved/job plan intact, but use that same view here
+                // for the fast labelled-frame path (including TOTAL fields).
+                screen_plan.strips.retain(|s| !s.hidden);
                 let plan = &mut screen_plan;
                 if let Some(context)=&mut plan.item_context {context.spot_pages.retain(|p|p.sheet==page+1 || job.screen.contains_key(&(p.sheet-1)));}
                 // A materialized geometry frame is immutable for this job. Only
@@ -724,6 +728,14 @@ fn image_style(enhance: &EnhanceParams, img: &crate::layout::AreaImage, grains: 
     if enhance.strip { bytes.extend(serde_json::to_vec(grains).expect("grains serialize")); }
     crate::util::sha256_hex(&bytes)
 }
+// Screen/item-only measurements share render_plan_mode's visible-strip view.
+// Hidden strips remain in the original plan for replay, history and registration.
+fn visible_items_page(plan:&sheets::SheetPlan,raw:Option<&serde_json::Value>,sheet:usize)->std::result::Result<sheets::items::ItemPage,String> {
+    if !plan.strips.iter().any(|s|s.hidden) {return sheets::items::page(plan,raw,sheet);}
+    let mut visible=plan.clone();visible.strips.retain(|s|!s.hidden);
+    sheets::items::page(&visible,raw,sheet)
+}
+
 fn validate_plan(plan: &sheets::SheetPlan, areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>) -> Result<()> {
     let valid = plan.um_per_mm.is_finite() && plan.um_per_mm > 0.0 && !plan.sheet_bodies.is_empty()
         && plan.sample_scales.values().all(|a| a.um_per_mm.is_finite() && a.um_per_mm > 0.0)

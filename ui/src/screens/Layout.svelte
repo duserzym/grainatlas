@@ -354,6 +354,19 @@
     qualityRevision++;
 
   }
+  // Test-only, isolated engine oracle. Vite removes this branch and its worker
+  // from a normal build; it is never a shipped console/debug API.
+  if(import.meta.env.VITE_FREEZE_ROWS==='1') {
+    let releaseOracle: (()=>void)|undefined,closed=false;
+    void import('../lib/print-page-oracle').then(({installPrintPageOracle})=>{
+      if(closed)return;
+      releaseOracle=installPrintPageOracle(()=>{
+        if(!sheets || !app.project)throw Error('No current print sheet to verify');
+        return $state.snapshot({project:printProject(app.project,app.spots,app.printLabels),plan:sheets.plan,grains:app.grains,tone:publishedPrintTones(app),page:pageIdx});
+      });
+    });
+    onDestroy(()=>{closed=true;releaseOracle?.();});
+  }
   let jobCore: Core | null = null;
   let warmedScreen: PrintScreen | null = null;
   function beginQuality(r: { job_id?: number; pages: string[] }, core: Core | null = quality?.core ?? jobCore) {
@@ -737,6 +750,8 @@
         // The print timestamp belongs to this result; the clock is not a cache input.
         p.printed = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
         const tones = $state.snapshot(publishedPrintTones(app)) as Record<string, ToneParams>;
+        // automaticPlan is always the unedited cut (warm.base or the first
+        // planning reply), never sheets.plan. Replay the stored recipe once.
         const previousPlan = automaticPlan;
         const stored = app.project?.print_sheets !== undefined
           ? readPrintEdits(app.project.print_sheets)
@@ -759,7 +774,7 @@
         // cut instead of planning again, with the same timestamp as main.
         if(warmed && warmed.result.plan.params.printed!==p.printed) {
           const previous=warmed;
-          const retimed=await tracked(core.printPlanRender({...previous.result.plan,params:{...previous.result.plan.params,printed:p.printed}},[],app.grains,tones,0));
+          const retimed=await tracked(core.printPlanRender({...previous.base,params:{...previous.base.params,printed:p.printed}},stored ?? [],app.grains,tones,0));
           previous.screen.release();warmedScreen=null;
           if(previous.result.job_id) {void core.printTask(previous.result.job_id,'cancel').catch(()=>{});jobs.delete(previous.result.job_id);}
           warmed={...previous,base:{...previous.base,params:{...previous.base.params,printed:p.printed}},result:retimed};

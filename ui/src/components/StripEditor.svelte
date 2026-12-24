@@ -45,6 +45,7 @@
   const lockedRows = $derived(result.plan.sheet_bodies.flatMap((_, i) => sheetRows(result.plan, i)).filter(row => row.some(s => s.locked)).length);
   const lockedSheets = $derived(result.plan.locked_sheets?.length ?? 0);
   let images = $state<Record<string, string>>({});
+  let displayedEmpty=$state(untrack(()=>result.plan.sheet_bodies.length>1 && emptyPages(result.plan).includes(page)));
   let view = $state<ReturnType<typeof StripPage>>();
   let stripControls = $state<ReturnType<typeof StripControls>>();
   export function confirmAutomatic() { stripControls?.confirmAutomatic(); }
@@ -226,6 +227,7 @@
       if (destination !== undefined) page = Math.max(0, Math.min(destination, r.pages.length - 1));
       if(unchanged && actions.some(a=>['transform','auto_arrange','repack'].includes(a.op))) { refuse('The pieces are already at the nearest allowed positions and sizes.'); return; }
       const op = actions[actions.length - 1];
+      if(op.op==='label' && (r.plan.params.planner_version ?? 0)>=2) {announce('Strip label saved for the piece list. This page design does not print strip labels.');return;}
       const emptied = emptyPages(r.plan).filter(i => !beforeEmpty.has(i));
       if (emptied.length) { announce(`Page ${emptied[0] + 1} is empty. Remove empty page is available in Pages.`); return; }
       announce(op.op === 'lock' ? (op.locked ? 'Layout locked' : 'Layout unlocked') : op.op === 'rerun' ? 'Unlocked layout updated; locked rows and sheets kept' : 'Layout updated');
@@ -383,8 +385,8 @@
     </div>
   {/if}
   <div class="layout-status glass" role="status" aria-live="polite" aria-atomic="true" data-testid="layout-edit-status" data-print-refusal={refusal || undefined} data-print-refusal-sequence={refusalSequence} data-layout-edits={JSON.stringify(activeEdits)}>{view?.pageItemStatus() || message || 'Choose a grain or band. Space picks up; arrows choose a target; Enter drops; Escape cancels.'}</div>
-  <StripControls {fitBands} edits={activeEdits} {grainSelection} {selectionMode} setSelectionMode={v => selectionMode = v} {announce} {busy} bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
-  <StripPage {viewportKey} {onfit} onready={ready} {pageFrame} {screen} itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} pictures={bandPictures} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
+  <StripControls emptyPageOffer={displayedEmpty} {fitBands} edits={activeEdits} {grainSelection} {selectionMode} setSelectionMode={v => selectionMode = v} {announce} {busy} bind:this={stripControls} arrange={editorState.arrange} selections={editorState.selections??[]} {selectMany} target={controls} {result} {selected} {select} {edit} {undo} {redo} {automatic} {count} {canUndo} {canRedo} split={editorState.splitting} setSplit={v => editorState.splitting = v} axis={editorState.axis} setAxis={v => editorState.axis = v} {pairs} {page} />
+  <StripPage onempty={empty=>displayedEmpty=empty} {viewportKey} {onfit} onready={ready} {pageFrame} {screen} itemResult={result} itemControls={controls} {commitItems} itemBusy={busy} onremove={i => stripControls?.removePage(i)} edits={activeEdits} bind:grainSelection {placement} {selectionMode} {announce} bind:this={view} arrange={editorState.arrange} pages={result.pages} selections={editorState.selections??[]} {selectMany} snap={editorState.snap??true} setSnap={v=>editorState.snap=v} {undo} {redo} {canUndo} {canRedo} automatic={confirmAutomatic} plan={result.plan} {urls} bind:page selected={editorState.selection} {select} {edit} {images} pictures={bandPictures} grains={displayGrains} {bounds} split={editorState.splitting} axis={editorState.axis} cancelSplit={() => editorState.splitting = false} />
 {/if}
 
 <style>

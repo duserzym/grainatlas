@@ -115,7 +115,7 @@ test('page-item measurement waits for the gesture and is independent of preview 
   const ast=script('../components/page-items/PageItemsEditor.svelte');
   const effect=ast.statements.find(n=>ts.isExpressionStatement(n)&&n.expression.expression?.getText(ast)==='$effect'&&n.getText(ast).includes('measurePage')).getText(ast);
   const code=ts.transpileModule(`
-    const page=0,raw=undefined,plan={params:{}},result={plan:{params:{}}},app={core:Promise.resolve({})},$state={snapshot:x=>x},untrack=f=>f();
+    const page=0,frameReady=true,raw=undefined,plan={params:{}},result={plan:{params:{}}},app={core:Promise.resolve({})},$state={snapshot:x=>x},untrack=f=>f();
     const next={key:'invented',sheet:1,items:[]},itemPages=()=>[next],readItems=()=>undefined,emptyItems=()=>({}),loadFonts=()=>fontWait??Promise.resolve(),measurePage=async()=>next;
     let sequence=0,measurementSequence=0,liveBase,disposed=false,fontsReady=warm,measured=null,livePage=null,drag={},draft={old:true},previewPage=null,note='',cleanup;
     const $effect=f=>cleanup=f();${effect}

@@ -36,7 +36,8 @@ test('foreground never discards a joined plan at a minute boundary',()=>{
  const generate=fn('generateSheets');
  // The timestamp is result metadata. Discarding the ticket here plans twice.
  assert.doesNotMatch(generate,/warmed\s*=\s*null/);
- assert.match(generate,/printPlanRender\(\{\.\.\.previous\.result\.plan/);
+ assert.match(generate,/printPlanRender\(\{\.\.\.previous\.base/);
+ assert.match(generate,/\},stored \?\? \[\],app\.grains/);
 });
 test('Canvas visit does not prepare a second job while a completed layout is cached',async()=>{
  const component=readFileSync(new URL('../components/PrintAhead.svelte',import.meta.url),'utf8');

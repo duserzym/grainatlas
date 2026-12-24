@@ -399,3 +399,64 @@ it('a short-text resize updates the displayed selection box even when its painte
   expect(printTask).toHaveBeenCalledOnce();
  }finally{screen.release();}
 });
+
+it('six area completions under the real page-cache budget cannot evict the visible Arrange frame',async()=>{
+ const padding=' '.repeat(Math.floor(SCREEN_PAGE_BUDGET/8));
+ const printTask=vi.fn(async(_job:number,_action:string,page=0)=>new TextEncoder().encode(JSON.stringify({svg:`<svg><text>Invented ${page}</text>${padding}</svg>`,items:{sheet:page+1,svg:'<svg/>'},spot_page:{sheet:page+1,markers:[]}})));
+ const result={pages:Array.from({length:33},(_,i)=>`<svg data-print-deferred-sheet="${i+1}"/>`),plan:{params:{},strips:[],item_context:{spot_pages:[]}}} as any;
+ const screen=new PrintScreen({printTask} as unknown as Core,1,()=>{},result);
+ try{
+  await screen.show(result.pages[0],0,33,()=>{});
+  const displayed=screen.display(result,0),visible=screen.page(0);
+  for(let area=1;area<=6;area++){
+   await screen.complete(result.pages[area],160);
+   expect(screen.page(0),`area ${area}: mounted frame stays cached`).toBe(visible);
+   expect(screen.display(result,0),`area ${area}: no Arrange source/plan churn`).toBe(displayed);
+   expect(screen.retainedBytes).toBeLessThanOrEqual(SCREEN_PAGE_BUDGET);
+  }
+ }finally{screen.release();}
+});
+
+it('metadata pressure that cannot fit both pages reports the limit and leaves the visible cache intact',async()=>{
+ const padding=' '.repeat(Math.floor(SCREEN_PAGE_BUDGET*.3));
+ const initial={pages:['current','next'],plan:{params:{},strips:[]}} as any;
+ const core={printTask:async(_job:number,_action:string,page:number)=>new TextEncoder().encode(JSON.stringify({svg:`<svg><text>Invented ${page}</text>${padding}</svg>`}))} as unknown as Core;
+ const screen=new PrintScreen(core,1,()=>{},initial);
+ try{
+  await screen.show(initial.pages[0],0,2,()=>{});const current=screen.page(0),bytes=screen.retainedBytes;
+  await expect(screen.complete(initial.pages[1],160)).rejects.toThrow('displayed sheet exceed the print preview memory limit');
+  expect(screen.page(0)).toBe(current);expect(screen.page(1)).toBeUndefined();expect(screen.retainedBytes).toBe(bytes);
+ }finally{screen.release();}
+});
+
+it('an item edit accepted while an older screen reply is in flight never republishes the old layer',async()=>{
+ let reply!:(bytes:Uint8Array)=>void;
+ const layer=(text:string)=>({sheet:1,key:'invented',svg:`<svg><g data-page-item="added.1"><text>${text}</text></g></svg>`,items:[{id:'added.1',resolved:text}]});
+ const old=layer('Old invented text'),next=layer('Invented current text');
+ const frame=(items:typeof old)=>new TextEncoder().encode(JSON.stringify({svg:`<svg><rect width="10"/>${items.svg.slice(5,-6)}</svg>`,items}));
+ const printTask=vi.fn().mockImplementationOnce(()=>new Promise<Uint8Array>(resolve=>reply=resolve)).mockResolvedValue(frame(next));
+ const initial={pages:['initial'],items:[old],plan:{params:{},strips:[]}} as any;
+ const screen=new PrintScreen({printTask} as unknown as Core,1,()=>{},initial);
+ try{
+  const pending=screen.complete(initial.pages[0]),waiter=screen.complete(initial.pages[0]);
+  screen.updateItems({...initial,pages:['latest'],items:[next]});
+  reply(frame(old));for(const svg of await Promise.all([pending,waiter]))expect(svg).toContain('Invented current text');
+  expect(screen.page(0)?.items?.svg===next.svg,'late old item reply must be retired').toBe(true);
+  expect(screen.page(0)?.svg).toContain('Invented current text');
+ }finally{screen.release();}
+});
+
+it('an item edit accepted while a cached frame is sharpening returns the current layer to every waiter',async()=>{
+ const layer=(text:string)=>({sheet:1,key:'invented',svg:`<svg><text>${text}</text></svg>`,items:[]});
+ const old=layer('Old invented text'),next=layer('Invented current text');
+ const initial={pages:['initial'],items:[old],plan:{params:{},strips:[]}} as any;
+ const screen=new PrintScreen({printTask:async()=>new TextEncoder().encode(JSON.stringify({svg:old.svg,items:old}))} as unknown as Core,1,()=>{},initial);
+ try{
+  await screen.complete(initial.pages[0]);
+  let decoded!:()=>void;
+  screen.ready=()=>new Promise<void>(resolve=>decoded=resolve);
+  const pending=screen.complete(initial.pages[0]);
+  screen.updateItems({...initial,items:[next]});decoded();
+  expect(await pending,'the completed SVG must agree with the current cached item layer').toContain('Invented current text');
+ }finally{screen.release();}
+});

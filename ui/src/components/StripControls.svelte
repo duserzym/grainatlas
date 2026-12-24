@@ -7,7 +7,8 @@
   import SampleOrderList from './layout-edit/SampleOrderList.svelte';
   import ArrangeControls from './ArrangeControls.svelte';
   import { bandSlot, emptyPages, placeSelection, selectedStrips, sectionScale, unplacedMessage, unplaceSelection, editRefusal, sampleList, sampleScale, sameKey, sheetLocked, sheetRows, stripRefusal } from '../lib/strip-edit';
-  let { fitBands, edits = [], grainSelection = [], selectionMode = 'bands', setSelectionMode = () => {}, announce = () => {}, busy = false, target, result, selected, select, edit, undo, redo, automatic, count, canUndo, canRedo, split, setSplit, axis, setAxis, pairs, page, arrange = false, selections = [], selectMany }: {
+  let { emptyPageOffer, fitBands, edits = [], grainSelection = [], selectionMode = 'bands', setSelectionMode = () => {}, announce = () => {}, busy = false, target, result, selected, select, edit, undo, redo, automatic, count, canUndo, canRedo, split, setSplit, axis, setAxis, pairs, page, arrange = false, selections = [], selectMany }: {
+    emptyPageOffer?: boolean;
     fitBands: (keys: StripKey[], gap: number, destination: number) => void;
     edits?: StripEdit[]; grainSelection?: GrainSelection[]; selectionMode?: 'grains' | 'bands'; setSelectionMode?: (mode: 'grains' | 'bands') => void; announce?: (message: string) => void; busy?: boolean;
     arrange?: boolean; selections?: StripKey[]; selectMany?: (keys:StripKey[])=>void;
@@ -61,8 +62,8 @@
       <div class="two"><button onclick={() => edit(placeSelection(unplaced, plan.sheet_bodies.length), plan.sheet_bodies.length)}>Place them</button><button onclick={() => edit({ op: 'rerun' })}>Place on unlocked pages</button></div>
     </div>
   {/if}
-  {#if emptyPages(plan).includes(page) && plan.sheet_bodies.length > 1}
-    <div data-testid="empty-page-offer"><p class="faint small">This page is empty.</p><button disabled={sheetLocked(plan, page)} onclick={() => removePage(page)}>Remove empty page</button></div>
+  {#if emptyPageOffer ?? (emptyPages(plan).includes(page) && plan.sheet_bodies.length > 1)}
+    <div data-testid="empty-page-offer"><p class="faint small">This page is empty.</p><button disabled={busy || sheetLocked(plan, page)} onclick={() => removePage(page)}>Remove empty page</button></div>
   {/if}
   {#if selectionMode === 'grains' && grainSelection.length}
     <p class="small">{grainSelection.length} grains selected</p>
@@ -103,6 +104,7 @@
       <label class="field">Move to sheet <select aria-label="Move selected band to sheet" value="" onchange={e => { const sheet = Number(e.currentTarget.value); if (e.currentTarget.value && selected) edit({ op: 'place', strip: selected.key, sheet, row: sheetRows(plan, sheet).length, index: 0 }, sheet); }}><option value="">Choose a sheet</option>{#each plan.sheet_bodies as _, i}<option value={i}>{i + 1}</option>{/each}</select></label>
     {/if}
     <label class="field">Label <input aria-label="Strip label" disabled={!!stripRefusal(plan, selected)} value={selected.label} onchange={e => edit({ op: 'label', strip: selected.key, text: e.currentTarget.value })} /></label>
+    {#if (plan.params.planner_version ?? 0)>=2}<p class="faint small">This label names the piece in Arrange. This page design does not print strip labels.</p>{/if}
     <div class="two">
       <button onclick={() => selected && edit({ op: selected.hidden ? 'show' : 'hide', strip: selected.key })}>{selected.hidden ? 'Show' : 'Hide'}</button>
       <button onclick={() => setSplit(!split)} disabled={!!selected.hidden} aria-pressed={split}>Split</button>

@@ -1,8 +1,10 @@
+import {assertPrintPageInvariant} from './print-page-invariant';
 import {test,expect as baseExpect,type Page,type Locator} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {mockServer,server} from './print-fixture';
 import {printSpeedFixture} from './print-speed-fixture';
+import {arrangeSpeedValues,runPrintSpeedStep,savedPrintSpots} from './print-speed-steps';
 import {displayedPageSvg,readDisplayedPageSvg} from './displayed-page';
 
 const expect=baseExpect.configure({timeout:4000});
@@ -109,16 +111,17 @@ async function finish(page:Page,name:string,error?:unknown) {
   await page.evaluate(()=>{(window as any).__speed.actionDone=performance.now();});
   let waitError='';
   if(!error)try {await page.waitForFunction(()=>{const s=(window as any).__speed;return s.settled!==null || s.refused || s.failure;},{},{timeout:rate===1?2500:5000});}catch(e){waitError=String(e);}
-  const result=await page.evaluate(()=>{const s=(window as any).__speed;return {name:s.name,refused:s.refused,failure:s.failure,settled:s.settled,visible:s.visible,sharp:s.sharp,first_response:s.response,longest_ui_task:s.longest,
+  const result=await page.evaluate(()=>{const s=(window as any).__speed;return {refused:s.refused,failure:s.failure,settled:s.settled,visible:s.visible,sharp:s.sharp,first_response:s.response,longest_ui_task:s.longest,
     blurred:s.blurred,blank:s.blank,missing:s.missing,frames:s.frames,content_matched:s.contentMatched,content_changed:s.contentChanged,started:!!s.start,
     source_resolution:(()=>{const host=document.querySelector('[data-testid="page"]');return !!(host?.shadowRoot ?? host)?.querySelector('[data-source-resolution="true"]');})(),
     marks:performance.getEntriesByType('measure').filter(e=>e.startTime>=s.start).map(e=>({name:e.name,ms:e.duration}))};});
-  const line={...result,rate,settled_definition:'last page DOM change, decoded, sharp and not busy for 450 ms',
+  if(result.settled!==null || result.refused)try {await assertPrintPageInvariant(page);}catch(invariantError){error ??= invariantError;}
+  const line={name,...result,rate,settled_definition:'last page DOM change, decoded, sharp and not busy for 450 ms',
     ...(result.refused?{status:`refused: ${result.refused}`}:{}),
     ...(!result.content_changed?{content_note:'The displayed page content did not change.'}:{}),...(result.failure||error||waitError?{error:String(result.failure??error??waitError)}:{})};
   console.log(JSON.stringify(line));
   expect.soft(line.error,`${name}: action completed`).toBeUndefined();
-  if(result.refused){expect.soft(result.started,`${name}: real user input`).toBe(true);return line;}
+  if(result.refused){expect.soft(result.refused,`${name}: refusal explanation`).toMatch(/\S/);expect.soft(result.started,`${name}: real user input`).toBe(true);return line;}
   expect.soft(result.content_matched,`${name}: expected displayed content`).toBe(true);
   expect.soft(result.started,`${name}: real user input`).toBe(true);
   expect.soft(result.settled,`${name}: settled page`).not.toBeNull();
@@ -137,7 +140,7 @@ async function drag(page:Page,target:Locator,dx=12,dy=8) {
 test.describe.configure({mode:'parallel'});
 // Each category owns a fresh page and job. A selector/action failure consumes
 // at most four seconds and is recorded before the next operation starts.
-for(const category of ['opening','automatic','zoom and navigation','strips and pages','arrange, items and labels'] as const) {
+for(const category of ['opening','automatic','zoom and navigation','strips and pages','arrange','items and labels'] as const) {
  test(`published print speed: ${category}`,async({page,context,browserName},info)=>{
   test.setTimeout(category==='zoom and navigation'?600_000:300_000);
   if(browserName!=='chromium')throw new Error('Print speed requires Chromium CPU throttling');
@@ -150,15 +153,17 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
   page.setDefaultTimeout(4000);
   const lines:unknown[]=[];
   const run=async(name:string,action:()=>Promise<unknown>,expected?:unknown)=>{
-    await arm(page,name,expected);let error:unknown;
-    try{await test.step(name,action,{timeout:4000});}catch(e){error=e;}
-    lines.push(await finish(page,name,error));
+    const line=await runPrintSpeedStep(()=>arm(page,name,expected),()=>test.step(name,action,{timeout:4000}),error=>finish(page,name,error),error=>{
+      const line={name,rate,error:String(error),status:'step failed'};
+      console.log(JSON.stringify(line));expect.soft(line.error,`${name}: step completed`).toBe('');return line;
+    });
+    lines.push(line);return line;
   };
   // The capture listener starts at this click, before opening work runs.
   await run('opening',()=>page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click());
   const mode='automatic';
-  const call=async(name:string,action:()=>Promise<unknown>)=>{
-    let expected:unknown;
+  const call=async(name:string,action:()=>Promise<unknown>,expected?:unknown)=>{
+    try {
     if(/page-spots|page-spot-names|grain numbers/.test(name)) {
       const svg=await readDisplayedPageSvg(page,false).catch(()=>'');
       const names=await page.evaluate(svg=>{const d=new DOMParser().parseFromString(svg,'image/svg+xml');return [...d.querySelectorAll('[data-spot-label], [data-page-item^="spotname."]')].map(n=>n.textContent?.trim()).join('|');},svg);
@@ -171,6 +176,7 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
     if(name==='label drag')expected={kind:'label-pin'};
     if(!expected && /^(template |Paper$|Orientation$|Margin \(mm\)$|Largest grain on paper \(mm\)$|scale$|page (switch|back|one)$|strip move|strip label|Hide$|Show$|Section scale|Sample scale|Use shared scale|Automatic sample scale|Join$|grain move|Unplace |Re-pack |re-run |arrange (drag|corner|Position|Width|Height|Piece)|Fit width$|Reset size$|Rotate |Auto-arrange$|item (text|move|resize|font|colour|Font|Rotation)|label (drag|size))/.test(name)) expected={kind:'changed',before:await readDisplayedPageSvg(page,false).catch(()=>'')};
     return run(`${category}: ${name}`,action,expected);
+    }catch(error){return run(`${category}: ${name}`,async()=>{throw error;});}
   };
   const edit=call;
   const notApplicable=(name:string)=>{const line={name:`${category}: ${name}`,rate,status:'not applicable on this mount'};lines.push(line);console.log(JSON.stringify(line));};
@@ -182,11 +188,11 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
     }
     await target.click();
   };
-  const runButton=(name:string)=>edit(name,()=>click((name==='Auto-arrange'
+  const runButton=(name:string)=>edit(name,()=>click((['Auto-arrange','Back to automatic'].includes(name)
     ? page.getByTestId('arrange-toolbar').getByRole('button',{name,exact:true})
     : page.getByTestId('print-controls-scroll').locator('[data-strip-edit-controls]').getByRole('button',{name,exact:true})).first()));
-  const hasSpots=!!record.grainatlas_ui?.spots?.length;
-  const hasNames=!!record.grainatlas_ui?.spots?.some((s:any)=>s.name?.trim());
+  const savedSpots=savedPrintSpots(record),hasSpots=savedSpots.length>0,hasNames=savedSpots.some(s=>s.name?.trim());
+  console.log(JSON.stringify({category,saved_spots:record.grainatlas_ui?.spots?.length??0,placed_candidates:savedSpots.length}));
   if(category==='automatic') {
     for(const template of ['header','side','corner','bottom','strip'])await call(`template ${template}`,()=>page.getByTestId(`quick-layout-${template}`).click());
     for(const [id,value] of [['page-spots','none'],['page-spots','placed'],['page-spot-names','short'],['page-spot-names','full']]) {
@@ -210,7 +216,7 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
     // Keep the original 33-page settings; exercise the exact former failure
     // after every zoom-in/zoom-out/Fit sequence, in both directions.
     const total=Number((await page.locator('.pager .num').textContent())?.split('/')[1]);
-    expect(total).toBeGreaterThan(0);
+    expect.soft(total).toBeGreaterThan(0);
     const steps=process.env.PRINT_SPEED_FULL==='1'?total-1:Math.min(5,total-1);
     for(const direction of [1,-1])for(let step=0;step<steps;step++) {
       for(const name of ['Zoom in','Zoom in','Zoom out','Fit'])await call(`page ${direction>0?step+1:steps+1-step}: ${name}`,()=>page.getByRole('button',{name,exact:true}).last().click());
@@ -224,7 +230,15 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
   await edit('strip move',()=>drag(page,band));
   await edit('crop',()=>page.getByTestId('crop-edge-0').first().press('ArrowRight'));
   await edit('crop finish',()=>page.getByTestId('crop-edge-0').first().press('Enter'));
-  await edit('strip label',()=>number(page,'Strip label','Invented strip'));
+  // Current page designs keep this label for the piece list and do not print
+  // it, so the visible answer is the message, never a refusal or a page change.
+  await edit('strip label message',async()=>{
+    const started=Date.now();await number(page,'Strip label','Invented strip');
+    await expect(page.getByTestId('layout-edit-status')).toContainText('Strip label saved');
+    const elapsed=Date.now()-started;console.log(JSON.stringify({name:'strip label message',elapsed}));
+    if(rate===1)expect.soft(elapsed,'strip label message').toBeLessThan(1000);
+    await expect(page.locator('[data-print-refusal]')).toHaveCount(0);
+  },{kind:'observe'});
   await runButton('Hide');
   await edit('select hidden strip',()=>page.getByLabel('Hidden strips',{exact:true}).selectOption({index:1}));
   await runButton('Show');
@@ -236,6 +250,7 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
   // Select an actual free gap before timing Split, on either axis. Each setup
   // selection is reported too; dense first bands are not assumed to have a gap.
   const thumbs=page.getByTestId('page-thumb');
+  try {
   for(let sheet=0;sheet<await thumbs.count() && !cut;sheet++) {
     if(sheet)await edit(`split candidate page ${sheet+1}`,()=>thumbs.nth(sheet).click());
     const candidates=await page.getByTestId('layout-grain').evaluateAll(nodes=>[...new Set(nodes.map(n=>n.getAttribute('data-band')))]);
@@ -273,8 +288,9 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
     await expect(page.getByTestId('layout-edit-status')).toHaveAttribute('data-layout-edits',/"op":"split"/);
   });
   if(await page.getByTestId('layout-edit-status').getAttribute('data-layout-edits').then(value=>value?.includes('"op":"split"')))await runButton('Join');
-  else throw new Error('Split did not create two pieces; Join cannot be measured');
+  else await edit('Join',async()=>{throw new Error('Split did not create two pieces; Join cannot be measured');});
   }else {for(const name of ['Split','split direction','split line','Join'])notApplicable(name);}
+  }catch(error){await edit('split setup failure',async()=>{throw error;});}
   await edit('grain mode',()=>page.getByTestId('select-grains').click());
   await edit('grain select',()=>page.getByTestId('layout-grain').first().click());
   await edit('grain move',()=>drag(page,page.getByTestId('layout-grain').first()));
@@ -286,29 +302,54 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
   await edit('page one',()=>page.locator('[data-testid=page-thumb][data-sheet="0"]').click());
 
   }
-  if(category==='arrange, items and labels') {
-    const band=page.getByTestId('strip-block').first();
-  await edit('arrange',()=>page.getByTestId('arrange-mode').click());
-  await edit('arrange select',()=>page.locator('[aria-label="Piece list"]').getByRole('button').first().click());
-  await edit('arrange drag',()=>drag(page,band,4,3));
-  await runButton('Fit width');
-  await edit('full-width explanation',()=>drag(page,page.getByTestId('resize-corner-2'),4,3));
-  await expect(page.locator('[data-print-refusal]')).toContainText('already at the nearest allowed');
-  await edit('arrange Width (mm)',()=>number(page,'Width (mm)','60'));
-  await edit('arrange corner resize',()=>drag(page,page.getByTestId('resize-corner-2'),4,3));
-  await expect(page.locator('[data-print-refusal]')).toHaveCount(0);
-  for(const [label,value] of [['Position x (mm)','20'],['Position y (mm)','40'],['Height (mm)','30'],['Piece rotation','5'],['Piece scale','4']]){await edit(`arrange ${label}`,()=>number(page,label,value));if(label.startsWith('Position'))await expect(page.locator('[data-print-refusal]')).toHaveCount(0);}
-  for(const name of ['Fit width','Reset size','Rotate left 90 degrees','Rotate right 90 degrees','Auto-arrange'])await runButton(name);
-  await edit('reset layout',async()=>{await page.getByTestId('arrange-toolbar').getByRole('button',{name:'Back to automatic',exact:true}).click();await page.getByRole('dialog',{name:'Back to automatic',exact:true}).getByRole('button',{name:'Drop edits',exact:true}).click();});
+  if(category==='arrange') {
+    const band=page.getByTestId('strip-block').first(),toolbar=page.getByTestId('arrange-toolbar');
+    await edit('arrange',()=>page.getByTestId('arrange-mode').click());
+    await edit('arrange select',()=>page.locator('[aria-label="Piece list"]').getByRole('button').first().click());
+    const edits=()=>page.getByTestId('layout-edit-status').getAttribute('data-layout-edits').catch(()=>null);
+    const measure=async(name:string,action:()=>Promise<unknown>,deliberateRefusal=false)=>{
+      const before=await edits(),line=await edit(name,action);
+      if(!process.env.PRINT_SPEED_PROJECT){
+        expect.soft('refused' in line && !!line.refused,`${name}: ${deliberateRefusal?'deliberate refusal':'applied'}`).toBe(deliberateRefusal);
+        if(!deliberateRefusal)expect.soft(await edits(),`${name}: a real layout edit`).not.toBe(before);
+      }
+      if(await edits()!==before)await edit(`restore piece after ${name}`,()=>toolbar.getByRole('button',{name:'Undo',exact:true}).click(),{kind:'observe'});
+    };
+    let values:ReturnType<typeof arrangeSpeedValues>|undefined;
+    await edit('prepare fitting size',async()=>{
+      const read=async(label:string)=>Number(await page.getByLabel(label,{exact:true}).inputValue());
+      values=arrangeSpeedValues({x:await read('Position x (mm)'),y:await read('Position y (mm)'),width:await read('Width (mm)'),height:await read('Height (mm)'),scale:await read('Piece scale')});
+      await number(page,'Width (mm)',String(values.setupWidth));
+    });
+    await measure('arrange drag',()=>drag(page,band,4,3));
+    await measure('Fit width',()=>click(page.getByRole('button',{name:'Fit width',exact:true})));
+    // Fit-width pieces deliberately reject corner resizing. Undo only a real
+    // setup edit, even on an external mount whose every edit is refused.
+    const beforeFit=await edits();await runButton('Fit width');
+    await measure('full-width explanation',()=>drag(page,page.getByTestId('resize-corner-2'),4,3),true);
+    if(await edits()!==beforeFit)await edit('restore piece after full-width setup',()=>toolbar.getByRole('button',{name:'Undo',exact:true}).click(),{kind:'observe'});
+    await measure('arrange corner resize',()=>drag(page,page.getByTestId('resize-corner-2'),4,3));
+    for(const label of ['Position x (mm)','Position y (mm)','Width (mm)','Height (mm)','Piece rotation','Piece scale'])await measure(`arrange ${label}`,async()=>{
+      const field=values?.fields.find(([name])=>name===label);if(!field)throw Error('Fitting size setup failed');
+      await number(page,label,String(field[1]));
+    });
+    for(const name of ['Reset size','Rotate left 90 degrees','Rotate right 90 degrees','Auto-arrange'])await measure(name,()=>click(name==='Auto-arrange'?toolbar.getByRole('button',{name,exact:true}):page.getByRole('button',{name,exact:true})));
+    await edit('Back to automatic',async()=>{
+      await click(toolbar.getByRole('button',{name:'Back to automatic',exact:true}));
+      const dialog=page.getByRole('dialog',{name:'Back to automatic',exact:true});
+      if(await dialog.isVisible())await dialog.getByRole('button',{name:'Drop edits',exact:true}).click();
+    },{kind:'observe'});
+  }
+  if(category==='items and labels') {
   await edit('page items',()=>page.getByTestId('layout-edit-mode').click());
   const inspector=page.getByTestId('item-inspector');
   await edit('item add',()=>inspector.getByTitle('Add a text box',{exact:true}).click());
   const item=page.locator('[data-testid="page-item"][data-item-id^="added."]').first();
   await edit('item text',async()=>{await item.dblclick();await page.getByTestId('page-item-text-editor').fill('Invented text');await page.getByTestId('item-inspector').click({position:{x:2,y:2}});});
   await edit('item move',()=>drag(page,item));
-  const itemBox=await item.evaluate(el=>({id:el.getAttribute('data-item-id'),before:['x','y','width','height'].map(key=>el.getAttribute(key)).join(',')}));
+  const itemBox=await item.evaluate(el=>({id:el.getAttribute('data-item-id'),before:['x','y','width','height'].map(key=>el.getAttribute(key)).join(',')})).catch(()=>({id:'missing',before:''}));
   await edit('item resize',()=>drag(page,page.getByTestId('item-handle-e').first(),12,0),{kind:'item-box',...itemBox});
-  await expect(page.locator('[data-print-refusal]')).toHaveCount(0);
+  expect.soft(await page.locator('[data-print-refusal]').count(),'item resize accepted').toBe(0);
   for(const [label,value] of [['Font size in points','11'],['Rotation in degrees','5']])await edit(`item ${label}`,()=>number(inspector,label,value));
   await edit('item font',()=>inspector.getByLabel('Font family',{exact:true}).selectOption('plex-serif'));
   await edit('item colour',()=>inspector.getByLabel('Custom text colour picker',{exact:true}).fill(mode==='automatic'?'#135790':'#975310'));
@@ -318,7 +359,7 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
   if(hasNames) {
   await edit('label mode',async()=>{await page.getByTestId('move-labels').check();await expect(page.getByTestId('spot-label-handle').first()).toBeVisible();});
   await edit('label drag',()=>drag(page,page.getByTestId('spot-label-handle').first().locator('rect'),18,12));
-  const shown=await readDisplayedPageSvg(page,false);
+  const shown=await readDisplayedPageSvg(page,false).catch(()=>'');
   const priorSize=await page.evaluate(svg=>Number(new DOMParser().parseFromString(svg,'image/svg+xml').querySelector('text[data-spot-label]')?.getAttribute('font-size')),shown);
   const size=priorSize<2.8?4:1.6;
   await edit('label size',()=>number(page,'Label size (mm)',String(size)),{kind:'label-size',size});

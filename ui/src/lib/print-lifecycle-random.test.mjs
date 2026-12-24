@@ -2,66 +2,160 @@ import '../../../scripts/perf/store-loader.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {PrintJobs} from './core/print-jobs.ts';
+import {PrintJobs,restoredPrintItems} from './core/print-jobs.ts';
 import {CoreWorkQueue} from './core/work-queue.ts';
 import {printSpeedMount} from './print-speed-mount.ts';
 import {makePrintEdits} from './strip-edit.ts';
+const {publication,flushPublication}=await import('./print-publication.test-support.mjs');
+const {pageOracle}=await import('./print-oracle.test-support.mjs');
+const {canonicalPrintPage}=await import('./print-page-canonical.ts');
+const {PrintScreen}=await import('./print-screen.ts');
+const {patchItems,emptyItems,readItems}=await import('./page-items/model.ts');
+const {PrintFrameMerge}=await import('./print-cache.ts');
 const {defaultPrintSheet,printFileParams}=await import('./print-defaults.ts');
 import * as wasm from './core/pkg/grainatlas.js';
 wasm.initSync({module:readFileSync(new URL('./core/pkg/grainatlas_bg.wasm',import.meta.url))});
 
 test('seeded 300-step real-wasm lifecycle: idle retirement, edits, undo, repack, pages, scale, zoom and late identical loads',{timeout:300000},async t=>{
  const seed=0x50a71e;let state=seed;const random=n=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)%n;};
+ const started=performance.now(),timings={operations:0,publication:0,oracle_wait:0,invariant:0};
+ const invariants=[];let verified=0;
  const project=printSpeedMount(JSON.parse(wasm.default_params())),ui=project.grainatlas_ui,original=JSON.stringify(project);
+ const oracle=pageOracle({project,grains:ui.grains,tone:ui.tone},2);
  const session=new wasm.Session('Invented randomized lifecycle'),jobs=new PrintJobs(),queue=new CoreWorkQueue();
  session.load_project(original);
  const grains=JSON.stringify(ui.grains),tones=JSON.stringify(ui.tone),params={...printFileParams(defaultPrintSheet(project),'Invented'),printed:'fixed'};
- let base,edits=[],redo=[],current,page=0,restores=0,retired=0;const counts={},loaded=new Set();
- const invoke=(id,action,p,signal)=>queue.run(async()=>session.print_task(id,action,p),false,undefined,signal);
- const idle=(id,action,p,signal,foreground)=>queue.run(async()=>session.print_task(id,action,p),!foreground && action!=='accept',undefined,signal);
+ const frames=new PrintFrameMerge();
+ let screen,harness;
+ const pending=new Set();let delayState=seed^0x6a09e667,scheduled=0,lastReply=0,reordered=0;
+ const delayed=value=>{delayState^=delayState<<13;delayState^=delayState>>>17;delayState^=delayState<<5;const order=++scheduled;
+  const task=new Promise(resolve=>setTimeout(()=>{if(order<lastReply)reordered++;lastReply=Math.max(lastReply,order);resolve(value);},(delayState>>>0)%5));pending.add(task);void task.finally(()=>pending.delete(task));return task;};
+ const core={printTask:(id,action,p)=>jobs.task(id,action,invoke,p),printPageItems:(plan,data,sheet)=>delayed(JSON.parse(session.print_page_items(plan?JSON.stringify(plan):'',JSON.stringify(data??null),sheet)))};
+ const settle=async()=>{for(let n=0;n<50;n++){await harness.settle();if(!pending.size)return;await Promise.all([...pending]);}throw Error("Publication did not settle");};
+ const publish=async()=>{
+  const owner=screen;
+  if(!owner)return;
+  harness.value.set(owner.display(current,page),owner,page);
+  await owner.show(current.pages[page],page,current.pages.length,()=>{if(screen===owner)harness.value.set(owner.display(current,page),owner,page);});
+  await settle();
+ };
+ let design;
+ let base,edits=[],redo=[],current,page=0,restores=0,retired=0;const counts={},applied={hide:0,show:0,unplace:0,remove_page:0},loaded=new Set();
+ const invoke=(id,action,p,signal)=>queue.run(async()=>session.print_task(id,action,p),false,undefined,signal).then(delayed);
+ const idle=(id,action,p,signal,foreground)=>queue.run(async()=>session.print_task(id,action,p),!foreground && action!=='accept',undefined,signal).then(delayed);
+ const recover=(plan,input,items,frame)=>{
+  const value=items===undefined?plan:{...plan,params:{...plan.params,print_items:items}};
+  const r=frames.accept(JSON.parse(session.print_plan_lazy(JSON.stringify(value),JSON.stringify(restoredPrintItems(input,items)),grains,tones,frame)));
+  return jobs.remember(r,async local=>{restores++;return recover(plan,input,local===undefined?items:local,frame);});
+ };
  const render=(snapshot,items)=>{
-  const plan=items===undefined?base:{...base,params:{...base.params,print_items:items}};
-  const r=JSON.parse(base?session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(makePrintEdits(plan,snapshot,plan,[],true)),grains,tones,page):session.print_sheets_lazy(JSON.stringify(params),grains,tones,'',page));
+  const snapshotItems=items===undefined?design:items;
+  const plan=snapshotItems===undefined?base:{...base,params:{...base.params,print_items:snapshotItems}};
+  const input=base?makePrintEdits(plan,snapshot,current?.plan??plan,[],true):null;
+  const r=frames.accept(JSON.parse(base?session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(input),grains,tones,page):session.print_sheets_lazy(JSON.stringify(params),grains,tones,'',page)));
   if(!base)base=r.plan;
-  return jobs.remember(r,async local=>{restores++;return render(snapshot,local);});
+  // Like WasmCore/TauriCore, recovery owns the captured base and recipe. It
+  // must not reconstruct them from a later history or a later edit_base.
+  const capturedPlan=plan??base,capturedInput=input??makePrintEdits(base,snapshot,base,[],true),capturedPage=page;
+  return jobs.remember(r,async local=>{restores++;return recover(capturedPlan,capturedInput,local===undefined?snapshotItems:local,capturedPage);});
  };
  const replace=async next=>{
   const old=current,r=render(next);
-  if(r.dropped?.length){await jobs.task(r.job_id,'cancel',invoke);return;}
+  if(r.dropped?.length){await jobs.task(r.job_id,'cancel',invoke);return false;}
   await jobs.task(r.job_id,'accept',invoke);current=r;edits=next;page=Math.min(page,r.pages.length-1);
   if(old)await jobs.task(old.job_id,'cancel',invoke);
+  const previous=screen;screen=new PrintScreen(core,r.job_id,()=>{},r);screen.ready=async()=>{};
+  if(!harness)harness=publication(r,screen,core,page);
+  else harness.value.set(r,screen,page);
+  previous?.release();return true;
  };
  try {
-  await replace([]);assert.equal(current.pages.length,33);
+  await replace([]);await publish();assert.equal(current.pages.length,33);
   for(let step=0;step<300;step++) {
+   const operationAt=performance.now();
    const release=queue.reserveForeground(),controller=new AbortController();
    const id=current.job_id;
    const late=Array.from({length:1+random(3)},()=>jobs.task(id,random(2)?'screen':'notices',idle,random(current.pages.length),controller.signal));
    const outcomes=Promise.allSettled(late);
-   const op=random(12);counts[op]=(counts[op]??0)+1;
+   const op=random(19);counts[op]=(counts[op]??0)+1;
    if(op===0){redo=[];await replace([...edits,{op:'lock',target:{strips:[current.plan.strips[0].key]},locked:!!random(2)}]);}
    if(op===1 && edits.length){redo.push(edits.at(-1));await replace(edits.slice(0,-1));}
    if(op===2 && redo.length)await replace([...edits,redo.pop()]);
    if(op===3)await replace([...edits,{op:'repack'}]);
    if(op===4)await replace([...edits,{op:'add_sheet',at:current.pages.length}]);
-   if(op===5 && current.pages.length>33)await replace([...edits,{op:'remove_sheet',sheet:current.pages.length-1}]);
-   if(op===6){page=random(current.pages.length);await jobs.task(current.job_id,'screen',invoke,page);}
+   if(op===5){
+    if(current.pages.length<=33)await replace([...edits,{op:'add_sheet',at:current.pages.length}]);
+    if(await replace([...edits,{op:'remove_sheet',sheet:current.pages.length-1}]))applied.remove_page++;
+   }
+   if(op===6)page=random(current.pages.length);
    if(op===7){await jobs.task(current.job_id,'screen',invoke,page);if(loaded.has('a0'))await jobs.task(current.job_id,'sharp:3200',invoke,0);}
    if(op===8){const area=project.areas[random(6)],m=area.mosaic;await queue.run(async()=>session.load_bundle_area(area.id,m.w,m.h,new Uint8Array(m.w*m.h).fill(127)));loaded.add(area.id);}
    if(op===9){await queue.run(async()=>session.print_task(jobs.id(current.job_id),'cancel',0));await jobs.task(current.job_id,'screen',invoke,page);}
    if(op===10)await replace([...edits,{op:'scale_section',strips:[current.plan.strips[0].key],um_per_mm:6+random(3)}]);
    if(op===11)await replace([...edits,{op:'rerun'}]);
+   if(op===12)await replace([...edits,{op:'label',strip:current.plan.strips[0].key,text:`Invented random strip ${step}`}]);
+   if(op===13){const strip=current.plan.strips.find(s=>!s.hidden && s.sheet===page),band=strip?.bands[0];if(band)await replace([...edits,{op:'crop',band:band.key,mosaic_rect_um:[band.mosaic_rect_um[0]+1,...band.mosaic_rect_um.slice(1)]}]);}
+   if(op===14)await replace([...edits,{op:'arrange'}]);
+   if(op===15){
+    // Both completion orders are legal: old screen before item measurement or
+    // item measurement before the old screen. The component publishes them.
+    const displayed=screen.display(current,page),previous=screen;
+    screen=new PrintScreen(core,current.job_id,()=>{},current);screen.ready=async()=>{};
+    harness.value.set(current,screen,page);previous.release();
+    const owner=screen,stale=owner.show(current.pages[page],page,current.pages.length,()=>{if(screen===owner)harness.value.set(owner.display(current,page),owner,page);});
+    await Promise.resolve();
+    const old=displayed.items?.find(p=>p.sheet===page+1),item=old?.items.find(i=>i.kind==='text' && !i.true_scale);
+    if(item){
+     design=patchItems(readItems(design)??emptyItems(current.plan.params.template),[item.id],{x:item.x+.1,w:Math.max(1,item.w-.1)},old.key,'sheet');
+     const measured=await jobs.items(design,()=>core.printPageItems(null,design,page+1),id=>jobs.task(id,'accept',invoke));
+     const inner=svg=>svg.replace(/^\s*<svg\b[^>]*>/,'').replace(/<\/svg>\s*$/,'');
+     const pages=displayed.pages.slice();pages[page]=pages[page].replace(inner(old.svg),inner(measured.svg));
+     current={...current,pages,items:displayed.items.map(p=>p.sheet===page+1?measured:p),plan:{...current.plan,params:{...current.plan.params,print_items:design}}};
+     screen.updateItems(current);harness.value.set(screen.display(current,page),screen,page);
+    }
+    await stale;
+   }
+   if(op===16){const strip=current.plan.strips.find(s=>!s.hidden);if(strip && await replace([...edits,{op:'hide',strip:strip.key}]))applied.hide++;}
+   if(op===17){
+    if(!current.plan.strips.some(s=>s.hidden)){const strip=current.plan.strips.find(s=>!s.hidden);if(strip && await replace([...edits,{op:'hide',strip:strip.key}]))applied.hide++;}
+    const strip=current.plan.strips.find(s=>s.hidden);if(strip && await replace([...edits,{op:'show',strip:strip.key}]))applied.show++;
+   }
+   if(op===18){const strip=current.plan.strips.find(s=>!s.hidden && s.bands.some(b=>b.grains.length)),grain=strip?.bands.find(b=>b.grains.length)?.grains[0];if(grain && await replace([...edits,{op:'unplace_grains',area:strip.area,grains:[grain]}]))applied.unplace++;}
+   const savedBase={...base,params:current.plan.params};
+   const expectedPage=oracle.page(current.plan,page,makePrintEdits(savedBase,edits,current.plan,[],true));void expectedPage.catch(()=>{});
    if(random(2))controller.abort();
    release();
    for(const result of await outcomes)if(result.status==='rejected'){assert.equal(result.reason.name,'AbortError',`step ${step}: ${result.reason}`);retired++;}
-   // Every subsequent visible request starts clean, regardless of idle order.
-   await jobs.task(current.job_id,'screen',invoke,page);
+   // Let the real component own the visible request. Probing the same screen
+   // first would warm the engine and hide the very publication races we test.
+   timings.operations+=performance.now()-operationAt;const publicationAt=performance.now();
+   // Bound verification to two captured pages. A cold oracle may overlap two
+   // independent engine operations; it never gates the next request merely
+   // because that request completes faster than the previous cold replay.
+   const waitAt=performance.now();if(invariants.length>=2)await invariants.shift();timings.oracle_wait+=performance.now()-waitAt;
+   await publish();
+   assert.equal(screen.error,'',`step ${step}: the real visible request succeeds`);
+   timings.publication+=performance.now()-publicationAt;
+   assert.equal(harness.value.ready,true,`step ${step}: displayed page committed`);
+   assert.equal(harness.value.note,'',`step ${step}: measurement error`);
+   // Capture exactly what settled. Verification may overlap the following
+   // engine operation, but must finish before its settled page is captured.
+   // Two pending checks bound memory; every capture gets its own cold render.
+   const painted=harness.value.painted,boxes=structuredClone(harness.value.measured.items),checkedPage=page,checkedStats=current.plan.cut_stats;
+   const invariant=expectedPage.then(expected=>{
+    const invariantAt=performance.now(),shown=canonicalPrintPage(painted),fresh=canonicalPrintPage(expected.svg);
+    if(shown!==fresh){let at=0;while(shown[at]===fresh[at])at++;assert.fail(JSON.stringify({step,op,page:checkedPage,at,checkedStats,totalShown:boxes.find(i=>i.id==='fact.total.value')?.resolved,totalFresh:expected.items.items.find(i=>i.id==='fact.total.value')?.resolved,shown:shown.slice(Math.max(0,at-100),at+200),fresh:fresh.slice(Math.max(0,at-100),at+200)}));}
+    assert.deepEqual(boxes,expected.items.items,`step ${step}: current item boxes, labels and marks`);
+    timings.invariant+=performance.now()-invariantAt;verified++;
+   });void invariant.catch(()=>{});invariants.push(invariant);
+   if((step+1)%50===0)console.log(JSON.stringify({seed,completed_steps:step+1,elapsed_ms:Math.round(performance.now()-started),timings_ms:Object.fromEntries(Object.entries(timings).map(([key,value])=>[key,Math.round(value)]))}));
   }
-  assert.equal(JSON.stringify(project),original);
-  assert.ok(restores>0);assert.ok(retired>0);
-  for(let op=0;op<12;op++)assert.ok(counts[op]);
-  t.diagnostic(JSON.stringify({seed,steps:300,restores,quiet_aborts:retired,counts}));
- }finally{jobs.clear();session.free();}
+  await Promise.all(invariants);assert.equal(verified,300);assert.equal(JSON.stringify(project),original);
+  assert.ok(restores>0);assert.ok(retired>0);assert.ok(reordered>0);
+  for(let op=0;op<19;op++)assert.ok(counts[op]);
+  for(const [name,count] of Object.entries(applied))assert.ok(count>0,`${name} must really apply`);
+  t.diagnostic(JSON.stringify({seed,steps:300,restores,quiet_aborts:retired,reordered_replies:reordered,counts,applied}));
+ }finally{harness?.close();screen?.release();jobs.clear();session.free();await oracle.close();}
 });
 
 test('queue retirement removes waiting work and suppresses an active late error without blocking the next action',async()=>{

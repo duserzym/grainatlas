@@ -64,11 +64,13 @@ export class PrintScreen {
   private identities: string[] = [];
   private pageIndices=new Map<string,number>();
   private pageRequests=new Map<number,Promise<ScreenSheet>>();
+  private itemRevision=0;
   readonly work = {requests:0,bytes:0,decoded:0,swaps:0};
   private listeners = new Set<() => void>();
   private imageListeners = new Set<(key: string) => void>();
   private requests = new Map<string, Promise<void>>();
   private sheets = new Map<number, ScreenSheet>();
+  private visiblePage: number | undefined;
   private noticePages = new Set<number>();
   private noticeSpots = new Map<number, ItemSpotPage>();
   private noticeCosts = new Map<number,number>();
@@ -151,12 +153,15 @@ export class PrintScreen {
     if(cost>SCREEN_PAGE_BUDGET)throw new Error('This sheet exceeds the print preview memory limit. The previous sheet is still shown.');
     const previous=this.sheets.get(index);
     if(previous?.svg===value.svg && JSON.stringify(previous)===JSON.stringify(value))return;
-    this.sheets.delete(index);this.sheetCosts.delete(index);
-    while([...this.sheetCosts.values()].reduce((a,b)=>a+b,0)+cost>SCREEN_PAGE_BUDGET) {
-      const oldest=this.sheets.keys().next().value;
-      if(oldest===undefined)break;
-      this.sheets.delete(oldest);this.sheetCosts.delete(oldest);
+    const victims:number[]=[];
+    let retained=[...this.sheetCosts].reduce((sum,[page,bytes])=>sum+(page===index?0:bytes),0);
+    for(const [page,bytes] of this.sheetCosts) {
+      if(retained+cost<=SCREEN_PAGE_BUDGET)break;
+      if(page===index || page===this.visiblePage)continue;
+      victims.push(page);retained-=bytes;
     }
+    if(retained+cost>SCREEN_PAGE_BUDGET)throw new Error('This sheet and the displayed sheet exceed the print preview memory limit. The previous sheet is still shown.');
+    for(const page of [...victims,index]){this.sheets.delete(page);this.sheetCosts.delete(page);}
     this.sheets.set(index,value);this.sheetCosts.set(index,cost);
   }
   page(page: number) { return this.sheets.get(page); }
@@ -173,6 +178,7 @@ export class PrintScreen {
   private displayed?: {result:SheetResult; page:number; sheet?:ScreenSheet; spot?:ItemSpotPage; value:SheetResult};
   display(result: SheetResult, page?:number): SheetResult {
     if (page !== undefined) {
+      this.visiblePage=page;
       const sheet=this.sheets.get(page),spot=this.noticeSpots.get(page),old=this.displayed;
       if(old?.result===result && old.page===page && old.sheet===sheet && old.spot===spot)return old.value;
       const pages=result.pages.slice(),items=result.items?.slice();
@@ -197,6 +203,7 @@ export class PrintScreen {
     if(!this.disposed && this.stage!==next){this.stage=next;this.notify();}
   }
   updateItems(result: SheetResult) {
+    this.itemRevision++;
     result.pages.forEach((svg,index)=>this.pageIndices.set(svg,index));
     for(const [index,cached] of [...this.sheets]) {
       const page=result.items?.find(p=>p.sheet===index+1);
@@ -344,6 +351,7 @@ export class PrintScreen {
   }
   async complete(svg: string, pixels=1600): Promise<string> {
     const page=this.pageIndices.get(svg);
+    if(page!==undefined && pixels>=1600)this.visiblePage=page;
     if(page===undefined){await this.ready(svg,pixels);return svg;}
     const release=pixels>=1600?this.core.prioritizePrint?.():undefined;
     const epoch=this.cancelEpoch;let value:ScreenSheet;
@@ -377,34 +385,45 @@ export class PrintScreen {
   private loadPage(svg: string, page: number, pixels=1600, accept=()=>true, signal?:AbortSignal): Promise<ScreenSheet> {
     const epoch=this.cancelEpoch;
     const check=()=>{if(this.disposed || epoch!==this.cancelEpoch || !accept())throw new DOMException('Print preview cancelled or superseded','AbortError');};
+    const revision=this.itemRevision;
+    const current=(value:ScreenSheet):ScreenSheet|Promise<ScreenSheet>=>{
+      check();
+      return this.sheets.get(page) ?? (revision===this.itemRevision?value:this.loadPage(svg,page,pixels,accept,signal));
+    };
     const cached=this.sheets.get(page);
-    if(cached){this.sheets.delete(page);this.sheets.set(page,cached);return this.ready(cached.svg,pixels,accept,signal).then(()=>{check();return cached;});}
+    if(cached){this.sheets.delete(page);this.sheets.set(page,cached);return this.ready(cached.svg,pixels,accept,signal).then(()=>current(cached));}
     const pending=this.pageRequests.get(page);
     if(pending)return pending.catch(error=>{
       check();
       if(isCancellation(error))return this.loadPage(svg,page,pixels,accept,signal);
       throw error;
-    }).then(value=>this.ready(value.svg,pixels,accept,signal).then(()=>{check();return value;}));
+    }).then(value=>this.ready(value.svg,pixels,accept,signal).then(()=>current(value)));
     const task=(async()=>{
       check();
       const requestSignal=signal?AbortSignal.any([signal,this.controller.signal]):this.controller.signal;
       // Fetch/crop/decode pictures while the browser installs fonts. The page
       // is only published when both are ready, without serial browser waits.
-      const frame=(async()=>{
-        const bytes=await this.core.printTask(this.job,'screen',page,undefined,pixels<1600 || !!signal,requestSignal);check();
-        const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
-        if(value.svg.includes('data-print-deferred-sheet='))throw new Error(`Print sheet ${page+1} has no labelled frame. The previous sheet is still shown.`);
-        await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch && accept(),signal);check();
-        return {bytes,value};
-      })();
-      const [{bytes,value}]=await Promise.all([frame,loadFonts(this.core)]);check();
-      if(!this.disposed) {
+      const fonts=loadFonts(this.core);
+      for(let attempt=0;attempt<4;attempt++) {
+        const revision=this.itemRevision;
+        const frame=(async()=>{
+          const bytes=await this.core.printTask(this.job,'screen',page,undefined,pixels<1600 || !!signal,requestSignal);check();
+          const value:ScreenSheet=JSON.parse(new TextDecoder().decode(bytes));
+          if(value.svg.includes('data-print-deferred-sheet='))throw new Error(`Print sheet ${page+1} has no labelled frame. The previous sheet is still shown.`);
+          await this.ready(value.svg,pixels,()=>!this.disposed && epoch===this.cancelEpoch && accept(),signal);check();
+          return {bytes,value};
+        })();
+        const [{bytes,value}]=await Promise.all([frame,fonts]);check();
+        // Item-only edits keep the job id. A reply started before that edit
+        // belongs to its old item layer, even if its pictures are still sharp.
+        if(revision!==this.itemRevision)continue;
         this.cacheSheet(page,value,bytes.length*2);
         this.recordNotice(page,value);
+        return value;
       }
-      return value;
+      throw new Error('The print page kept changing while it was being prepared. The previous sheet is still shown; try the preview again.');
     })().finally(()=>this.pageRequests.delete(page));
-    this.pageRequests.set(page,task);return task;
+    this.pageRequests.set(page,task);return task.then(current);
   }
   retain(key: string) {const p=this.images.get(key);if(p)p.refs++;return p;}
   dimensions(key: string) {const p=this.images.get(key);return p ? [p.width,p.height] as const : null;}
@@ -414,6 +433,7 @@ export class PrintScreen {
   release() { screens.delete(this);this.unregisterCache();for(const entry of this.zoomImages.values())entry.pictures.forEach(releasePicture);this.zoomImages.clear();this.displayed=undefined;this.disposed = true; this.controller.abort(new DOMException('Operation cancelled or superseded', 'AbortError')); this.stop(); for (const entry of this.images.values()) releasePicture(entry); this.images.clear(); this.sheets.clear(); this.sheetCosts.clear(); this.noticePages.clear(); this.noticeReports.clear(); this.noticeSpots.clear(); this.noticeCosts.clear(); this.noticeBytes=0; this.stripNotices.clear(); this.bytes = 0; this.listeners.clear(); this.imageListeners.clear(); }
   async show(svg: string, page: number, total: number, update: (value: ScreenSheet) => void) {
     const token = ++this.token;
+    this.visiblePage=page;
     const current = () => !this.disposed && token === this.token;
     const hadStatus=!!this.stage || this.stopped || !!this.error;
     this.stopped = false; this.error = '';

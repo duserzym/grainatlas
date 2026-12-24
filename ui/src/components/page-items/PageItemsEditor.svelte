@@ -122,7 +122,9 @@
   });
   let liveBase: {geometry:string;params:string;page:number;template:string;task:Promise<ItemPage>}|undefined;
   $effect(() => {
-    const p = page, r = $state.snapshot(raw), source = $state.snapshot(plan) as typeof plan, token = ++measurementSequence;
+    const token = ++measurementSequence;
+    if(!frameReady)return;
+    const p = page, r = $state.snapshot(raw), source = $state.snapshot(plan) as typeof plan;
     const gate=gesture,slot={};
     const rendered = itemPages(result).find(item => item.sheet === p + 1);
     const matches = JSON.stringify(result.plan.params.print_items) === JSON.stringify(r);
@@ -135,6 +137,7 @@
       void app.core.then(async core => {
         await loadFonts(core as ItemsCore);
         fontsReady = true;
+        if(disposed || token!==measurementSequence)return;
         if(!immediate){
           const next = rendered && matches ? rendered : await measurePage(core as ItemsCore, source, r, p + 1);
           if (disposed || token !== measurementSequence) return;

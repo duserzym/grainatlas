@@ -1,4 +1,5 @@
 // Written only. Requires the generated invented print mount and a manual browser run.
+import {assertPrintPageInvariant} from './print-page-invariant';
 import {test,expect as baseExpect,type Page,type TestInfo} from '@playwright/test';
 import {mockServer,server,projectId,mountId} from './print-fixture';
 import {readFile} from 'node:fs/promises';
@@ -59,6 +60,7 @@ async function action(page:Page,name:string,run:()=>Promise<unknown>) {
     // Keep sampling steady frames after readiness; this is an observation window.
     await page.waitForTimeout(180);await settled(page);
     await expect.poll(()=>page.evaluate(()=>(window as any).__printPending.size)).toBe(0);
+    await assertPrintPageInvariant(page);
   },{timeout:15_000});
 }
 
@@ -113,7 +115,7 @@ async function openObserved(page:Page,context:import('@playwright/test').Browser
   await mockServer(page,{saved:JSON.stringify(record),areaSources,spots});await observe(page);
   await page.goto(`/?server=${encodeURIComponent(server)}&project=${projectId}&mount=${mountId}`);
   await page.getByTestId('edit-copy').click();
-  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();await settled(page);
+  await page.getByRole('navigation',{name:'Screens'}).getByRole('button',{name:'Print Layout',exact:true}).click();await settled(page);await assertPrintPageInvariant(page);
   await page.evaluate(()=>{(window as any).__printFrames=[];});
 }
 async function number(page:Page|import('@playwright/test').Locator,label:string,value:string) {
@@ -246,18 +248,18 @@ test('arrange transforms, selection, alignment and automatic packing retain shar
   const destination=await page.getByTestId('page-thumb').count();
   await page.getByRole('button',{name:'Add sheet',exact:true}).click();
   await expect(page.getByTestId('page-thumb')).toHaveCount(destination+1);
-  await settled(page);
+  await settled(page);await assertPrintPageInvariant(page);
   // The first sheet need not contain three pieces. Assemble three small
   // pieces on the added sheet through the same public controls used below.
   for(let n=0;n<3;n++) {
     let found=false;
     for(let source=0;source<destination;source++) {
-      await page.locator(`[data-testid=page-thumb][data-sheet="${source}"]`).click();await settled(page);
+      await page.locator(`[data-testid=page-thumb][data-sheet="${source}"]`).click();await settled(page);await assertPrintPageInvariant(page);
       const pieces=page.locator('[aria-label="Piece list"]').getByRole('button');
       if(!await pieces.count())continue;
       await pieces.first().click();
-      await number(page,'Width (mm)','30');await expect(page.getByTestId('export-pdf')).toBeEnabled();await settled(page);
-      await page.getByLabel('Move to sheet',{exact:true}).selectOption(String(destination));await expect(page.getByTestId('export-pdf')).toBeEnabled();await settled(page);
+      await number(page,'Width (mm)','30');await expect(page.getByTestId('export-pdf')).toBeEnabled();await settled(page);await assertPrintPageInvariant(page);
+      await page.getByLabel('Move to sheet',{exact:true}).selectOption(String(destination));await expect(page.getByTestId('export-pdf')).toBeEnabled();await settled(page);await assertPrintPageInvariant(page);
       found=true;break;
     }
     expect(found,`source for piece ${n+1}`).toBe(true);
