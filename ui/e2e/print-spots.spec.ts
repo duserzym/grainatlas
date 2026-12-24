@@ -155,11 +155,16 @@ for (const packing of ['lines', 'packed']) {
     expect(pinned.spot_labels[0].counts.pinned_overlapping).toBe(0);
     await page.getByTestId('sheets').click(); await ready(page);
     expect((await registration(page)).spot_labels[0].labels.find((l: any) => l.pinned).box_mm).toEqual(pinned.spot_labels[0].labels.find((l: any) => l.pinned).box_mm);
-    await page.getByTestId('style-sheets').check(); await ready(page);
-    const off = await registration(page); expect(off.spot_labels).toBeUndefined();
-    expect((await labelFontMetrics(page)).faces).toBe(0); expect(off.bands).toEqual(pinned.bands);
+    // This cut has no print-sheet header. It must say so and refuse to print as
+    // Print sheets, and choosing Grains with spots again must bring it back whole.
+    await page.getByTestId('style-sheets').check();
+    await expect(page.getByTestId('print-cut-mismatch')).toBeVisible();
+    for (const id of ['export-pdf', 'export-registration']) await expect(page.getByTestId(id)).toBeDisabled();
+    await expect(page.getByTestId('export-registration')).toHaveAttribute('title', /Page design does not match/);
     await page.getByTestId('style-spots').check(); await ready(page);
-    expect((await registration(page)).spot_labels[0].counts.pinned).toBe(1);
+    await expect(page.getByTestId('print-cut-mismatch')).toHaveCount(0);
+    const back = await registration(page);
+    expect(back.spot_labels).toEqual(pinned.spot_labels); expect(back.bands).toEqual(pinned.bands);
     expect(await problems(page)).toEqual([]);
     await page.evaluate(() => { (window as any).__printed = 0; window.open = () => { throw Error('Unexpected popup'); }; window.print = () => { (window as any).__printed++; }; });
     await page.getByRole('button', { name: 'Print…', exact: true }).click();
