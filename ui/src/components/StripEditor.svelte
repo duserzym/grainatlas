@@ -196,7 +196,7 @@
       const prepared = typeof pending === 'function' ? await pending() : pending;
       if (!prepared) return;
       const actions = Array.isArray(prepared) ? prepared : [prepared];
-      if (editorState.arrange && !actions.some(e=>e.op==='arrange') && !result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) actions.unshift({op:'arrange'});
+      if (editorState.arrange && (base.params.planner_version ?? 0) < 2 && !actions.some(e=>e.op==='arrange') && !result.plan.strips.some(s=>s.transform) && !history.edits.some(e=>e.op==='arrange')) actions.unshift({op:'arrange'});
       if (nudgeDelta) for (const op of actions) {
         if (op.op === 'move') {
           const source = result.plan.strips.find(s => sameKey(s.key, op.strip));
@@ -204,7 +204,7 @@
         } else if (op.op === 'move_grains' && 'sheet' in op.to) {
           const next = moveSelectedGrains(result.plan, op.grains.map(grain => ({ area: op.area, grain })), displayGrains, nudgeDelta, op.to.sheet, history.edits)[0];
           if (next?.op === 'move_grains') op.to = next.to;
-        } else if (op.op === 'transform') for (const piece of op.pieces) {
+        } else if ((op.op === 'transform' || op.op === 'transform_page')) for (const piece of op.pieces) {
           const source = result.plan.strips.find(s => sameKey(s.key, piece.strip));
           if (source) {
             piece.origin_mm = [source.origin_mm[0] + nudgeDelta[0], source.origin_mm[1] + nudgeDelta[1]];
@@ -225,7 +225,10 @@
       for (const action of actions) if (action.op === 'unplace_grains') grainSelection = grainSelection.filter(g => g.area !== action.area || !action.grains.includes(g.grain));
       onresult(r); onchange(); revision++;
       if (destination !== undefined) page = Math.max(0, Math.min(destination, r.pages.length - 1));
-      if(unchanged && actions.some(a=>['transform','auto_arrange','repack'].includes(a.op))) { refuse('No change: the pieces are already as close to that as the page allows.'); return; }
+      if(unchanged && actions.some(a=>['transform','transform_page','auto_arrange','auto_arrange_page','repack'].includes(a.op))) {
+        const local = edits.at(-1);
+        refuse(local?.op === 'transform_page' || local?.op === 'auto_arrange_page' ? `Page ${page + 1} already has these piece positions. Choose a different position or size.` : 'No change: the pieces are already as close to that as the page allows.'); return;
+      }
       const op = actions[actions.length - 1];
       if(op.op==='label' && (r.plan.params.planner_version ?? 0)>=2) {announce('Strip label saved. It is shown in the list only and is not printed on this layout.');return;}
       const emptied = emptyPages(r.plan).filter(i => !beforeEmpty.has(i));
@@ -274,7 +277,7 @@
       const core=await app.core;
       const stored=readPrintEdits(app.project.print_sheets);
       const render=(edits:StripEdit[],raw:unknown)=>{
-        const input=edits.length?makePrintEdits(base,edits,result.plan,stored?.anchors,placement&&!editorState.arrange):[];
+        const input=edits.length?makePrintEdits(base,edits,result.plan,stored?.anchors,placement&&!editorState.arrange,stored):[];
         const plan={...base, ...(base.params.template && base.params.spots !== 'none' ? {print_spots:$state.snapshot(app.spots)} : {}),params:{...$state.snapshot(base.params),print_items:raw}};
         return renderJob(core, core.printPlanRender(withItems(plan,raw),input,app.grains,$state.snapshot(app.tone),lazyFrames ? page : undefined));
       };
@@ -322,7 +325,7 @@
       return (await app.run('Updating page layout', () => renderJob(core, core.printSheets({ ...$state.snapshot(base.params), ...display, template: targetTemplate, print_items: raw }, app.grains, $state.snapshot(app.tone),undefined,lazyFrames ? destination : undefined)))) ?? null;
     }
     // Send anchors as well as edits so the engine can rematch saved band identities.
-    const input = edits.length ? makePrintEdits(base, edits, result.plan, stored?.anchors, placement && !editorState.arrange) : [];
+    const input = edits.length ? makePrintEdits(base, edits, result.plan, stored?.anchors, placement && !editorState.arrange, stored) : [];
     const plan = { ...base, print_spots:$state.snapshot(app.spots), print_labels:$state.snapshot(app.printLabels), params: { ...$state.snapshot(base.params), ...(stored ? {planner_version:stored.params.planner_version ?? 0} : {}), ...display, ...(targetTemplate ? {planner_version:3} : {}), print_items:raw, template:targetTemplate } } as SheetPlan;
     const grains = app.grains, tone = $state.snapshot(app.tone) as Record<string, ToneParams>;
     const frame = lazyFrames ? destination : undefined;

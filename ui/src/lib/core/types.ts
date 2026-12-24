@@ -501,7 +501,9 @@ export type StripEdit =
   | { op: 'label'; strip: StripKey; text: string }
   | { op: 'repack' | 'arrange' }
   | { op: 'transform'; pieces: PiecePlacement[] }
+  | { op: 'transform_page'; pieces: PiecePlacement[] }
   | { op: 'auto_arrange'; strips: StripKey[] }
+  | { op: 'auto_arrange_page'; strips: StripKey[] }
   | { op: 'move_grains'; area: string; grains: string[]; to: { strip: StripKey } | { sheet: number; origin_mm?: [number, number] | null } }
   | { op: 'place'; strip: StripKey; sheet: number; row: number; index: number }
   | { op: 'order_samples'; samples: string[] }

@@ -1,5 +1,6 @@
 import '../../../scripts/perf/store-loader.mjs';
 import test from 'node:test';
+import {assertPageGeometry} from './print-geometry.test-support.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {PrintJobs,restoredPrintItems} from './core/print-jobs.ts';
@@ -47,7 +48,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
   await settle();
  };
  let design=project.print_items,style='sheets';const labels=readLabelOptions(ui);
- let candidateRequest,acceptedRequest,base,edits=[],redo=[],current,page=0,restores=0,retired=0;const counts={},applied={hide:0,show:0,unplace:0,remove_page:0},loaded=new Set();
+ let candidateRequest,acceptedRequest,base,edits=[],redo=[],current,lastDropped=[],page=0,restores=0,retired=0;const counts={},applied={hide:0,show:0,unplace:0,remove_page:0,first_piece:0},loaded=new Set();
  const invoke=(id,action,p,signal)=>queue.run(async()=>session.print_task(id,action,p),false,undefined,signal).then(delayed);
  const idle=(id,action,p,signal,foreground)=>queue.run(async()=>session.print_task(id,action,p),!foreground && action!=='accept',undefined,signal).then(delayed);
  const recover=(plan,input,items,frame)=>{
@@ -59,18 +60,25 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
   if(!base){const fresh=frames.accept(JSON.parse(session.print_sheets_lazy(JSON.stringify(printPresentationParams(params,style,design)),grains,tones,'',page)));base=fresh.plan;session.print_task(fresh.job_id,'cancel',0);}
   const snapshotItems=items===undefined?design:items;
   const plan=base?presentedPrintPlan(base,params,style,snapshotItems,ui.spots,labels):undefined;
-  const input=base?presentedPrintEdits(plan,makePrintEdits(plan,snapshot,current?.plan??plan,[],true),design):null;
+  // Preserve old identities just as the editor's saved envelope does. Later
+  // unplace/repack steps may remove a piece referenced by an earlier action.
+  const anchors=acceptedRequest?.input?.anchors??[];
+  const input=base?presentedPrintEdits(plan,makePrintEdits(plan,snapshot,current?.plan??plan,anchors,true),design):null;
   const r=frames.accept(JSON.parse(base?session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(input),grains,tones,page):session.print_sheets_lazy(JSON.stringify(printPresentationParams(params,style,design)),grains,tones,'',page)));
   if(!base)base=r.plan;
   // Like WasmCore/TauriCore, recovery owns the captured base and recipe. It
   // must not reconstruct them from a later history or a later edit_base.
-  const capturedPlan=plan??base,capturedInput=input??makePrintEdits(base,snapshot,base,[],true),capturedPage=page;
+  const capturedPlan=plan??base,capturedInput=input??makePrintEdits(base,snapshot,base,anchors,true),capturedPage=page;
   candidateRequest={plan:capturedPlan,input:capturedInput};
   return jobs.remember(r,async local=>{restores++;return recover(capturedPlan,capturedInput,local===undefined?snapshotItems:local,capturedPage);});
  };
  const replace=async (next,acceptDrops=false)=>{
   const old=current,r=render(next);
+  const pageEdit=next.length===edits.length+1 && edits.every((edit,i)=>edit===next[i])
+   && ['transform_page','auto_arrange_page'].includes(next.at(-1)?.op);
+  lastDropped=r.dropped??[];
   if(r.dropped?.length){if(!acceptDrops){await jobs.task(r.job_id,'cancel',invoke);return false;}const dropped=new Set(r.dropped.map(d=>d.index));next=next.filter((_,index)=>!dropped.has(index));}
+  if(pageEdit)assertPageGeometry(r,old);
   await jobs.task(r.job_id,'accept',invoke);acceptedRequest=candidateRequest;current=r;edits=next;page=Math.min(page,r.pages.length-1);
   if(old)await jobs.task(old.job_id,'cancel',invoke);
   const previous=screen;screen=new PrintScreen(core,r.job_id,()=>{},r);screen.ready=async()=>{};
@@ -86,7 +94,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
    const id=current.job_id;
    const late=Array.from({length:1+random(3)},()=>jobs.task(id,random(2)?'screen':'notices',idle,random(current.pages.length),controller.signal));
    const outcomes=Promise.allSettled(late);
-   const op=random(22);counts[op]=(counts[op]??0)+1;
+   const op=random(23);counts[op]=(counts[op]??0)+1;
    if(op===0){redo=[];await replace([...edits,{op:'lock',target:{strips:[current.plan.strips[0].key]},locked:!!random(2)}]);}
    if(op===1 && edits.length){redo.push(edits.at(-1));await replace(edits.slice(0,-1));}
    if(op===2 && redo.length)await replace([...edits,redo.pop()]);
@@ -133,6 +141,17 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
    if(op===19){style=style==='sheets'?'spots':'sheets';await replace(edits,true);}
    if(op===20){project.sample_metadata=Object.fromEntries(project.areas.map(a=>[a.sample,{mineral:`Invented random mineral ${step}`,location:'Invented random location',note:'Invented note '.repeat(8)}]));session.load_project(JSON.stringify(project));expectedProject=JSON.stringify(project);await replace(edits,true);}
    if(op===21){base=undefined;await replace(edits,true);}
+   if(op===22){
+    const plan=current.plan,strip=plan.strips.find(s=>!s.hidden && !s.locked && !plan.locked_sheets?.includes(s.sheet)
+     && plan.strips.filter(other=>!other.hidden && other.sheet===s.sheet).length===1);
+    if(strip){
+     const body=plan.sheet_bodies[strip.sheet].body_rect_mm;
+     const piece={strip:strip.key,sheet:strip.sheet,origin_mm:[body[0]+2,body[1]+2],scale:Math.min(.5,30/Math.max(...strip.size_mm))*(strip.transform?.scale??1),rotation_deg:[0,5,90][random(3)]};
+     const accepted=await replace([...edits,{op:'transform_page',pieces:[piece]}]);
+     assert.equal(accepted,true,`step ${step}: a fitting first-piece edit must apply: ${JSON.stringify(lastDropped)}`);
+     applied.first_piece++;redo=[];
+    }
+   }
    const expectedPage=oracle.page(acceptedRequest.plan,page,acceptedRequest.input,{style,controls:params,shownPlan:current.plan,design,details:project.sample_metadata,expectedDropped:current.dropped??[]}).catch(error=>{throw Error(`step ${step}, operation ${op}: ${error}`);});void expectedPage.catch(()=>{});
    if(random(2))controller.abort();
    release();
@@ -166,7 +185,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
   // Rare kinds of step are only certain to occur in the full-length run.
   if(STEPS>=300) {
     assert.ok(restores>0);assert.ok(retired>0);assert.ok(reordered>0);
-    for(let op=0;op<22;op++)assert.ok(counts[op]);
+    for(let op=0;op<23;op++)assert.ok(counts[op]);
     for(const [name,count] of Object.entries(applied))assert.ok(count>0,`${name} must really apply`);
   }
   t.diagnostic(JSON.stringify({seed,steps:STEPS,restores,quiet_aborts:retired,reordered_replies:reordered,counts,applied}));

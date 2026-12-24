@@ -81,3 +81,21 @@ test('a failed restoration is bounded and the next action starts a fresh restora
  await assert.rejects(jobs.task(1,'screen',call),/could not be restored/);
  assert.deepEqual(await jobs.task(1,'summary',call),new Uint8Array([7]));assert.equal(restores,2);
 });
+
+test('ARR1: recovery keeps historical dropped edits exactly and rejects changed refusals',async()=>{
+ const historical=[{index:2,reason:'Invented historical refusal'}];
+ for(const dropped of [historical,[],[...historical,{index:3,reason:'Invented new refusal'}],[{index:2,reason:'Invented changed refusal'}]]){
+  const jobs=new PrintJobs(),calls=[];
+  const restore=async()=>({job_id:2,pages:[],dropped:structuredClone(dropped)});
+  jobs.remember({job_id:1,pages:[],dropped:historical},restore);
+  const call=async(id,action)=>{calls.push([id,action]);if(id===1)throw Error('invalid: print job replaced; make sheets again');return new Uint8Array([7]);};
+  if(dropped===historical){
+   assert.deepEqual(await jobs.task(1,'screen',call),new Uint8Array([7]));
+   assert.ok(calls.some(([id,action])=>id===2 && action==='accept'));
+  }else{
+   await assert.rejects(jobs.task(1,'screen',call),/could not be restored/);
+   assert.ok(calls.some(([id,action])=>id===2 && action==='cancel'));
+   assert.ok(!calls.some(([,action])=>action==='accept'));
+  }
+ }
+});

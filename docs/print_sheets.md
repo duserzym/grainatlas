@@ -1097,11 +1097,12 @@ call `Session::print_whole`; the base mosaic remains available after eviction.
 
 ## Arrange mode
 
-Print Layout → Print sheets offers Automatic and Arrange. Arrange makes each image
-band in the packed layout an object on paper,
-including its sample label, scale bar and spot-size references. Runs with
-several bands become separate objects with continuation notes. It uses the
-existing strip edit replay and the same MaxRects packing algorithm as Packed.
+Print Layout → Print sheets offers Automatic and Arrange. On current layouts,
+Arrange starts on the pages already shown, without repacking the mount. It treats
+each image band as an object on paper,
+including its sample label, scale bar and spot-size references. Existing runs
+keep their bands together. Saved whole-mount Arrange recipes retain their
+separated objects and continuation notes. It uses the existing strip edit replay and the same MaxRects packing algorithm as Packed.
 No registered grain, spot, name or link
 moves in mount or stage coordinates, and source pixels are never changed.
 
@@ -1122,9 +1123,21 @@ Arrows nudge 1 mm, or 10 mm with Shift. Align and Distribute use paper mm.
 The side panel also edits position, dimensions, scale and rotation, and moves
 pieces to another sheet. A drop on a page thumbnail moves the selection there.
 
-The header is fixed. A selection is clamped below it as a group. Overlapping
-drops are refused atomically, with a message; they never enter saved edits or
-undo history. Collision checks conservatively use the full rotated bounding
+Only a selected piece's source and destination pages can change. Their headers
+reserve the space needed by their own samples. If a header grows, loose automatic
+neighbours move down together by the smallest necessary shift, keeping their gaps.
+Locks and hand-placed pieces keep their positions, size and references.
+Protection follows Split, Separate, Join, Crop, grain merges and page changes. An automatic transform or a
+header shift does not make a piece hand-placed. A shorter header moves nothing.
+A selection lands where dropped, clamped to the body as a group. If the taller
+header cannot fit, the edit changes nothing and says, for example, “Page 3 has no
+room for the taller header. Make a piece smaller or move one to another page.”
+Section references are measured before clamping and collision checks. If new
+references would change a protected neighbour, the edit is refused atomically.
+Auto-arrange uses the same page bodies and fixed obstacles. Its selected pieces
+become automatic before packing, so they can yield to their own growing header.
+Overlapping drops are refused atomically, with the page number and a remedy; they never enter saved
+edits or undo history. Collision checks conservatively use the full rotated bounding
 box, including labels and references, so rotated pieces also keep clearance
 at their corners. An oversized group is refused instead of distorted.
 
@@ -1134,9 +1147,17 @@ with a 6 pt minimum. A reserved reference row keeps spot circles off neighbourin
 pieces. When scales differ, the fixed header says “Spot sizes are shown with
 each piece”; otherwise it shows the shared scale key.
 
-New arrangements use version 2 of `project.print_sheets`; version 1 and older
-unversioned strip edit lists still replay. The field travels in the existing
-complete project records used for save, recovery, mirror mode and atlas bundle
+Arrange recipes use version 2 of `project.print_sheets`, or retain version 3 when
+continuing an Edit layout recipe. New position, scale and rotation actions carry
+`transform_page`; new Auto-arrange actions carry `auto_arrange_page`. These
+per-edit operation names opt into the page-local header rule. Saving never upgrades
+historical `transform` or `auto_arrange` actions: their accepted and dropped edits
+replay exactly as before, including mixed lists containing new actions. Planner
+versions below 2 retain the previous Arrange preparation and edit behavior.
+Version 1 and older unversioned strip edit lists still replay. Older app versions
+preserve recipes containing these new operations as unsupported raw data; they
+cannot replay or edit them. Use the newer app to print those arrangements.
+The field travels in the existing complete project records used for save, recovery, mirror mode and atlas bundle
 publishing, and participates in the print cache fingerprint. Element sync
 preserves the local recipe when refreshing core records. The draft also retains
 the recipe independently of pending elements, so reopening an older server

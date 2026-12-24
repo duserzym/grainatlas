@@ -5,6 +5,8 @@ use super::*;
 use std::collections::{BTreeSet, BTreeMap};
 #[path = "editor.rs"]
 mod editor;
+#[path = "arrange_pages.rs"]
+mod arrange_pages;
 pub use editor::{GrainDestination, LockTarget, StripAnchor, UnplacedGrain, UnplacedReason};
 #[path = "editor_sections.rs"]
 mod sections;
@@ -29,6 +31,9 @@ pub enum StripEdit {
     Arrange {},
     Transform { pieces: Vec<arrange::PiecePlacement> },
     AutoArrange { strips: Vec<StripKey> },
+    /// Explicit per-edit opt-in; older apps retain the recipe as unsupported.
+    TransformPage { pieces: Vec<arrange::PiecePlacement> },
+    AutoArrangePage { strips: Vec<StripKey> },
     MoveGrains { area: String, grains: Vec<uuid::Uuid>, to: GrainDestination },
     Place { strip: StripKey, sheet: usize, row: usize, index: usize },
     OrderSamples { samples: Vec<String> },
@@ -169,6 +174,8 @@ fn crosses(rect: [f64; 4], box_um: [f64; 4]) -> bool { intersects(rect, box_um) 
 struct SplitRecord { strip_key: StripKey, children: [StripKey; 2], parent: SheetBand, size: [f64; 2], offsets: Vec<(StripKey, f64)> }
 #[derive(Clone)]
 struct State {
+    arrange_local: bool,
+    hand_placed: BTreeSet<StripKey>,
     baseline: std::sync::Arc<SheetPlan>, replaying: bool, scales: BTreeMap<String, f64>, order: Vec<String>, modern: bool,
     touched: BTreeSet<StripKey>, edited: BTreeSet<StripKey>,
     original: BTreeMap<StripKey, Vec<[f64; 4]>>, splits: Vec<SplitRecord>,
@@ -250,7 +257,7 @@ fn band_bytes(b:&SheetBand)->usize {
 fn state_bytes(s:&State)->usize {
     s.samples.iter().map(|((area,_),sample)|256+area.capacity()+sample.capacity()).sum::<usize>()
         +s.original.iter().map(|(k,v)|key_bytes(k)+128+v.capacity()*32).sum::<usize>()
-        +s.touched.iter().chain(s.edited.iter()).map(key_bytes).sum::<usize>()
+        +s.touched.iter().chain(s.edited.iter()).chain(s.hand_placed.iter()).map(key_bytes).sum::<usize>()
         +s.splits.iter().map(|r|512+key_bytes(&r.strip_key)+r.children.iter().map(key_bytes).sum::<usize>()
             +band_bytes(&r.parent)+r.offsets.iter().map(|(k,_)|key_bytes(k)+32).sum::<usize>()).sum::<usize>()
         +s.scales.keys().chain(s.order.iter()).map(|v|128+v.capacity()).sum::<usize>()
@@ -263,8 +270,8 @@ fn edit_bytes(e:&StripEdit)->usize {
         StripEdit::Move{strip,..}|StripEdit::Separate{strip}|StripEdit::Hide{strip}|StripEdit::Show{strip}|StripEdit::Place{strip,..}=>key_bytes(strip),
         StripEdit::Crop{band,..}|StripEdit::Split{band,..}=>key_bytes(band),
         StripEdit::Join{band_a,band_b}=>key_bytes(band_a)+key_bytes(band_b),
-        StripEdit::Transform{pieces}=>pieces.iter().map(|p|256+key_bytes(&p.strip)).sum(),
-        StripEdit::AutoArrange{strips}|StripEdit::ScaleSection{strips,..}|StripEdit::Lock{target:LockTarget::Strips{strips},..}=>strips.iter().map(key_bytes).sum(),
+        StripEdit::Transform{pieces}|StripEdit::TransformPage{pieces}=>pieces.iter().map(|p|256+key_bytes(&p.strip)).sum(),
+        StripEdit::AutoArrange{strips}|StripEdit::AutoArrangePage{strips}|StripEdit::ScaleSection{strips,..}|StripEdit::Lock{target:LockTarget::Strips{strips},..}=>strips.iter().map(key_bytes).sum(),
         StripEdit::OrderSamples{samples}=>samples.iter().map(|s|128+s.capacity()).sum(),
         StripEdit::MoveGrains{area,grains,to}=>area.capacity()+grains.capacity()*32+match to {GrainDestination::Strip{strip}=>key_bytes(strip),_=>0},
         StripEdit::UnplaceGrains{area,grains}=>area.capacity()+grains.capacity()*32,
@@ -296,7 +303,7 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
         (c.plan,c.state,c.summary,c.applied,c.dropped,c.edits.len())
     } else {
     let plan = plan.clone();
-    let mut state = State { baseline: std::sync::Arc::new(plan.clone()), replaying, scales: BTreeMap::new(), order: Vec::new(), modern: modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new), touched: BTreeSet::new(), edited: BTreeSet::new(), original: BTreeMap::new(), splits: Vec::new(), samples: BTreeMap::new(), counters: BTreeMap::new(), reasons: BTreeMap::new() };
+    let mut state = State { arrange_local: false, hand_placed: BTreeSet::new(), baseline: std::sync::Arc::new(plan.clone()), replaying, scales: BTreeMap::new(), order: Vec::new(), modern: modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new), touched: BTreeSet::new(), edited: BTreeSet::new(), original: BTreeMap::new(), splits: Vec::new(), samples: BTreeMap::new(), counters: BTreeMap::new(), reasons: BTreeMap::new() };
     for s in &plan.strips {
         let gs: Vec<_> = grains[&s.area].iter().filter(|g| plan.targets[&s.area].contains(&g.id) && !plan.unplaced.iter().any(|u|u.area==s.area && u.grain==g.id)).collect();
         for b in &s.bands {
@@ -322,9 +329,20 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
         let matched;
         let edit = if anchors.is_empty() { saved } else {
             let mut value = serde_json::to_value(saved).expect("edit serializes");
-            if let Err(reason) = editor::match_keys(&mut value, &plan, anchors, grains) { dropped.push(DroppedEdit {index, reason}); continue; }
+            if let Err(reason) = editor::match_keys(&mut value, &plan, anchors, grains) {
+                let local = matches!(saved, StripEdit::TransformPage {..} | StripEdit::AutoArrangePage {..}) && plan.params.planner_version >= 2;
+                dropped.push(DroppedEdit {index, reason: if local { arrange_pages::refusal(&plan, saved, reason) } else { reason }}); continue;
+            }
             matched = serde_json::from_value(value).expect("matched edit");
             &matched
+        };
+        // Normalize only the explicitly marked edit, never its historical prefix.
+        let normalized;
+        let local = matches!(edit, StripEdit::TransformPage {..} | StripEdit::AutoArrangePage {..}) && plan.params.planner_version >= 2;
+        let edit = match edit {
+            StripEdit::TransformPage {pieces} => { normalized = StripEdit::Transform {pieces:pieces.clone()}; &normalized },
+            StripEdit::AutoArrangePage {strips} => { normalized = StripEdit::AutoArrange {strips:strips.clone()}; &normalized },
+            _ => edit,
         };
         // The first edit uses compact geometry even for first-free placement and
         // Repack. A refused edit restores the byte-identical automatic Lines plan.
@@ -336,6 +354,7 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
             if state.modern { editor::ensure_headers(&mut plan, automatic); }
         }
         let before = (plan.clone(), state.clone(), summary.clone());
+        state.arrange_local = local;
         match editor::prepare_page(&mut plan, edit, &mut summary)
             .and_then(|()| editor::guard(&plan, edit))
             .and_then(|()| apply_one(&mut plan, edit, areas, grains, &mut state, &mut summary))
@@ -343,30 +362,51 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
             Err(reason) => {
                 (plan, state, summary) = before;
                 if let Some(original) = automatic { plan = original; }
-                dropped.push(DroppedEdit { index, reason });
+                dropped.push(DroppedEdit { index, reason: if local { arrange_pages::refusal(&plan, edit, reason) } else { reason } });
             },
             Ok(()) => {
+                let validated = local.then(|| (plan.strips.clone(), plan.sheet_bodies.clone()));
+                arrange_pages::remember_placement(&mut state.hand_placed, &before.0, &plan, edit);
                 applied += 1;
-                clear_shared_gaps(&mut plan, &state.touched);
+                if !local { clear_shared_gaps(&mut plan, &state.touched); }
                 plan.lines = None;
                 plan.edit_summary = Some(summary.clone());
-                let changed_pages = editor::affected(&plan, &before.0);
+                let mut changed_pages = editor::affected(&plan, &before.0);
+                if local {
+                    changed_pages.extend(plan.sheet_bodies.iter().enumerate().filter_map(|(sheet, body)|
+                        (before.0.sheet_bodies.get(sheet) != Some(body)).then_some(sheet)));
+                }
                 reconcile(&mut plan, grains, &mut state);
-                if state.modern {sections::sync(&mut plan);}
-                refresh_notes(&mut plan);
-                editor::restore_unaffected(&mut plan, &before.0, edit, &changed_pages);
+                if !state.arrange_local {
+                    if state.modern {sections::sync(&mut plan);}
+                    refresh_notes(&mut plan);
+                }
+                if state.arrange_local { arrange_pages::restore_other_pages(&mut plan, &before.0, &changed_pages); }
+                else { editor::restore_unaffected(&mut plan, &before.0, edit, &changed_pages); }
                 plan.cut_stats.header_mm = if before.0.strips.iter().any(|s| s.locked) || !before.0.locked_sheets.is_empty() { before.0.cut_stats.header_mm } else { compact::heights(&plan) };
-                let count = plan.sheet_bodies.len(); bodies(&mut plan, count);
-                if state.modern {
-                    if !matches!(edit, StripEdit::Move {..} | StripEdit::MoveGrains {to: GrainDestination::Sheet {origin_mm:Some(_),..},..}) { editor::ensure_headers(&mut plan, &before.0); }
-                    editor::finish_geometry(&mut plan, edit, &changed_pages);
-                    if !matches!(edit,StripEdit::Rerun{}|StripEdit::AddSheet{..}|StripEdit::RemoveSheet{..}|StripEdit::MoveSheet{..}) {editor::cascade(&mut plan, &before.0);}
+                if !state.arrange_local { let count = plan.sheet_bodies.len(); bodies(&mut plan, count); }
+                if state.modern || state.arrange_local {
+                    if !state.arrange_local && !matches!(edit, StripEdit::Move {..} | StripEdit::MoveGrains {to: GrainDestination::Sheet {origin_mm:Some(_),..},..}) { editor::ensure_headers(&mut plan, &before.0); }
+                    if !state.arrange_local { editor::finish_geometry(&mut plan, edit, &changed_pages); }
+                    if !state.arrange_local && !matches!(edit,StripEdit::Rerun{}|StripEdit::AddSheet{..}|StripEdit::RemoveSheet{..}|StripEdit::MoveSheet{..}) {editor::cascade(&mut plan, &before.0);}
                     editor::mark_pages(&mut plan, &before.0, edit);
                     if plan.edit_base.is_none() { let mut base = state.baseline.as_ref().clone(); base.edit_base = None;
                         let pending:BTreeSet<_>=base.unplaced.iter().filter(|g|g.reason==UnplacedReason::New).map(|g|(g.area.clone(),g.grain)).collect();
                         for (area,ids) in &mut base.targets {ids.retain(|id|!pending.contains(&(area.clone(),*id)));} base.unplaced.retain(|g|g.reason!=UnplacedReason::New); plan.edit_base = Some(Box::new(base)); }
                 }
                 editor::restore_locked(&mut plan, &before.0, edit);
+                let final_geometry = if let Some((strips, bodies)) = validated {
+                    arrange_pages::validate(&plan, &before.0).and_then(|()| {
+                        if plan.strips == strips && plan.sheet_bodies == bodies { return Ok(()); }
+                        let sheet = plan.strips.iter().find(|s| strips.iter().find(|old| old.key == s.key) != Some(s)).map_or(0, |s| s.sheet);
+                        Err(format!("Page {} needs different piece geometry. Move the selected piece to another page or Auto-arrange the affected pieces.", sheet + 1))
+                    })
+                } else { Ok(()) };
+                if let Err(reason) = final_geometry {
+                    (plan, state, summary) = before;
+                    applied -= 1;
+                    dropped.push(DroppedEdit { index, reason });
+                }
             }
         }
     }
@@ -393,6 +433,7 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
         | StripEdit::ScaleSample {..} | StripEdit::ScaleSection {..} | StripEdit::UnplaceGrains {..} | StripEdit::Lock {..} | StripEdit::Rerun {} => {
             editor::apply(plan, edit, areas, grains, state, summary)?;
         }
+        StripEdit::TransformPage {..} | StripEdit::AutoArrangePage {..} => unreachable!("normalized page edit"),
         StripEdit::Arrange {} => {
             // A packed run may contain several image bands separated by a gap.
             // Each becomes its own paper object, retaining continuation context.
@@ -402,7 +443,12 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
             auto_arrange(plan,&keys)?;
             summary.repacks += 1;
         }
-        StripEdit::AutoArrange { strips } => { auto_arrange(plan,strips)?; summary.repacks += 1; }
+        StripEdit::AutoArrange { strips } => {
+            if state.arrange_local {
+                arrange_pages::auto_arrange(plan,strips,state)?;
+            } else { auto_arrange(plan,strips)?; }
+            summary.repacks += 1;
+        }
         StripEdit::Transform { pieces } => {
             if pieces.is_empty() { return Err("select a piece".into()); }
             let mut candidate = plan.clone();
@@ -416,32 +462,45 @@ fn apply_one(plan: &mut SheetPlan, edit: &StripEdit, areas: &[SheetArea], grains
                 // it into an arranged piece would add a reference row and make
                 // neighbouring Lines bands overlap before either has moved.
                 // Saved v1/v2 transforms keep their original piece semantics.
-                if !state.modern || s.transform.is_some() || p.scale != 1.0 || p.rotation_deg.rem_euclid(360.0) != 0.0 {
+                if !(state.modern || state.arrange_local) || s.transform.is_some() || p.scale != 1.0 || p.rotation_deg.rem_euclid(360.0) != 0.0 {
                     s.transform=Some(arrange::PieceTransform {scale:p.scale,rotation_deg:p.rotation_deg.rem_euclid(360.0)});
                     s.shares_gap_with=None; s.labelled=true;
                 }
             }
             refresh_notes(&mut candidate);
             candidate.cut_stats.header_mm=compact::heights(&candidate); bodies(&mut candidate,n);
-            if candidate.strips.iter().filter(|s|!s.hidden && !seen.contains(&s.key)).any(|s|s.origin_mm[1]<candidate.sheet_bodies[s.sheet].body_rect_mm[1]-1e-7) {return Err("Shared scale key needs more header space; move the other pieces down first".into());}
+            if state.arrange_local {
+                let pages: BTreeSet<_> = pieces.iter().map(|p|p.sheet).chain(plan.strips.iter().filter(|s|seen.contains(&s.key)).map(|s|s.sheet)).collect();
+                candidate.sheet_bodies = plan.sheet_bodies.clone();
+                for s in &mut candidate.strips { if !seen.contains(&s.key) && let Some(old) = plan.strips.iter().find(|old|old.key==s.key) { *s=old.clone(); } }
+                clear_shared_gaps(&mut candidate,&seen);
+                arrange_pages::references(&mut candidate,plan,&seen,&pages,&state.hand_placed)?;
+                arrange_pages::reserve_headers(&mut candidate,plan,&seen,&pages,&state.hand_placed)?;
+            } else if candidate.strips.iter().filter(|s|!s.hidden && !seen.contains(&s.key)).any(|s|s.origin_mm[1]<candidate.sheet_bodies[s.sheet].body_rect_mm[1]-1e-7) {
+                return Err("Shared scale key needs more header space; move the other pieces down first".into());
+            }
             if candidate.strips.iter().filter(|s|seen.contains(&s.key)).any(|s|s.bands.iter().any(|b|arrange::band_transform(s,b,sample_k(&candidate,s)).paper_to_mount.iter().any(|v|!v.is_finite()))) { return Err("invalid piece transform".into()); }
             // Clamp a selection as one rigid group, preserving its relative positions.
             for sheet in pieces.iter().map(|p|p.sheet).collect::<BTreeSet<_>>() {
                 let body=candidate.sheet_bodies[sheet].body_rect_mm;
                 let blocks:Vec<_>=candidate.strips.iter().filter(|s|s.sheet==sheet && seen.contains(&s.key)).map(|s|strip_block(s).rect_mm).collect();
                 let r=[blocks.iter().map(|r|r[0]).fold(f64::INFINITY,f64::min),blocks.iter().map(|r|r[1]).fold(f64::INFINITY,f64::min),blocks.iter().map(|r|r[2]).fold(f64::NEG_INFINITY,f64::max),blocks.iter().map(|r|r[3]).fold(f64::NEG_INFINITY,f64::max)];
-                if r[2]-r[0]>body[2]-body[0]+1e-7 || r[3]-r[1]>body[3]-body[1]+1e-7 { return Err("piece group does not fit below the header".into()); }
+                if r[2]-r[0]>body[2]-body[0]+1e-7 || r[3]-r[1]>body[3]-body[1]+1e-7 {
+                    if state.arrange_local && plan.sheet_bodies.get(sheet).is_some_and(|old|body[1]>old.body_rect_mm[1]+1e-7) { return Err(arrange_pages::no_room(sheet)); }
+                    return Err(if state.arrange_local { arrange_pages::does_not_fit(sheet) } else { "piece group does not fit below the header".into() });
+                }
                 // The group's new top-left; a clamped edge lands exactly on the body edge.
                 let target=[r[0].min(body[2]-(r[2]-r[0])).max(body[0]),r[1].min(body[3]-(r[3]-r[1])).max(body[1])];
                 for s in candidate.strips.iter_mut().filter(|s|s.sheet==sheet && seen.contains(&s.key)) { for (d, origin) in s.origin_mm.iter_mut().enumerate() { *origin=(*origin-r[d])+target[d]; } }
             }
             // Refuse the whole group atomically. Bounding boxes intentionally keep
             // clearance around rotated corners and labels as well as their pixels.
-            for a in candidate.strips.iter().filter(|s|seen.contains(&s.key) && !s.hidden) {
+            if state.arrange_local { arrange_pages::validate(&candidate,plan)?; }
+            else { for a in candidate.strips.iter().filter(|s|seen.contains(&s.key) && !s.hidden) {
                 for b in candidate.strips.iter().filter(|s|!s.hidden && s.sheet==a.sheet && s.key!=a.key) {
                     if packed::overlaps(strip_block(a).rect_mm,strip_block(b).rect_mm) { return Err("Pieces overlap; drop refused".into()); }
                 }
-            }
+            } }
             for s in candidate.strips.iter().filter(|s|seen.contains(&s.key)) { state.touch(s); }
             *plan=candidate; summary.moves += pieces.len();
         }

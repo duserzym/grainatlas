@@ -861,3 +861,6 @@ fn int_38_grain_lines_plan_is_valid_at_the_session_boundary() {
     let rendered:serde_json::Value=serde_json::from_str(&output).unwrap();
     assert_eq!(rendered["stats"]["grains"],38);
 }
+
+#[path = "sheet_edits/arr1.rs"]
+mod arr1;

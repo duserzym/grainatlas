@@ -475,7 +475,7 @@ test('multi-band and multi-grain thumbnail drags each have one operation per are
   const bands = page.getByTestId('strip-block');
   await bands.first().click({ position: { x: 8, y: 3 } });
   await bands.nth(1).click({ modifiers: ['Shift'], position: { x: 8, y: 3 } });
-  const moved = await reversible(page, () => drag(page, bands.first(), page.getByTestId('page-thumb').last()), { op: 'transform' });
+  const moved = await reversible(page, () => drag(page, bands.first(), page.getByTestId('page-thumb').last()), { op: 'transform_page' });
   expect(moved.edits.at(-1).pieces).toHaveLength(2);
   await page.getByTestId('select-grains').click();
   const grains = page.getByTestId('layout-grain');
@@ -492,8 +492,8 @@ test('Shift/Cmd-click and box selection move several bands in one undo step; Alt
   await bands.first().click({ position: { x: 8, y: 3 } });
   await bands.nth(1).click({ modifiers: ['Shift'], position: { x: 8, y: 3 } });
   expect(await bands.evaluateAll(els => els.filter(el => el.getAttribute('aria-pressed') === 'true').length)).toBe(2);
-  await reversible(page, () => bands.first().press('ArrowRight'), { op: 'transform', pieces: expect.any(Array) });
-  await reversible(page, () => bands.first().press('Shift+ArrowDown'), { op: 'transform' });
+  await reversible(page, () => bands.first().press('ArrowRight'), { op: 'transform_page', pieces: expect.any(Array) });
+  await reversible(page, () => bands.first().press('Shift+ArrowDown'), { op: 'transform_page' });
   await boxSelect(page, bands); expect(await bands.evaluateAll(els => els.every(el => el.getAttribute('aria-pressed') === 'true'))).toBe(true);
   await page.getByTestId('select-grains').click(); await boxSelect(page, page.getByTestId('layout-grain'));
   expect(await page.getByTestId('layout-grain').evaluateAll(els => els.filter(el => el.classList.contains('chosen')).length)).toBeGreaterThan(1);

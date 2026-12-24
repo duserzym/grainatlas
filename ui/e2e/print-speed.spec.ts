@@ -341,11 +341,16 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
       if(await edits()!==before)await edit(`restore piece after ${name}`,()=>toolbar.getByRole('button',{name:'Undo',exact:true}).click(),{kind:'observe'});
     };
     let values:ReturnType<typeof arrangeSpeedValues>|undefined;
-    await edit('prepare fitting size',async()=>{
+    const setupBefore=await edits();
+    const setupLine=await edit('prepare fitting size',async()=>{
       const read=async(label:string)=>Number(await page.getByLabel(label,{exact:true}).inputValue());
       values=arrangeSpeedValues({x:await read('Position x (mm)'),y:await read('Position y (mm)'),width:await read('Width (mm)'),height:await read('Height (mm)'),scale:await read('Piece scale')});
       await number(page,'Width (mm)',String(values.setupWidth));
     });
+    if(!process.env.PRINT_SPEED_PROJECT){
+      expect.soft(setupLine.refused,'first-piece size setup must apply').toBeFalsy();
+      expect.soft(await edits(),'first-piece size setup saves a real edit').not.toBe(setupBefore);
+    }
     await measure('arrange drag',async()=>{
       // Convert paper mm to screen px at the current fit/zoom. The old 4,3 px
       // gesture is inside the 2 mm snap tolerance after fitting-size setup.
@@ -356,7 +361,7 @@ for(const category of ['opening','automatic','zoom and navigation','strips and p
     });
     await measure('Fit width',()=>click(page.getByRole('button',{name:'Fit width',exact:true})));
     // Fit-width pieces deliberately reject corner resizing. Undo only a real
-    // setup edit, even on an external mount whose every edit is refused.
+    // setup edit. The invented mount must accept every fitting operation.
     const beforeFit=await edits();await runButton('Fit width');
     await measure('full-width explanation',()=>drag(page,page.getByTestId('resize-corner-2'),4,3),true);
     if(await edits()!==beforeFit)await edit('restore piece after full-width setup',()=>toolbar.getByRole('button',{name:'Undo',exact:true}).click(),{kind:'observe'});

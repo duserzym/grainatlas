@@ -118,14 +118,14 @@ pub(in super::super) fn guard(plan: &SheetPlan, edit: &StripEdit) -> Result<(), 
                 check_strip(plan, &s.key)?;
             }
         }
-        StripEdit::Transform { pieces } => {
+        StripEdit::Transform { pieces } | StripEdit::TransformPage {pieces} => {
             for p in pieces {
                 check_strip(plan, &p.strip)?;
                 check_sheet(plan, p.sheet)?;
                 check_destination(plan, p.sheet, p.origin_mm, &p.strip)?;
             }
         }
-        StripEdit::AutoArrange { strips } => {
+        StripEdit::AutoArrange { strips } | StripEdit::AutoArrangePage {strips} => {
             for key in strips {
                 check_strip(plan, key)?;
             }

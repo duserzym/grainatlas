@@ -544,6 +544,26 @@ instead of silently returning before the EXIF assertions. Documentation image
 capture remains separate under `playwright.screenshots.config.ts`; see
 [screenshots.md](screenshots.md).
 
+The ARR1 compatibility check generates 576 invented saved recipes and compares
+plans, SVG pages, registration, PDF bytes and accepted/refused edit indices against
+06adb5d. Extract the reference under `target/` and build it with its own
+`CARGO_TARGET_DIR`; sharing the current target can overwrite identically named
+WASM artifacts. With each engine exported by wasm-bindgen, run:
+
+```bash
+node scripts/perf/arrange-legacy.mjs target/arr1-reference/wasm ui/src/lib/core/pkg target/arr1-comparison.json
+```
+
+The normal Node suite keeps a 24-case reference fingerprint in
+`print-arrange-legacy.test.mjs`. This check never regenerates existing print goldens
+or the twelve main differential sequences. New Arrange actions use per-edit
+`transform_page` and `auto_arrange_page` markers; historical actions stay unmarked.
+For the complete seeded lifecycle, run from the repository root:
+
+```bash
+PRINT_LIFECYCLE_STEPS=300 node --test --test-concurrency=3 ui/src/lib/print-lifecycle-random.test.mjs
+```
+
 ## Print performance checks
 
 ### Port-free viewer checks

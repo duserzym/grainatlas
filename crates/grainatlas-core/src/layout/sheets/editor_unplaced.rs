@@ -147,6 +147,8 @@ pub(super) fn admit_new(
         .cloned()
         .collect();
     let mut samples = State {
+        arrange_local: false,
+        hand_placed: BTreeSet::new(),
         baseline: std::sync::Arc::new(plan.clone()),
         replaying: false,
         scales: BTreeMap::new(),

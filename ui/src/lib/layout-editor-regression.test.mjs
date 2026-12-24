@@ -734,7 +734,7 @@ test('real wasm candidates: refusal, every Arrange operation, rapid edits, undo/
  const live=()=>{assert.equal(app.error,'');assert.ok(model.result.job_id);return f.session.print_task(model.result.job_id,'screen',model.page);};
  const before=live(),accepted=model.result.job_id,recipe=JSON.stringify(app.project.print_sheets);
  model.edit({op:'transform',pieces:[{...placement(model.result.plan.strips[0]),scale:100000}]});await model.settled();
- assert.match(model.message,/does not fit below the header/);assert.equal(model.result.job_id,accepted);
+ assert.equal(model.message,'Page 1 does not fit the selected pieces below its header. Make them smaller or move one to another page.');assert.equal(model.result.job_id,accepted);
  assert.deepEqual(live(),before);assert.equal(JSON.stringify(app.project.print_sheets),recipe);
  const change=fn=>model.edit(()=>fn(model.result.plan.strips[0]));
  // Fit width, Reset size, both rotations, Auto-arrange and both position fields.
@@ -752,4 +752,29 @@ test('real wasm candidates: refusal, every Arrange operation, rapid edits, undo/
  model=createEditor(app,f.initial.plan,render,true);model.arrange=true;await model.restore('Returned');live();
  assert.equal(JSON.stringify(app.project.print_sheets),saved);
  assert.equal(JSON.stringify({grains:app.grains,spots:app.spots,labels:app.labels}),registered);
+});
+
+test('ARR1: the real Arrange transaction keeps untouched automatic pages and saves a replayable local recipe',async t=>{
+ const {printSpeedMount}=await import('./print-speed-mount.ts'),{defaultPrintSheet}=await import('./print-defaults.ts');
+ const {default_params}=await import('./core/pkg/grainatlas.js');
+ const project=printSpeedMount(JSON.parse(default_params())),ui=project.grainatlas_ui,session=new Session('Invented first Arrange edit');t.after(()=>session.free());
+ session.load_project(JSON.stringify(project));
+ const grains=JSON.stringify(ui.grains),tones=JSON.stringify(ui.tone),base=JSON.parse(session.print_sheets_lazy(JSON.stringify({...defaultPrintSheet(project),printed:'fixed'}),grains,tones,'',0)).plan;
+ const {app}=setup();app.loadingProject=true;app.project=project;app.adopt(project);app.clearHistory();app.viewMode=false;app.grains=ui.grains;app.spots=ui.spots;app.tone=ui.tone;
+ const render=async(plan,input)=>JSON.parse(session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(input),grains,tones,0));
+ render.printTask=(id,action,page=0)=>session.print_task(id,action,page);
+ const model=createEditor(app,base,render,true);model.arrange=true;
+ const s=base.strips[0];
+ model.edit({op:'transform',pieces:[{...placement(s),scale:.5}]});await model.settled();
+ assert.deepEqual(model.refused,[]);assert.equal(app.error,'');
+ assert.equal(model.edits.length,1,'a first-piece edit must not insert a whole-mount Arrange');
+ for(let page=1;page<33;page++) {
+  assert.deepEqual(model.result.plan.sheet_bodies[page],base.sheet_bodies[page]);
+  assert.deepEqual(model.result.plan.strips.filter(s=>s.sheet===page),base.strips.filter(s=>s.sheet===page));
+ }
+ const moved=copy(model.result.plan),saved=copy(app.project.print_sheets);
+ assert.equal(saved.version,2);assert.equal(saved.edits[0].op,'transform_page');
+ model.undo();await model.settled();assert.deepEqual(model.result.plan,base);
+ model.redo();await model.settled();assert.deepEqual(model.result.plan,moved);
+ const reopened=await render(base,saved);assert.deepEqual(reopened.plan,moved);
 });

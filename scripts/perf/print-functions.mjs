@@ -40,6 +40,28 @@ const actions={
 for(const [name,edits] of Object.entries(actions)) {
  const result=measure(name,()=>(s.print_plan_open ?? s.print_plan_render).call(s,plan,JSON.stringify(edits),grains,tone));records.at(-1).dropped=result?.dropped;
 }
+// First-piece edits deliberately start on the automatic plan, without Arrange.
+// A whole-mount repack here used to conceal the failing header transition.
+const first=base.strips.find(s=>base.strips.filter(t=>!t.hidden && t.sheet===s.sheet).length===1) ?? strip;
+const startPiece={strip:first.key,sheet:first.sheet,origin_mm:first.origin_mm,scale:Math.min(.5,40/Math.max(...first.size_mm)),rotation_deg:0};
+const firstActions={
+ 'first piece drag':{...startPiece,origin_mm:[startPiece.origin_mm[0]+8,startPiece.origin_mm[1]+6]},
+ 'first piece corner':{...startPiece,scale:startPiece.scale*1.05},
+ 'first piece X':{...startPiece,origin_mm:[startPiece.origin_mm[0]+1,startPiece.origin_mm[1]]},
+ 'first piece Y':{...startPiece,origin_mm:[startPiece.origin_mm[0],startPiece.origin_mm[1]+1]},
+ 'first piece W':{...startPiece,scale:startPiece.scale*.9},'first piece H':{...startPiece,scale:startPiece.scale*.95},
+ 'first piece scale':{...startPiece,scale:startPiece.scale*.8},'first piece rotation':{...startPiece,rotation_deg:5},
+ 'first piece Fit width':{...startPiece,scale:1},'first piece Reset size':{...startPiece,scale:1},
+ 'first piece rotate 90':{...startPiece,rotation_deg:90},
+};
+for(const [name,piece] of Object.entries(firstActions)) {
+ const edits=[{op:'transform_page',pieces:[startPiece]},{op:'transform_page',pieces:[piece]}];
+ const recipe={version:3,params:base.params,um_per_mm:base.um_per_mm,edits,base_plan:base,anchors:[]};
+ const result=measure(name,()=>(s.print_plan_open ?? s.print_plan_render).call(s,plan,JSON.stringify(recipe),grains,tone));
+ records.at(-1).dropped=result?.dropped;
+ if(!result || result.dropped?.length)throw Error(`${name} must apply: ${JSON.stringify(result?.dropped)}`);
+}
+
 const local=(s.print_sheets_open ?? s.print_sheets_with_edits).call(s,params,grains,tone,''),job=JSON.parse(local).job_id;
 if(job)measure('labelled page',()=>s.print_task(job,'screen',0));
 for(const [name,override] of Object.entries({text:{runs:[{text:'Invented title'}]},font:{style:{font:'plex-serif'}},size:{style:{size_mm:4}},colour:{style:{color:'#135790'}},bold:{style:{bold:true}},align:{style:{align:'right'}},move:{positions:{strip:{x:20,y:10}}},hide:{hidden:true}})) {

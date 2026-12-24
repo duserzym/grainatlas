@@ -119,7 +119,7 @@ test('Shift adds pieces; overlap is refused and Back to automatic confirms',asyn
   await blocks.first().click({position:{x:8,y:4}}); // selected group stays selected until clicking empty paper
   await page.getByTestId('page').click({position:{x:2,y:2}});await selectFirst(page);const before=await registration(page),other=before.strip_blocks[1].rect_mm;
   // Move onto the next piece's complete position in one pointer operation.
-  const r=before.strip_blocks[0].rect_mm;await dragFirst(page,other[0]-r[0],other[1]-r[1]);await expect(page.getByTestId('dropped-edits')).toContainText('drop refused');
+  const r=before.strip_blocks[0].rect_mm;await dragFirst(page,other[0]-r[0],other[1]-r[1]);await expect(page.getByTestId('dropped-edits')).toContainText('Page 1 has overlapping pieces. Move them apart or move one to another page.');
   await page.getByRole('button',{name:'Back to automatic',exact:true}).click();await expect(page.getByRole('dialog',{name:'Back to automatic'})).toBeVisible();await page.getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.getByTestId('arrange-mode')).toHaveAttribute('aria-pressed','true');
   await page.getByRole('button',{name:'Back to automatic',exact:true}).click();await page.getByRole('button',{name:'Drop edits',exact:true}).click();await ready(page);await expect(page.getByTestId('arrange-mode')).toHaveAttribute('aria-pressed','false');
 });

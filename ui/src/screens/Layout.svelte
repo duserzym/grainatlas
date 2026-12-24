@@ -42,7 +42,7 @@
   import { wholePrintOptions } from '../lib/whole-print';
   import type { DroppedEdit, Grain, LayoutParams, LayoutResult, SheetParams, SheetPlan, SheetResult, WholeParams, WholeResult, Spot, Label, ToneParams } from '../lib/core/types';
   import StripEditor from '../components/StripEditor.svelte';
-  import { makePrintEdits, readPrintEdits, storePrintEdits, retainedSheetParameters, StripHistory } from '../lib/strip-edit';
+  import { makePrintEdits, savedArrangeMode, readPrintEdits, storePrintEdits, retainedSheetParameters, StripHistory } from '../lib/strip-edit';
   import { onDestroy, untrack, tick } from 'svelte';
   import { printCache, printFingerprint, revision, type PrintControls, type PrintEditorState } from '../lib/print-cache';
   import { PrintQuality, printPdfName } from '../lib/print-quality';
@@ -152,7 +152,7 @@
         await core.loadProject(printProjectJson(app.project,app.spots,app.printLabels,value=>$state.snapshot(value)));
       }
       const stored = readPrintEdits(app.project?.print_sheets);
-      const input = history.count ? makePrintEdits(base, $state.snapshot(history.edits), sheets?.plan ?? base, stored?.anchors, stored?.version === 3) : [];
+      const input = history.count ? makePrintEdits(base, $state.snapshot(history.edits), sheets?.plan ?? base, stored?.anchors, stored?.version === 3, stored) : [];
       const r = await core.printPlanRender(base, presentedPrintEdits(base,input,app.project?.print_items), app.grains, $state.snapshot(publishedPrintTones(app)), pageIdx);
       if (destroyed || token !== displayRequest || key !== displayKey()) { if(r.job_id) await core.printTask(r.job_id,'cancel').catch(()=>{}); return; }
       showSheets(r,core); madeControls = c; madeWith = generationKey; renderedDisplay = key;
@@ -278,7 +278,7 @@
   let editMode = $state(false);
   let modeTouched=false;
   const savedEditMode=savedPrint?.version===2 || savedPrint?.version===3;
-  const savedArrange=!!savedPrint?.edits.some(e => e.op === 'arrange' || e.op === 'auto_arrange' || e.op === 'transform' && e.pieces.some(p => p.scale !== 1 || p.rotation_deg !== 0));
+  const savedArrange=savedArrangeMode(savedPrint?.edits ?? []);
   let sideScroll = $state<HTMLDivElement>();
   // Each mode has its own controls, so opening one starts at its first control.
   $effect(() => { void editMode; void editor.arrange; if (sideScroll) sideScroll.scrollTop = 0; });

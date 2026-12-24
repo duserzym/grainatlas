@@ -2,7 +2,7 @@ import type {PrintEdits,StripEdit} from './types';
 type JobResult={job_id?:number;pages:string[];dropped?:unknown[]};
 type JobCall<T>=(id:number,action:string,page:number,signal?:AbortSignal,foreground?:boolean)=>Promise<T>;
 type Replay=(id:number)=>Promise<unknown>;
-type Recipe={controller:AbortController;restore:(items?:unknown)=>Promise<JobResult>;items?:unknown;screens:Map<number,Replay>;quality:Map<number,Replay>;pdf:Replay[]};
+type Recipe={controller:AbortController;restore:(items?:unknown)=>Promise<JobResult>;dropped:string;items?:unknown;screens:Map<number,Replay>;quality:Map<number,Replay>;pdf:Replay[]};
 
 /** Recovery must carry local item updates through the saved replay envelope. */
 export function restoredPrintItems<T extends PrintEdits|StripEdit[]|undefined>(edits:T,items:unknown):T {
@@ -20,7 +20,7 @@ export class PrintJobs {
   remember<T extends JobResult>(result:T,restore:(items?:unknown)=>Promise<JobResult>) {
     if(result.job_id){
       for(const id of this.recipes.keys())if(id!==this.accepted && !this.accepting.has(id) && !this.restoring.has(id)){this.recipes.get(id)?.controller.abort();this.recipes.delete(id);this.aliases.delete(id);}
-      if(!this.restoring.has(result.job_id))this.recipes.set(result.job_id,{controller:new AbortController(),restore,screens:new Map(),quality:new Map(),pdf:[]});
+      if(!this.restoring.has(result.job_id))this.recipes.set(result.job_id,{controller:new AbortController(),restore,dropped:JSON.stringify(result.dropped??[]),screens:new Map(),quality:new Map(),pdf:[]});
     }
     return result;
   }
@@ -69,7 +69,9 @@ export class PrintJobs {
         if(!pending) {
           pending=Promise.resolve().then(async()=>{
             const restored=await recipe.restore(recipe.items);
-            if(!restored.job_id || restored.dropped?.length){if(restored.job_id)await call(restored.job_id,'cancel',0,undefined,true);throw new Error('The displayed print layout could not be restored.');}
+            // Saved layouts can already contain refused historical actions.
+            // Recovery must reproduce those exact refusals, never gain or lose one.
+            if(!restored.job_id || JSON.stringify(restored.dropped??[])!==recipe.dropped){if(restored.job_id)await call(restored.job_id,'cancel',0,undefined,true);throw new Error('The displayed print layout could not be restored.');}
             const id=restored.job_id;
             if(this.recipes.get(job)!==recipe){await call(id,'cancel',0,undefined,true);throw new DOMException('Print layout closed','AbortError');}
             // Acceptance is explicit, and recovery does not publish a new UI plan.

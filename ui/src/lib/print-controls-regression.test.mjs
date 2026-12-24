@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {compile} from 'svelte/compiler';
 import {render} from 'svelte/server';
 import ts from 'typescript';
+import '../../../scripts/perf/store-loader.mjs';
+import {savedArrangeMode} from './strip-edit.ts';
 const source=readFileSync(new URL('../screens/Layout.svelte',import.meta.url),'utf8');
 test('the real fixed controls retain one Make print sheets action before, during and after automatic opening',async()=>{
   const start=source.indexOf('    <div class="side-mode">'),end=source.indexOf('    <div class="side-content"',start);
@@ -29,9 +31,9 @@ test('automatic preparation keeps saved-layout settings visible; only an explici
   const ast=ts.createSourceFile('Layout.ts',source.slice(source.indexOf('>')+1,source.indexOf('</script>')),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   const names=['editMode','modeTouched','savedEditMode','savedArrange','compactEditing','editor','makeSheets'];
   const code=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&names.includes(n.name?.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>names.includes(d.name.getText(ast)))).map(n=>n.getText(ast)).join('\n');
-  const execute=new Function('savedPrint',ts.transpileModule(`const $state=v=>v;let sheetMode='grains',calls=0;const generateSheets=()=>{calls++;};${code};return {get mode(){return [editMode,compactEditing,editor.arrange]},make:makeSheets,get calls(){return calls},choose(){modeTouched=true;editMode=false;compactEditing=false;editor.arrange=false;}};`,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText);
+  const execute=new Function('savedPrint','savedArrangeMode',ts.transpileModule(`const $state=v=>v;let sheetMode='grains',calls=0;const generateSheets=()=>{calls++;};${code};return {get mode(){return [editMode,compactEditing,editor.arrange]},make:makeSheets,get calls(){return calls},choose(){modeTouched=true;editMode=false;compactEditing=false;editor.arrange=false;}};`,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText);
   for(const version of [2,3]) {
-    const model=execute({version,edits:[{op:'arrange'}]});
+    const model=execute({version,edits:[{op:'arrange'}]},savedArrangeMode);
     assert.deepEqual(model.mode,[false,false,false]);await Promise.resolve();assert.deepEqual(model.mode,[false,false,false]);
     model.make();assert.deepEqual(model.mode,[true,true,true]);assert.equal(model.calls,1);
     model.choose();model.make();assert.deepEqual(model.mode,[false,false,false],'explicit user mode wins over a saved recipe');

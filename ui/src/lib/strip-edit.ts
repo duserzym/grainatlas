@@ -130,8 +130,8 @@ function readableEdit(v: unknown): boolean {
     case 'order_samples': return Array.isArray(v.samples) && v.samples.every(s => typeof s === 'string');
     case 'scale_sample': return typeof v.sample === 'string' && (v.um_per_mm === null || number(v.um_per_mm) && (v.um_per_mm as number) > 0);
     case 'lock': return typeof v.locked === 'boolean' && object(v.target) && (index(v.target.sheet) || Array.isArray(v.target.strips) && v.target.strips.length > 0 && v.target.strips.every(stripKey));
-    case 'auto_arrange': return Array.isArray(v.strips) && v.strips.every(stripKey);
-    case 'transform': return Array.isArray(v.pieces) && v.pieces.length > 0 && v.pieces.every(p => object(p) && stripKey(p.strip) && index(p.sheet) && tuple(p.origin_mm,2) && number(p.scale) && (p.scale as number)>0 && number(p.rotation_deg));
+    case 'auto_arrange': case 'auto_arrange_page': return Array.isArray(v.strips) && v.strips.every(stripKey);
+    case 'transform': case 'transform_page': return Array.isArray(v.pieces) && v.pieces.length > 0 && v.pieces.every(p => object(p) && stripKey(p.strip) && index(p.sheet) && tuple(p.origin_mm,2) && number(p.scale) && (p.scale as number)>0 && number(p.rotation_deg));
     default: return false;
   }
 }
@@ -167,9 +167,12 @@ export function retainedSheetParameters(rendered: SheetPlan, automatic: SheetPla
 }
 
 /** Store only on the open project; the usual Save writes the record on both hosts. */
-export function storePrintEdits(app: { project: Project | null; readOnly: boolean; dirty: boolean }, plan: SheetPlan, edits: StripEdit[], current: SheetPlan = plan, modern = false) {
+export function storePrintEdits(app: { project: Project | null; readOnly: boolean; dirty: boolean }, plan: SheetPlan, edits: StripEdit[], current: SheetPlan = plan, modern?: boolean) {
   if (!app.project || app.readOnly) return;
-  if (edits.length) app.project.print_sheets = Object.freeze(makePrintEdits(plan, edits, current, readPrintEdits(app.project.print_sheets)?.anchors, modern));
+  const saved = readPrintEdits(app.project.print_sheets);
+  // An explicit editor mode must not reinterpret a saved prefix. Callers that
+  // omit it keep the historical operation-based version inference (also on undo).
+  if (edits.length) app.project.print_sheets = Object.freeze(makePrintEdits(plan, edits, current, saved?.anchors, modern ?? false, modern !== undefined ? saved : undefined));
   else {
     const previous = readPrintEdits(app.project.print_sheets);
     const template = !!plan.params.template;
@@ -245,8 +248,18 @@ export function splitPairs(base: SheetPlan, edits: StripEdit[], dropped: number[
 
 export const V3_OPS = new Set(['move_grains', 'place', 'order_samples', 'scale_sample', 'scale_section', 'unplace_grains', 'lock', 'rerun']);
 
-export function makePrintEdits(plan: SheetPlan, edits: StripEdit[], current: SheetPlan = plan, previous: StripAnchor[] = [], modern = false): PrintEdits {
-  const version = modern || edits.some(e => V3_OPS.has(e.op) || e.op === 'remove_sheet' && e.move_content !== undefined) ? 3 : edits.some(e => ['arrange', 'transform', 'auto_arrange'].includes(e.op)) ? 2 : undefined;
+/** Every preview and save uses the same interpretation of a historical prefix. */
+export function printRecipeVersion(edits: StripEdit[], modern = false, saved?: PrintEdits | null): 2 | 3 | undefined {
+  const useModern = saved?.edits.length ? saved.version === 3 : modern;
+  return useModern || edits.some(e => V3_OPS.has(e.op) || e.op === 'remove_sheet' && e.move_content !== undefined) ? 3 : edits.some(e => ['arrange', 'transform', 'auto_arrange', 'transform_page', 'auto_arrange_page'].includes(e.op)) ? 2 : undefined;
+}
+
+export function savedArrangeMode(edits: StripEdit[]): boolean {
+  return edits.some(e => e.op === 'arrange' || e.op === 'auto_arrange' || e.op === 'auto_arrange_page' || (e.op === 'transform' || e.op === 'transform_page') && e.pieces.some(p => p.scale !== 1 || p.rotation_deg !== 0));
+}
+
+export function makePrintEdits(plan: SheetPlan, edits: StripEdit[], current: SheetPlan = plan, previous: StripAnchor[] = [], modern = false, saved?: PrintEdits | null): PrintEdits {
+  const version = printRecipeVersion(edits, modern, saved);
   const newlyUnplaced = new Set((current.unplaced ?? []).filter(g => g.reason === 'new').map(g => g.area + '/' + g.grain));
   const anchors = collectAnchors([plan, current], previous).map(a => ({ ...a, grains: a.grains.filter(g => !newlyUnplaced.has(a.key.area + '/' + g)) }));
   // Print recipes are JSON. Their inputs may be reactive project values, which
@@ -303,6 +316,17 @@ export function targetRefusal(plan: SheetPlan, sheet: number, row?: number): str
 export function editRefusal(plan: SheetPlan, edit: StripEdit): string | null {
   const find = (key: StripKey) => plan.strips.find(s => sameKey(s.key, key) || s.bands.some(b => sameKey(b.key, key)));
   const locked = (keys: StripKey[]) => keys.map(find).filter((s): s is SheetStrip => !!s).map(s => stripRefusal(plan, s)).find(Boolean) ?? null;
+  if (edit.op === 'transform_page' || edit.op === 'auto_arrange_page') {
+    const keys = edit.op === 'transform_page' ? edit.pieces.map(p => p.strip) : edit.strips;
+    const source = keys.map(find).find(s => s && stripRefusal(plan, s));
+    const target = edit.op === 'transform_page' ? edit.pieces.find(p => sheetLocked(plan, p.sheet)) : undefined;
+    if (source || target) return `Page ${(source?.sheet ?? target!.sheet) + 1} has a locked piece or page. Unlock it before arranging these pieces.`;
+    if (edit.op === 'transform_page') {
+      const invalid = edit.pieces.find(p => p.sheet < 0 || p.sheet > plan.sheet_bodies.length);
+      if (invalid) return `Page ${invalid.sheet + 1} is not available. Choose an existing page.`;
+    }
+    return null;
+  }
   switch (edit.op) {
     case 'lock': case 'rerun': return null;
     case 'place': return locked([edit.strip]) ?? targetRefusal(plan, edit.sheet, edit.row);
@@ -360,6 +384,14 @@ export function sampleList(plan: SheetPlan) {
   });
 }
 
+/** Mark only newly submitted edits. Saving/reopening never upgrades old edits. */
+export function pageLocalEdit(plan: SheetPlan, edit: StripEdit): StripEdit {
+  if ((plan.params.planner_version ?? 0) < 2) return edit;
+  if (edit.op === 'transform') return {...edit, op:'transform_page'};
+  if (edit.op === 'auto_arrange') return {...edit, op:'auto_arrange_page'};
+  return edit;
+}
+
 /** Validate before touching shared undo or project state, including engine refusals. */
 export async function proposeLayoutEdit<T extends { dropped?: { index: number; reason: string }[] }>(
   plan: SheetPlan, edits: StripEdit[], edit: StripEdit, replay: (edits: StripEdit[]) => Promise<T | null>,
@@ -372,8 +404,9 @@ export async function proposeLayoutEdits<T extends { dropped?: { index: number; 
   plan: SheetPlan, edits: StripEdit[], actions: StripEdit[], replay: (edits: StripEdit[]) => Promise<T | null>,
 ): Promise<{ refused: string; result?: T } | { edits: StripEdit[]; result: T } | null> {
   if (!actions.length) return null;
-  for (const action of actions) { const refused = editRefusal(plan, action); if (refused) return { refused }; }
-  const next = [...edits, ...transportSnapshot(actions)];
+  const localActions = actions.map(action => pageLocalEdit(plan, action));
+  for (const action of localActions) { const refused = editRefusal(plan, action); if (refused) return { refused }; }
+  const next = [...edits, ...transportSnapshot(localActions)];
   const result = await replay(next);
   if (!result) return null;
   // A new operation must not silently invalidate an earlier accepted action.
@@ -513,7 +546,7 @@ export function historyPage(plan: SheetPlan | null, edits: StripEdit[], current:
     : last?.op === 'remove_sheet' ? Math.max(0, last.sheet - 1)
     : last?.op === 'move' || last?.op === 'place' ? last.sheet
     : last?.op === 'move_grains' && 'sheet' in last.to ? last.to.sheet
-    : last?.op === 'transform' ? last.pieces[0]?.sheet
+    : last?.op === 'transform' || last?.op === 'transform_page' ? last.pieces[0]?.sheet
     : undefined;
   return Math.max(0, plan ? Math.min(destination ?? current, plan.sheet_bodies.length - 1) : destination ?? current);
 }

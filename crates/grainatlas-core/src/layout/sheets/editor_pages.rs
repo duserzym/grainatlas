@@ -22,7 +22,7 @@ pub(in super::super) fn prepare_page(
             target: LockTarget::Sheet { sheet },
             ..
         } => Some(*sheet),
-        StripEdit::Transform { pieces } => pieces.iter().map(|p| p.sheet).max(),
+        StripEdit::Transform { pieces } | StripEdit::TransformPage { pieces } => pieces.iter().map(|p| p.sheet).max(),
         StripEdit::MoveSheet { from, to } => Some((*from).max(*to)),
         _ => None,
     };
