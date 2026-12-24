@@ -180,12 +180,38 @@ the editor never shows sample regions.
 
 All of this is optional; without a server grainatlas works as before.
 
-- **Settings → UPbDB**: the server (`http://host:8000`) and, in the
+- **Account button / Settings → UPbDB**: the account button stays
+  at the right end of the project tab row, after the version/update control.
+  The pair stays mounted across tab switches and leaves tabs their own overflow.
+  Its menus can extend beyond the row. Both controls remain visible without
+  an open project; viewer and hosted visibility follow the existing rules.
+  It shows Sign in, the display name while connected, or the remembered name
+  with a hollow amber ring while offline. Checking keeps the remembered name;
+  expired sign-ins show Sign in again. When Canvas hides the tab strip, the
+  pair moves to its collapsed header: full name (up to 170 px, then ellipsis)
+  above 1280 px, initials or the person outline at narrower widths. One click
+  opens Server, Account, the connection state and Sign in… / Sign out, with no lab or publishing controls. The button and
+  Settings share the same controls; Settings keeps its existing routes.
+  Hosted in UPb Lab, the shell owns the account button.
+- **Server and sign-in**: the server (`https://upbdb.example.org`) and, in the
   standalone desktop app, **Sign in…**: it opens the server's sign-in page
   in the browser (password, ORCID, Google or GitHub, whatever the server
   offers), the person confirms, and the browser hands a one-time code back to
   the app on `127.0.0.1` (RFC 8252 loopback; UPbDB's `#/connect` page). A
   pasted token still works; the static browser build uses token entry.
+  The desktop account dialog keeps token entry and its remember option in
+  Settings. The web dialog includes them and explains how to obtain a token.
+  Token edits are checked when committed, rather than for each typed character.
+  Token storage keys, remember-token behaviour and sign-out handling stay the
+  same. A background identity check shares the mount browser's accounts/me
+  request at startup. Opening the dialog rechecks identity, as does a new
+  sign-in; sign-out with no token makes no request. The browser's offline event
+  marks the account offline; its online event and a minute timer retry only
+  offline accounts. Window focus makes no identity request. These checks fetch
+  no labs or mount lists, ignore older credentials,
+  and leave tokens to the existing sign-in code on 401. A cached display name
+  comes only from this credential's existing mirror binding and is used for
+  checking/offline display.
   Inside UPb Lab the shell's sign-in is used. Settings also holds
   the atlas tile quality (lossless WebP, or near-lossless at 97 or 92) and the
   folder where SEM packages live on the lab storage. A `?server=` in the page

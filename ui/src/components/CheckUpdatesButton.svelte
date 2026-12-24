@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { isHosted } from '@lab/bridge';
   import { app } from '../lib/store.svelte';
+  import { accountDialog } from '../lib/account.svelte';
   import { check, download, install, openWhatsNew, updater, updatePreview } from '../lib/updater.svelte';
   import UpdateNotes from './UpdateNotes.svelte';
   import { checkButtonView, RELEASES_PAGE } from '../lib/updates';
@@ -65,6 +66,7 @@
     }
   });
   function escape(event: KeyboardEvent) {
+    if (accountDialog.open) return;
     if ((open || updater.whatsNewOpen) && event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

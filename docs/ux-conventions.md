@@ -151,9 +151,12 @@ spots are selected; mixed or unset sizes stay blank until explicitly edited.
   turns a server action into its file equivalent (grainatlas: the atlas
   bundle saves as a folder or zip) and the
   message says which was missing.
-- Sign-in: the shell's `token()` when hosted; standalone, a token pasted in
-  Settings, kept until the tab closes unless "remember" is ticked. Never in
-  a project file or a URL.
+- Sign-in: the shell's `token()` when hosted; standalone, the account button
+  in the project tab row or Settings → UPbDB opens the same server and sign-in
+  controls.
+  The desktop app offers browser sign-in; the web page accepts a pasted token,
+  kept until the tab closes unless "remember" is ticked. Never in a project
+  file or a URL.
 - Something opened from a server is **read-only** until the user asks for a
   copy ("Edit a copy" in the top bar); the top bar names the server, and a
   line in the side panel says why nothing can be edited. A read-only view
@@ -194,6 +197,30 @@ spots are selected; mixed or unset sizes stay blank until explicitly edited.
   has no splitters yet; one added later stores its position in the same key.
 - A **Reset layout** action puts all of it back (grainatlas: Settings →
   Appearance and layout; the desktop window returns to 1280 x 800, centred).
+
+## Sign-in is always in view
+
+Follow UPb Lab's `docs/ux-conventions.md`, rule 10. GrainAtlas keeps
+`AccountButton.svelte` directly after the update control at the right end of
+the project tab row. Tabs keep their own overflow and height; the pair stays
+mounted across tab changes and its menus extend beyond the row. When Canvas
+hides the row, the pair moves into the collapsed header: full name above
+1280 px, initials/person button at narrower widths. No width measuring is used.
+The pair remains available without a project; viewer and hosted visibility
+follow the existing update and account rules.
+Checking, offline and expired states have explicit accessible descriptions;
+offline uses a hollow amber ring. The button fits its content, with at most
+170 px of name text; the full name comes first in the tooltip, above the state.
+`AccountDialog.svelte` and Settings share `AccountControls.svelte`;
+lab choice stays in the existing mount controls. Hosted modules leave the
+account button to UPb Lab. See [Sign-in](developing.md#upbdb-and-the-laser) for the
+existing browser and token flows.
+
+GrainAtlas differs from the shared rule by making no identity recheck on
+window focus. State updates from the start check, opening the account dialog,
+sign-in/out, the browser's offline event and results reported by existing
+requests. Only offline accounts retry once a minute or on the browser's
+online event.
 
 ## What the other apps need to change
 

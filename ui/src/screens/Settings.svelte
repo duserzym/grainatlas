@@ -1,18 +1,14 @@
 <script lang="ts">
   import { isHosted } from '@lab/bridge';
-  import { clearPublishStatusCache } from '../lib/publish-engine';
-  import { clearPublishedFiles } from '../lib/published-files';
-  import { clearSyncCache } from '../lib/sync-cache';
-  import { hideMountCache } from '../lib/mount-browser';
   import { onMount } from 'svelte';
   import { appStorage } from '../lib/app-storage';
   import { imageCache } from '../lib/tile-cache';
   import { app } from '../lib/store.svelte';
+  import AccountControls from '../components/AccountControls.svelte';
   import ThemeSwitch from '../components/ThemeSwitch.svelte';
   import UpdatesPanel from '../components/UpdatesPanel.svelte';
-  import { MAX_SYNC_POLL_SECONDS, MIN_SYNC_POLL_SECONDS, normalizeServer, normalizeSyncPollSeconds } from '../lib/upbdb';
+  import { MAX_SYNC_POLL_SECONDS, MIN_SYNC_POLL_SECONDS, normalizeSyncPollSeconds } from '../lib/upbdb';
   import { openFromServer } from '../lib/remote';
-  import { canSignInWithBrowser, cancelSignIn, signInWithBrowser } from '../lib/signin';
 
   let openId = $state('');
   let storageText = $state('');
@@ -33,56 +29,12 @@
   onMount(() => { void appStorage.usageText().then(text => { storageText = text; }); });
 
   const hosted = $derived(isHosted() || app.hosted);
-  let serverText = $state(app.link.server);
-  const serverBad = $derived(serverText.trim() !== '' && !normalizeServer(serverText));
-  function saveServer() {
-    if (serverBad) return;
-    app.link.server = normalizeServer(serverText) ?? '';
-    serverText = app.link.server;
-    app.saveLink();
-  }
-
   function saveSyncPollInterval(input: HTMLInputElement) {
     if (Number.isFinite(input.valueAsNumber)) {
       app.link.syncPollSeconds = normalizeSyncPollSeconds(input.valueAsNumber);
       app.saveLink();
     }
     input.value = String(app.link.syncPollSeconds);
-  }
-
-  const browserSignIn = $derived(canSignInWithBrowser(hosted));
-  let signingIn = $state(false);
-  let signInText = $state('');
-  let signInError = $state('');
-  async function signIn() {
-    saveServer();
-    if (!app.server) { signInError = 'Set the UPbDB server first.'; return; }
-    signingIn = true;
-    signInError = '';
-    signInText = 'Finish signing in in your browser…';
-    try {
-      const { token, name } = await signInWithBrowser(app.server);
-      app.link.token = token;
-      app.link.rememberToken = true;
-      app.saveLink();
-      signInText = `Signed in as ${name}. The token is kept on this computer.`;
-    } catch (e) {
-      signInText = '';
-      signInError = e instanceof Error ? e.message : String(e);
-    } finally {
-      signingIn = false;
-    }
-  }
-  function signOut() {
-    clearSyncCache();
-    clearPublishStatusCache();
-    void clearPublishedFiles();
-    app.sessionToken = null; app.sessionServer = null;
-    hideMountCache();
-    app.link.token = '';
-    app.saveLink();
-    signInText = 'Signed out on this computer.';
-    signInError = '';
   }
 
   let presets = $state(app.settings.spot_presets_um.join(', '));
@@ -142,33 +94,7 @@
   {/if}
   <div class="glass panel">
     <h2>UPbDB</h2>
-    <label class="field">Server
-      <input type="url" placeholder="http://localhost:8000" bind:value={serverText} onchange={saveServer} aria-invalid={serverBad} data-testid="server" />
-    </label>
-    <p class="faint small">
-      {#if app.serverOverride}This page was opened for {app.serverOverride}, which is used until it is reloaded without <code>?server=</code>.{:else if !app.link.server && app.server}grainatlas is served by {app.server} and uses it.{:else}The UPbDB service that receives atlas bundles and spots and gives results. Empty = none; grainatlas works the same without it.{/if}
-    </p>
-    {#if hosted}
-      <p class="faint small">In UPb Lab the shell's sign-in is used (no token needed here).</p>
-    {:else}
-      {#if browserSignIn}
-        <div class="openrow">
-          {#if signingIn}
-            <button onclick={() => void cancelSignIn()} data-testid="sign-in-cancel">Cancel</button>
-          {:else}
-            <button class="primary" onclick={signIn} disabled={!app.server && !serverText.trim()} data-testid="sign-in">Sign in…</button>
-          {/if}
-        </div>
-        {#if signInText}<p class="small" role="status">{signInText}</p>{/if}
-        {#if signInError}<p class="small error" role="alert">{signInError}</p>{/if}
-        <p class="faint small">Opens the server's sign-in page in your browser (any method it offers). Or paste a token below.</p>
-      {/if}
-      {#if app.link.token && !signingIn}<button onclick={signOut} data-testid="sign-out">Sign out</button>{/if}
-      <label class="field">Token
-        <input type="password" autocomplete="off" placeholder="bearer token from UPbDB" bind:value={app.link.token} onchange={() => app.saveLink()} data-testid="token" />
-      </label>
-      <label class="check"><input type="checkbox" bind:checked={app.link.rememberToken} onchange={() => app.saveLink()} /> remember the token on this computer (else until this tab closes)</label>
-    {/if}
+    <AccountControls />
     <label class="field">Atlas tiles
       <select bind:value={app.link.quality} onchange={() => app.saveLink()} data-testid="quality">
         <option value={100}>lossless WebP</option>
@@ -227,9 +153,6 @@
 </section>
 
 <style>
-  .error {
-    color: var(--danger);
-  }
   /* The whole screen scrolls inside main (never past the window): padding, not margin. */
   .settings {
     max-width: 960px;
