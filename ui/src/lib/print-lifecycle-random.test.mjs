@@ -5,6 +5,8 @@ import {readFileSync} from 'node:fs';
 import {PrintJobs,restoredPrintItems} from './core/print-jobs.ts';
 import {CoreWorkQueue} from './core/work-queue.ts';
 import {printSpeedMount} from './print-speed-mount.ts';
+const {presentedPrintEdits,presentedPrintPlan}=await import('./print-presentation.ts');
+import {readLabelOptions} from './print-labels.ts';
 import {makePrintEdits} from './strip-edit.ts';
 const {publication,flushPublication}=await import('./print-publication.test-support.mjs');
 const {pageOracle}=await import('./print-oracle.test-support.mjs');
@@ -43,7 +45,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
   await owner.show(current.pages[page],page,current.pages.length,()=>{if(screen===owner)harness.value.set(owner.display(current,page),owner,page);});
   await settle();
  };
- let design;
+ let design=project.print_items,style='sheets';const labels=readLabelOptions(ui);
  let base,edits=[],redo=[],current,page=0,restores=0,retired=0;const counts={},applied={hide:0,show:0,unplace:0,remove_page:0},loaded=new Set();
  const invoke=(id,action,p,signal)=>queue.run(async()=>session.print_task(id,action,p),false,undefined,signal).then(delayed);
  const idle=(id,action,p,signal,foreground)=>queue.run(async()=>session.print_task(id,action,p),!foreground && action!=='accept',undefined,signal).then(delayed);
@@ -54,8 +56,8 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
  };
  const render=(snapshot,items)=>{
   const snapshotItems=items===undefined?design:items;
-  const plan=snapshotItems===undefined?base:{...base,params:{...base.params,print_items:snapshotItems}};
-  const input=base?makePrintEdits(plan,snapshot,current?.plan??plan,[],true):null;
+  const plan=base?presentedPrintPlan(base,params,style,snapshotItems,ui.spots,labels):undefined;
+  const input=base?presentedPrintEdits(plan,makePrintEdits(plan,snapshot,current?.plan??plan,[],true),design):null;
   const r=frames.accept(JSON.parse(base?session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(input),grains,tones,page):session.print_sheets_lazy(JSON.stringify(params),grains,tones,'',page)));
   if(!base)base=r.plan;
   // Like WasmCore/TauriCore, recovery owns the captured base and recipe. It
@@ -81,7 +83,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
    const id=current.job_id;
    const late=Array.from({length:1+random(3)},()=>jobs.task(id,random(2)?'screen':'notices',idle,random(current.pages.length),controller.signal));
    const outcomes=Promise.allSettled(late);
-   const op=random(19);counts[op]=(counts[op]??0)+1;
+   const op=random(20);counts[op]=(counts[op]??0)+1;
    if(op===0){redo=[];await replace([...edits,{op:'lock',target:{strips:[current.plan.strips[0].key]},locked:!!random(2)}]);}
    if(op===1 && edits.length){redo.push(edits.at(-1));await replace(edits.slice(0,-1));}
    if(op===2 && redo.length)await replace([...edits,redo.pop()]);
@@ -125,8 +127,8 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
     const strip=current.plan.strips.find(s=>s.hidden);if(strip && await replace([...edits,{op:'show',strip:strip.key}]))applied.show++;
    }
    if(op===18){const strip=current.plan.strips.find(s=>!s.hidden && s.bands.some(b=>b.grains.length)),grain=strip?.bands.find(b=>b.grains.length)?.grains[0];if(grain && await replace([...edits,{op:'unplace_grains',area:strip.area,grains:[grain]}]))applied.unplace++;}
-   const savedBase={...base,params:current.plan.params};
-   const expectedPage=oracle.page(savedBase,page,makePrintEdits(savedBase,edits,current.plan,[],true));void expectedPage.catch(()=>{});
+   if(op===19){style=style==='sheets'?'spots':'sheets';await replace(edits);}
+   const expectedPage=oracle.page(base,page,makePrintEdits(base,edits,current.plan,[],true),{style,controls:params,shownPlan:current.plan,design});void expectedPage.catch(()=>{});
    if(random(2))controller.abort();
    release();
    for(const result of await outcomes)if(result.status==='rejected'){assert.equal(result.reason.name,'AbortError',`step ${step}: ${result.reason}`);retired++;}
@@ -145,11 +147,12 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
    // Capture exactly what settled. Verification may overlap the following
    // engine operation, but must finish before its settled page is captured.
    // Two pending checks bound memory; every capture gets its own cold render.
-   const painted=harness.value.painted,boxes=structuredClone(harness.value.measured.items),checkedPage=page,checkedStats=current.plan.cut_stats;
+   if(style==='sheets')assert.ok(harness.value.measured,`step ${step}: sheets have measured page items`);
+   const painted=harness.value.painted,boxes=structuredClone(harness.value.measured?.items ?? []),checkedPage=page,checkedStats=current.plan.cut_stats;
    const invariant=expectedPage.then(expected=>{
     const invariantAt=performance.now(),shown=canonicalPrintPage(painted),fresh=canonicalPrintPage(expected.svg);
-    if(shown!==fresh){let at=0;while(shown[at]===fresh[at])at++;assert.fail(JSON.stringify({step,op,page:checkedPage,at,checkedStats,totalShown:boxes.find(i=>i.id==='fact.total.value')?.resolved,totalFresh:expected.items.items.find(i=>i.id==='fact.total.value')?.resolved,shown:shown.slice(Math.max(0,at-100),at+200),fresh:fresh.slice(Math.max(0,at-100),at+200)}));}
-    assert.deepEqual(boxes,expected.items.items,`step ${step}: current item boxes, labels and marks`);
+    if(shown!==fresh){let at=0;while(shown[at]===fresh[at])at++;assert.fail(JSON.stringify({step,op,page:checkedPage,at,checkedStats,totalShown:boxes.find(i=>i.id==='fact.total.value')?.resolved,totalFresh:expected.items?.items.find(i=>i.id==='fact.total.value')?.resolved,shown:shown.slice(Math.max(0,at-100),at+200),fresh:fresh.slice(Math.max(0,at-100),at+200)}));}
+    assert.deepEqual(boxes,expected.items?.items ?? [],`step ${step}: current item boxes, labels and marks`);
     timings.invariant+=performance.now()-invariantAt;verified++;
    });void invariant.catch(()=>{});invariants.push(invariant);
    if((step+1)%50===0)console.log(JSON.stringify({seed,completed_steps:step+1,elapsed_ms:Math.round(performance.now()-started),timings_ms:Object.fromEntries(Object.entries(timings).map(([key,value])=>[key,Math.round(value)]))}));
@@ -158,7 +161,7 @@ test(`seeded ${STEPS}-step real-wasm lifecycle: idle retirement, edits, undo, re
   // Rare kinds of step are only certain to occur in the full-length run.
   if(STEPS>=300) {
     assert.ok(restores>0);assert.ok(retired>0);assert.ok(reordered>0);
-    for(let op=0;op<19;op++)assert.ok(counts[op]);
+    for(let op=0;op<20;op++)assert.ok(counts[op]);
     for(const [name,count] of Object.entries(applied))assert.ok(count>0,`${name} must really apply`);
   }
   t.diagnostic(JSON.stringify({seed,steps:STEPS,restores,quiet_aborts:retired,reordered_replies:reordered,counts,applied}));

@@ -8,7 +8,7 @@
   import {PrintScreen} from '../lib/print-screen';
   import {publishedPrintTones,preparePublishedPrintTones,printScreenIdentities} from '../lib/published-print';
   import {printScreenSource} from '../lib/print-crops';
-  import {spotDisplay} from '../lib/print-labels';
+  import {printPresentationParams,presentedPrintEdits,presentedPrintPlan} from '../lib/print-presentation';
   import {loadRemainingPublished} from '../lib/published-pixels';
   import {readPrintEdits} from '../lib/strip-edit';
   // Pixel warming has its own lifecycle: a warm preview and an empty grain list
@@ -45,7 +45,7 @@
     if(printCache.has(String(state.id)))return;
     const project=printProject(state.project,state.spots,state.printLabels);
     const grains=state.grains,tone=publishedPrintTones(state);
-    const params=printFileParams(defaultPrintSheet(state.project),state.pkg?.name ?? state.project.package.name ?? 'grainatlas',state.projectPath?.path);
+    const params=printFileParams(printPresentationParams(defaultPrintSheet(state.project),'sheets',state.project.print_items),state.pkg?.name ?? state.project.package.name ?? 'grainatlas',state.projectPath?.path);
     const key=preparationKey(project,params,grains,tone);
     if(!state.project.areas.some(a=>grains[a.id]?.some(g=>!g.artifact)) || state.project.areas.some(a=>grains[a.id]?.some(g=>!g.artifact) && !a.mosaic)) {owner.clear();cancelWarmOpening(state);return;}
     if(warmOpeningMatches(state,key))return;
@@ -64,11 +64,12 @@
         const p={...$state.snapshot(params),printed:new Date().toISOString().slice(0,16).replace('T',' ')+' UTC'};
         const first=await core.printSheets(p,grains,$state.snapshot(preparedTone),undefined,0);
         if(signal.aborted){if(first.job_id)void core.printTask(first.job_id,'cancel').catch(()=>{});signal.throwIfAborted();}
-        const base=spotDisplay(first.plan,!!p.template && p.spots!=='none',$state.snapshot(state.spots),$state.snapshot(state.printLabels));
+        const base=first.plan;
+        const presented=presentedPrintPlan(base,p,'sheets',state.project?.print_items,$state.snapshot(state.spots),$state.snapshot(state.printLabels));
         const stored=readPrintEdits(state.project?.print_sheets);
         let result=first;
         if(stored?.edits.length) {
-          try {result=await core.printPlanRender(base,stored,grains,$state.snapshot(preparedTone),0);}
+          try {result=await core.printPlanRender(presented,presentedPrintEdits(presented,stored,state.project?.print_items),grains,$state.snapshot(preparedTone),0);}
           finally {if(first.job_id)void core.printTask(first.job_id,'cancel').catch(()=>{});}
         }
         if(signal.aborted){if(result.job_id)await core.printTask(result.job_id,'cancel');signal.throwIfAborted();}

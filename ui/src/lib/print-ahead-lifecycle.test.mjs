@@ -32,7 +32,7 @@ const hooks=registerHooks({
       export const defaultPrintSheet=()=>({}), printFileParams=()=>({});
       export const printProject=s=>s,printProjectJson=()=> '{}';
       export const publishedPrintTones=()=>({}), preparePublishedPrintTones=async()=>{},printScreenIdentities=()=>({}),printScreenSource=()=>({});
-      export const spotDisplay=s=>s,readPrintEdits=()=>null,loadRemainingPublished=async()=>{};
+      export const printPresentationParams=p=>p,presentedPrintEdits=(_p,e)=>e,presentedPrintPlan=s=>s,spotDisplay=s=>s,readPrintEdits=()=>null,loadRemainingPublished=async()=>{};
       export class PrintScreen {complete=async()=>'';fail=()=>{};release(){service.releases++;}}
     `};
     if(url===component)return {format:'module',shortCircuit:true,source:compile(readFileSync(new URL(url),'utf8'),{filename:new URL(url).pathname,generate:'client'}).js.code};

@@ -27,22 +27,30 @@ const layout = readFileSync(new URL('../screens/Layout.svelte', import.meta.url)
 const from = layout.indexOf('  let regenerateRequested = false;');
 const to = layout.indexOf('  async function registration()', from);
 const source = `
-import { readPrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
+import { readPrintEdits,makePrintEdits, StripHistory } from '${new URL('./strip-edit.ts', import.meta.url).href}';
 import { printProject,printProjectJson } from '${new URL('./print-project.ts', import.meta.url).href}';
 import { PrintTiming,printUiWork } from '${new URL('./print-timings.ts', import.meta.url).href}';
 import { PrintOpening } from '${new URL('./print-opening.ts', import.meta.url).href}';
+import {printCache} from '${new URL('./print-cache.ts', import.meta.url).href}';
 import { printAhead,preparationKey,takeWarmOpening } from '${new URL('./print-ahead.ts', import.meta.url).href}';
 import {publishedPrintTones,preparePublishedPrintTones} from '${new URL('./published-print.ts', import.meta.url).href}';
 import {requirePublishedAreas} from '${new URL('./published-pixels.ts', import.meta.url).href}';
-import { spotDisplay } from '${new URL('./print-labels.ts', import.meta.url).href}';
+import {presentedPrintEdits,presentedPrintPlan,printPresentationParams,printPresentationReason,printCutMatches} from '${new URL('./print-presentation.ts', import.meta.url).href}';
+import {isSheetsStyle, spotDisplay } from '${new URL('./print-labels.ts', import.meta.url).href}';
 export function createLayout(app, initial) {
   let screen=null,screenRetry=0,warmedScreen=null;let sheet=$state(initial), sheets, whole, result, automaticPlan, pending=false, stale=false, savedDrops=[], refusedDrops=[], pageIdx=0, madeWith='', madeControls, renderedDisplay='', renderedGeometry='';
-  const sheetMode='grains', style='sheets', stitchedIds=['a'], spotText='15,20,25,30,35,50', history=new StripHistory();
+  let sheetMode='grains',style='sheets',params={},orientation='auto',wholeScale='auto',grid=true,wholeArea='',pick={},editMode=false,editor={},urls=[],quality=null,modeTouched=false,compactEditing=false,editorPending=false,refreshPending=false,displayRequest=0,displayFailure='';const tick=async()=>{};
+ const stitchedIds=['a'];let spotText='15,20,25,30,35,50',history=new StripHistory();
   const opening=new PrintOpening(), destroyed=false, stopOpening=()=>opening.cancel();
-  const controls=()=>({sheet}), fingerprint=()=>app.testPrintFingerprint ?? '', geometryKey=()=>'', displayKey=()=>'';
+  const itemEnginePending=false;
+  const presentationReason=()=>sheets?printPresentationReason(sheets.plan,sheet,style,app.project?.print_items):'';
+  const controls=()=>({params,sheet,style,sheetMode,orientation,wholeScale,grid,wholeArea,spotText}), fingerprint=()=>app.testPrintFingerprint ?? '', geometryKey=()=>'', displayKey=()=>'';
   const showSheets=r=>{sheets=r;result=r;}, beginQuality=()=>{}, replacePages=()=>{};
-  ${layout.slice(from,to).replace("import('../lib/actions')", `import('${new URL('./actions.ts', import.meta.url).href}')`)}
-  return {generateSheets,cancel:stopOpening,opening,setPreview(value){screen=value;result={pages:['frame']};},get retries(){return screenRetry;},get result(){return result;},get base(){return automaticPlan;}};
+  ${layout.slice(layout.indexOf('  function restoreCached()'),layout.indexOf('  restoreCached();'))}
+  restoreCached();
+  ${layout.slice(layout.indexOf('  async function refreshLabels()'),layout.indexOf('  $effect(',layout.indexOf('  async function refreshLabels()')))}
+  ${layout.slice(from,to).replaceAll('!presentationReason','!presentationReason()').replace("import('../lib/actions')", `import('${new URL('./actions.ts', import.meta.url).href}')`)}
+  return {generateSheets,async refresh(value){style=value;await refreshLabels();},get history(){return history;},get page(){return pageIdx;},setPage(value){pageIdx=value;},cache(){printCache.put(String(app.id),app.id,{fingerprint:fingerprint(),controls:controls(),sheets,whole,result,automaticPlan,history,savedDrops,pageIdx,editMode,editor,urls,quality,screen},1024);},setStyle(value){style=value;},setWrongPlan(plan){sheets={plan};},cancel:stopOpening,opening,setPreview(value){screen=value;result={pages:['frame']};},get retries(){return screenRetry;},get result(){return result;},get base(){return automaticPlan;}};
 }`;
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
 const compiled = compileModule(js, { filename: 'layout-refresh.svelte.ts', generate: 'client' }).js.code
@@ -239,9 +247,10 @@ test('a superseded display refresh releases its reply without a stale global err
   const started=new Promise(r=>signal=r);
   const core={printPlanRender:()=>{entered=true;signal();return new Promise(r=>resolve=r);},printTask:async(id,action)=>{cancelled.push([id,action]);throw Error('print job replaced');}};
   const app={busy:null,core:Promise.resolve(core),project:{sample_metadata:{}},spots:[],printLabels:{},grains:{},tone:{},error:null};
-  const harness=new Function('app',`let destroyed=false,editorPending=false,refreshPending=false,displayFailure='',result={},pageIdx=0,style='sheets',sheetMode='grains',automaticPlan={meta:{sample_metadata:{}},params:{}},renderedGeometry='',displayRequest=0,sheet={spots:'placed',spot_names:'full',grain_labels:false},history={count:0};const tick=async()=>{};
+  const {presentedPrintEdits,presentedPrintPlan,printCutMatches}=await import('./print-presentation.ts');
+  const harness=new Function('app','presentedPrintPlan','printCutMatches','presentedPrintEdits',`let destroyed=false,editorPending=false,refreshPending=false,displayFailure='',result={},sheets={plan:{meta:{sample_metadata:{}}}},pageIdx=0,style='sheets',sheetMode='grains',automaticPlan={meta:{sample_metadata:{}},params:{template:'strip',planner_version:3}},renderedGeometry='',displayRequest=0,sheet={template:'strip',planner_version:3,spots:'placed',spot_names:'full',grain_labels:false},history={count:0};const tick=async()=>{};
     const isSheetsStyle=()=>true,geometryKey=()=>'',displayKey=()=>'',controls=()=>({}),fingerprint=()=>'',spotDisplay=p=>p,readItems=()=>null,readPrintEdits=()=>null,showSheets=()=>{throw Error('installed stale reply');};
-    const publishedPrintTones=state=>state.tone;const $state={snapshot:v=>v};${action}return {run:refreshLabels,leave:()=>destroyed=true};`)(app);
+    const publishedPrintTones=state=>state.tone;const $state={snapshot:v=>v};${action}return {run:refreshLabels,leave:()=>destroyed=true};`)(app,presentedPrintPlan,printCutMatches,presentedPrintEdits);
   const running=harness.run();await Promise.race([running,started]);assert.equal(entered,true,app.error);harness.leave();resolve({job_id:7});await running;
   assert.deepEqual(cancelled,[[7,'cancel']]);assert.equal(app.error,null);
 });
@@ -301,4 +310,80 @@ test('cancelling a timestamp-only warm refresh releases both the owned screen an
  assert.equal(releases,1);assert.ok(cancelled.includes(193));
  finish({...result,job_id:194});await new Promise(resolve=>setImmediate(resolve));
  assert.ok(cancelled.includes(194));assert.equal(layout.result,undefined);assert.equal(layout.opening.error,'');
+});
+
+test('OPS10: Make repairs a matching fingerprint with a wrong design; spots-first sheets are replanned',async()=>{
+ const {defaultPrintSheet}=await import('./print-defaults.ts');
+ const {printPresentationReason}=await import('./print-presentation.ts');
+ const {project}=printBrowserFixture();delete project.print_sheets;delete project.print_items;
+ const session=new Session('Invented Make repair');session.load_project(JSON.stringify(project));
+ const grains=project.grainatlas_ui.grains;let plans=0;
+ const app={busy:null,project,grains,spots:project.grainatlas_ui.spots,printLabels:{size_mm:'auto',pins:{}},tone:{},live:{},readOnly:false};
+ app.core=Promise.resolve({loadProject:async text=>session.load_project(text),printTask:async(id,op,page=0)=>session.print_task(id,op,page),
+  printSheets:async p=>{plans++;return JSON.parse(session.print_sheets_lazy(JSON.stringify(p),JSON.stringify(grains),'{}','',0));},
+  printPlanRender:async(p,e)=>JSON.parse(session.print_plan_lazy(JSON.stringify(p),JSON.stringify(e),JSON.stringify(grains),'{}',0))});
+ try {
+  const sheet=defaultPrintSheet(project),model=createLayout(app,sheet),unchanged=JSON.stringify(project);
+  await model.generateSheets();assert.equal(model.opening.error,'');assert.equal(plans,1);
+  const wrong={...model.result.plan,params:{...model.result.plan.params,template:undefined,planner_version:2}};
+  assert.match(printPresentationReason(wrong,sheet,'sheets',undefined),/Page design/);
+  model.setWrongPlan(wrong);await model.generateSheets();
+  assert.equal(plans,1,'Make repairs from the retained valid cut without cold planning');assert.equal(model.result.plan.params.planner_version,3);assert.equal(printPresentationReason(model.result.plan,sheet,'sheets',undefined),'');
+  const firstSpots=createLayout(app,sheet);firstSpots.setStyle('spots');await firstSpots.generateSheets();
+  assert.equal(firstSpots.base.params.planner_version,2);
+  firstSpots.setStyle('sheets');await firstSpots.generateSheets();
+  assert.equal(firstSpots.base.params.planner_version,3);assert.equal(firstSpots.base.params.template,'strip');
+  assert.equal(plans,3,'spots-first has no valid sheets cut and plans again');
+  assert.equal(printPresentationReason(firstSpots.result.plan,sheet,'sheets',undefined),'');
+  assert.equal(JSON.stringify(project),unchanged);
+ } finally {session.free();}
+});
+
+test('OPS10: real-wasm warm minute refresh and cached tab return preserve cut, selected page, undo and project',async()=>{
+ const {defaultPrintSheet,printFileParams}=await import('./print-defaults.ts');
+ const {preparationKey,warmPrintOpening}=await import('./print-ahead.ts');
+ const {printProject}=await import('./print-project.ts');
+ const {publishedPrintTones}=await import('./published-print.ts');
+ const {printPresentationReason}=await import('./print-presentation.ts');
+ const {project}=printBrowserFixture();delete project.print_sheets;delete project.print_items;
+ const session=new Session('Invented warm minute');session.load_project(JSON.stringify(project));
+ const ui=project.grainatlas_ui,g=JSON.stringify(ui.grains),tone=JSON.stringify(ui.tone);let plans=0;
+ const sheet=defaultPrintSheet(project),p=printFileParams(sheet,project.package.name);
+ const first=JSON.parse(session.print_sheets_lazy(JSON.stringify({...p,printed:'2000-01-01 00:00 UTC'}),g,tone,'',0));
+ const base=structuredClone(first.plan),app={id:1010,busy:null,project,readOnly:false,grains:ui.grains,spots:ui.spots,printLabels:{size_mm:'auto',pins:{}},tone:ui.tone,live:{},dirty:false};
+ const core={loadProject:async text=>session.load_project(text),printSheets:async()=>{plans++;throw Error('warm/cached style changes must not cold-plan');},printTask:async(id,op,page=0)=>session.print_task(id,op,page),printPlanRender:async(plan,edits,_grains,_tone,page=0)=>JSON.parse(session.print_plan_lazy(JSON.stringify(plan),JSON.stringify(edits),g,tone,page))};
+ app.core=Promise.resolve(core);const before=JSON.stringify(project);
+ const key=preparationKey(printProject(project,app.spots,app.printLabels),p,app.grains,publishedPrintTones(app));
+ try {
+  await warmPrintOpening(app,key,async()=>({core,base,result:first,screen:{release(){}}}));
+  let model=createLayout(app,sheet);await model.generateSheets();assert.equal(model.opening.error,'');
+  assert.notEqual(model.base.params.printed,base.params.printed,'old minute is rebound');assert.deepEqual(model.base.strips,base.strips);
+  const accepted=structuredClone(model.base);model.history.push({op:'label',strip:base.strips[0].key,text:'Invented undo entry'});model.history.undo();
+  const history=JSON.stringify(model.history);model.setPage(1);
+  await model.refresh('spots');assert.equal(app.error,undefined);assert.equal(model.result.plan.params.planner_version,2);
+  model.cache();model=createLayout(app,sheet);assert.equal(model.page,1);assert.deepEqual(model.base,accepted);
+  assert.equal(JSON.stringify(model.history),history);
+  await model.refresh('sheets');assert.equal(app.error,undefined);assert.equal(model.page,1);
+  assert.deepEqual(model.base,accepted);assert.equal(JSON.stringify(model.history),history);
+  assert.equal(printPresentationReason(model.result.plan,sheet,'sheets',undefined),'');
+  assert.equal(plans,0);assert.equal(JSON.stringify(project),before);assert.equal(app.dirty,false);
+ } finally {session.free();}
+});
+
+test('OPS10: actual export guards refuse wrong sheets design for PDF, print and registration with a plain reason',async()=>{
+ const {printPresentationReason}=await import('./print-presentation.ts');
+ const {isSheetsStyle}=await import('./print-labels.ts');
+ const start=layout.indexOf('  const itemEnginePending ='),end=layout.indexOf('  function controls()',start);
+ const ast=ts.createSourceFile('layout.ts',layout.slice(layout.indexOf('>')+1,layout.indexOf('</script>')),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const handlers=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['pdf','browserPrint','registration'].includes(n.name?.text)).map(n=>n.getText(ast)).join('\n');
+ const body=ts.transpileModule(layout.slice(start,end)+handlers,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
+ const model=new Function('printPresentationReason','isSheetsStyle',`
+  const $derived=v=>v,app={project:{},busy:null},sheet={template:'strip',planner_version:3,grain_labels:false},style='sheets',sheetMode='grains';
+  const sheets={plan:{params:{planner_version:2,grain_labels:true}},items:[],problems:[]},result={},viewportReady=true,openingState={busy:false},stale=false,madeWith='matching',fingerprint=()=>madeWith,pending=false,wantsStripEditing=false;
+  ${body}
+  return {exportBlocked,exportReason,pdf,browserPrint,registration};
+ `)(printPresentationReason,isSheetsStyle);
+ assert.equal(model.exportBlocked,true);assert.match(model.exportReason,/Page design.*make print sheets again/);
+ // Each production handler must return before touching pixels, a job or files.
+ await model.pdf();await model.browserPrint();await model.registration();
 });

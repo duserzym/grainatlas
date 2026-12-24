@@ -10,13 +10,14 @@ const script=layout.slice(layout.indexOf('>')+1,layout.indexOf('</script>'));
 const ast=ts.createSourceFile('Layout.ts',script,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
 const declarations=(names)=>ast.statements.filter(n=>ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>names.includes(d.name.getText(ast)))).map(n=>n.getText(ast)).join('\n');
 const harness=`
+import {presentedPrintPlan,presentedPrintEdits,printCutMatches} from '${new URL('./print-presentation.ts',import.meta.url).href}';
 import {tick} from '${import.meta.resolve('svelte')}';
 import {printProjectJson} from '${new URL('./print-project.ts',import.meta.url).href}';
 export function createDisplay(core,persistence=()=>Promise.resolve()) {
  const app=$state({busy:null,readOnly:false,core:Promise.resolve(core),project:{sample_metadata:{},print_items:undefined},spots:[],printLabels:{size_mm:1,pins:{}},grains:{},tone:{},error:null,dirty:false});
  app.persist=()=>{};app.checkpoint=()=>{};
  let destroyed=false,result={},pageIdx=0,style='spots',sheetMode='grains',renderedGeometry='',displayRequest=0,madeControls,madeWith;
- let automaticPlan={meta:{sample_metadata:{}},params:{}};
+ let automaticPlan={meta:{sample_metadata:{}},params:{}},sheets={plan:automaticPlan};
  const stripEditing=false;let pageReady=$state(true);
  const sheet={spots:'placed',spot_names:'full',grain_labels:false},history={count:0},unreadablePrint=false;
  const stripEditor={setPrintDisplay:persistence,setPageDesign:persistence};

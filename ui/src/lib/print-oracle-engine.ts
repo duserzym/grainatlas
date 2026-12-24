@@ -1,9 +1,12 @@
 // Only reachable from the VITE_FREEZE_ROWS test build or Node test harnesses.
-import type {Project,SheetPlan,Grain,ToneParams,ItemPage} from './core/types';
+import type {Project,SheetParams,SheetPlan,Grain,ToneParams,ItemPage} from './core/types';
 import {readPrintEdits} from './strip-edit';
-import {spotDisplay,readLabelOptions} from './print-labels';
+import {readItems} from './page-items/model';
+import {printKey} from './print-cache';
+import {presentedPrintEdits,presentedPrintPlan} from './print-presentation';
+import {readLabelOptions} from './print-labels';
 import {separatePage} from './page-items/adapter';
-export interface PrintOracleInput {project:Project;automaticPlan:SheetPlan;style:'sheets'|'spots';grains:Record<string,Grain[]>;tone:Record<string,ToneParams>;page:number}
+export interface PrintOracleInput {project:Project;automaticPlan:SheetPlan;shownPlan?:SheetPlan;controls?:SheetParams;style:'sheets'|'spots';grains:Record<string,Grain[]>;tone:Record<string,ToneParams>;page:number}
 export interface PrintOraclePage {svg:string;items?:ItemPage;page:number;pageAreas:string[][]}
 export function freshPrintPage(wasm:typeof import('./core/pkg/grainatlas.js'),input:PrintOracleInput):PrintOraclePage {
  const session=new wasm.Session('Invented page verification');
@@ -14,14 +17,26 @@ export function freshPrintPage(wasm:typeof import('./core/pkg/grainatlas.js'),in
   if(automatic.edit_summary)throw Error('Page verification requires the accepted automatic plan');
   const {grains:_grains,...ui}=(input.project.grainatlas_ui??{}) as Record<string,unknown>;
   const project={...input.project,grainatlas_ui:ui};
-  session.load_project(JSON.stringify({...project,sample_metadata:automatic.meta.sample_metadata,print_items:automatic.params.print_items}));
+  // Text, line and style edits change only the project's page design; the
+  // accepted cut keeps the design it was planned with. The page shows the former.
+  const design=input.project.print_items ?? automatic.params.print_items;
+  session.load_project(JSON.stringify({...project,sample_metadata:input.project.sample_metadata,print_items:design}));
   const grains=JSON.stringify(input.grains),tone=JSON.stringify(input.tone);
   const stored=readPrintEdits(project.print_sheets);
-  const base=spotDisplay(automatic,input.style==='spots' || !!automatic.params.template && automatic.params.spots!=='none',
-    ui.spots as import('./core/types').Spot[] ?? [],readLabelOptions(ui));
-  base.params={...base.params};
-  if(input.style==='spots') {delete base.params.template;delete base.params.print_items;base.params.planner_version=2;base.params.grain_labels=true;}
-  const result=JSON.parse(session.print_plan_lazy(JSON.stringify(base),JSON.stringify(stored ?? []),grains,tone,input.page));
+  const controls=input.controls ?? automatic.params;
+  // Independently read the controls/project, never trust automaticPlan as the
+  // specification of what is requested. This catches a corrupted accepted cut.
+  if(input.shownPlan) {
+    const design=readItems(input.project.print_items),shown=input.shownPlan.params;
+    const template=input.style==='spots'?undefined:design?.template ?? controls.template;
+    const version=input.style==='spots'?2:design?3:controls.planner_version ?? 0;
+    const items=input.project.print_items ?? controls.print_items;
+    if((shown.planner_version??0)!==version || shown.template!==template || printKey(shown.print_items)!==printKey(items))
+      throw Error(`Shown print plan does not match the requested planner version, template or page design: ${JSON.stringify({style:input.style,version:shown.planner_version,wantedVersion:version,template:shown.template,wantedTemplate:template,designMatches:printKey(shown.print_items)===printKey(items)})}`);
+  }
+  const base=presentedPrintPlan(automatic,controls,input.style,design,
+    ui.spots as import('./core/types').Spot[] ?? [],readLabelOptions(ui),input.project.sample_metadata ?? {});
+  const result=JSON.parse(session.print_plan_lazy(JSON.stringify(base),JSON.stringify(presentedPrintEdits(base,stored ?? [],input.project.print_items)),grains,tone,input.page));
   if(result.dropped?.length)throw Error(`Fresh page verification dropped edits: ${result.dropped.map((d:{index:number;reason:string})=>`${d.index+1}: ${d.reason}`).join('; ')}`);
   const value=JSON.parse(new TextDecoder().decode(session.print_task(result.job_id,'screen',input.page)));
   // Reopening paints the measured item layer above its background. Preserve

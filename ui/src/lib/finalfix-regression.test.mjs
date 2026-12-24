@@ -15,7 +15,7 @@ const fn=name=>ast.statements.find(s=>ts.isFunctionDeclaration(s)&&s.name?.text=
 const js=s=>ts.transpileModule(s,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
 
 test('export gating rejects changed controls synchronously before any effect runs',()=>{
- const run=new Function('key',js(`const $derived=x=>x;const viewportReady=true;let madeWith='old',stale=false,pending=false,itemEnginePending=false,openingState={busy:false},app={busy:null},sheets=null;const fingerprint=()=>key;${declaration('exportBlocked')}return exportBlocked;`));
+ const run=new Function('key',js(`const $derived=x=>x;const viewportReady=true;let madeWith='old',stale=false,pending=false,presentationReason='',itemEnginePending=false,openingState={busy:false},app={busy:null},sheets=null;const fingerprint=()=>key;${declaration('exportBlocked')}return exportBlocked;`));
  assert.equal(run('old'),false);assert.equal(run('changed'),true);
 });
 test('result staleness is derived synchronously rather than published by a later effect',()=>{
@@ -36,8 +36,8 @@ test('foreground never discards a joined plan at a minute boundary',()=>{
  const generate=fn('generateSheets');
  // The timestamp is result metadata. Discarding the ticket here plans twice.
  assert.doesNotMatch(generate,/warmed\s*=\s*null/);
- assert.match(generate,/printPlanRender\(\{\.\.\.previous\.base/);
- assert.match(generate,/\},stored \?\? \[\],app\.grains/);
+ assert.match(generate,/const retimedBase=\{\.\.\.previous\.base/);
+ assert.match(generate,/printPlanRender\(retimedPlan,presentedPrintEdits\(retimedPlan,stored \?\? \[\]/);
 });
 test('Canvas visit does not prepare a second job while a completed layout is cached',async()=>{
  const component=readFileSync(new URL('../components/PrintAhead.svelte',import.meta.url),'utf8');

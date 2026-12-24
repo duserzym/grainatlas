@@ -79,7 +79,7 @@ test('Layout readiness and export blocking change with the mode before the next 
  const panel=$state({printCollapsed:false}),app={readOnly:false,busy:false,layout:panel},automaticPlan={},sheets={problems:[]};let result=$state({paper_mm:[297,210]});
  let editMode=$state(false),editor=$state({arrange:false}),compactEditing=$state(false);
  let editorPixelsReady=$state(true);const style='sheets',sheetMode='grains',moveLabels=false,isSheetsStyle=()=>true;
- const itemEnginePending=false,openingState={busy:false},stale=false,madeWith='',fingerprint=()=>'',pending=false;
+ const presentationReason='',itemEnginePending=false,openingState={busy:false},stale=false,madeWith='',fingerprint=()=>'',pending=false;
  ${code}
  return {get key(){return viewportKey},get mode(){return printMode},get ready(){return viewportReady},get blocked(){return exportBlocked},fitted,
  pixels(value){editorPixelsReady=value;},mode(value){editMode=value!=='automatic';editor.arrange=value==='arrange';compactEditing=value==='items';},fold(){app.layout.printCollapsed=!app.layout.printCollapsed;},paper(){result={paper_mm:[210,297]};}};

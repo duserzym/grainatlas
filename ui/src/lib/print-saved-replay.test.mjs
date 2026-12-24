@@ -10,6 +10,7 @@ const {PrintOpening}=await import('./print-opening.ts');
 const {PrintJobs}=await import('./core/print-jobs.ts');
 const {defaultPrintSheet,printFileParams}=await import('./print-defaults.ts');
 const {makePrintEdits,readPrintEdits,StripHistory}=await import('./strip-edit.ts');
+const {presentedPrintEdits,presentedPrintPlan,printPresentationParams,printPresentationReason,printCutMatches}=await import('./print-presentation.ts');
 const {spotDisplay,readLabelOptions}=await import('./print-labels.ts');
 const {readItems}=await import('./page-items/model.ts');
 const {printProject,printProjectJson}=await import('./print-project.ts');
@@ -27,7 +28,7 @@ const harness=ts.transpileModule(`
  export function opening(app,core,warm=null,previous=null) {
   const Date=class extends globalThis.Date {constructor(){super('2026-12-23T12:00:00.000Z');}};
   const $state={snapshot:v=>v},sheet=printFileParams(defaultPrintSheet(app.project),app.project.package.name);
-  const stale=false,params={},spotText='15,20,25,30,35,50',style='sheets',sheetMode='grains',stitchedIds=[],destroyed=false;
+  const presentationReason='',itemEnginePending=false,stale=false,params={},spotText='15,20,25,30,35,50',style='sheets',sheetMode='grains',stitchedIds=[],destroyed=false;
   const fingerprint=()=> 'accepted',controls=()=>({}),geometryKey=()=> 'geometry';
   const opening=new PrintOpening(),history=new StripHistory(),printUiWork={plans:0,installedPages:0};
   const printAhead=()=>({join:async()=>null}),takeWarmOpening=async()=>warm,preparationKey=()=>'',publishedPrintTones=()=>app.tone,preparePublishedPrintTones=async()=>{};
@@ -39,7 +40,7 @@ const harness=ts.transpileModule(`
   return {run:generateSheets,history,get result(){return result;},get base(){return automaticPlan;},get error(){return opening.error;},get drops(){return savedDrops;}};
  }
 `,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText;
-const createOpening=new Function('PrintOpening','StripHistory','defaultPrintSheet','printFileParams','readPrintEdits','spotDisplay','readItems','printProjectJson',harness.replace('export function opening','function opening')+'\nreturn opening;')(PrintOpening,StripHistory,defaultPrintSheet,printFileParams,readPrintEdits,spotDisplay,readItems,printProjectJson);
+const createOpening=new Function('PrintOpening','StripHistory','defaultPrintSheet','printFileParams','readPrintEdits','spotDisplay','readItems','printProjectJson','presentedPrintEdits','presentedPrintPlan','printPresentationParams','printPresentationReason','printCutMatches',harness.replace('export function opening','function opening')+'\nreturn opening;')(PrintOpening,StripHistory,defaultPrintSheet,printFileParams,readPrintEdits,spotDisplay,readItems,printProjectJson,presentedPrintEdits,presentedPrintPlan,printPresentationParams,printPresentationReason,printCutMatches);
 const worker=readFileSync(new URL('./core/worker.ts',import.meta.url),'utf8');
 const operation=(name,session)=>{const line=worker.split('\n').find(line=>line.startsWith(`  ${name}:`));return new Function('s','printGrains','printJson',`return (${line.trim().slice(name.length+2).replace(/,$/,'')});`)(()=>session,{map:JSON.stringify},new PrintRequestJson());};
 function engine(project,pixels) {
@@ -76,7 +77,7 @@ async function savedFixture() {
 }
 const warmSource=readFileSync(new URL('../components/PrintAhead.svelte',import.meta.url),'utf8');
 const warmCode=section(warmSource,'        const p={','        const preview=');
-const prepareWarm=new Function('core','params','grains','preparedTone','state','spotDisplay','readPrintEdits',`return (async()=>{const $state={snapshot:v=>v},signal=new AbortController().signal;${warmCode}\nreturn {core,base,result,screen:{release(){}}};})();`);
+const prepareWarm=new Function('core','params','grains','preparedTone','state','spotDisplay','readPrintEdits','presentedPrintEdits','presentedPrintPlan',`return (async()=>{const $state={snapshot:v=>v},signal=new AbortController().signal;${warmCode}\nreturn {core,base,result,screen:{release(){}}};})();`);
 async function capture(h,r) {
  const screens=[];for(let page=0;page<r.pages.length;page++)screens.push(new TextDecoder().decode(h.session.print_task(r.job_id,'screen',page)));
  for(let page=0;page<r.pages.length;page++)h.session.print_task(r.job_id,'quality',page);
@@ -92,7 +93,7 @@ for(const scenario of ['warm minute change','reopen','tone change','template cha
  const app={project,core:Promise.resolve(h.core),spots:ui.spots,printLabels:readLabelOptions(ui),grains:ui.grains,tone:ui.tone,readOnly:false,busy:false,dirty:false,pkg:null};
  try {
   const params=printFileParams(defaultPrintSheet(project),project.package.name);
-  const warm=scenario==='warm minute change'?await prepareWarm(h.core,params,ui.grains,ui.tone,app,spotDisplay,readPrintEdits):null;
+  const warm=scenario==='warm minute change'?await prepareWarm(h.core,params,ui.grains,ui.tone,app,spotDisplay,readPrintEdits,presentedPrintEdits,presentedPrintPlan):null;
   if(warm){warm.result.plan.params.printed='2000-01-01 00:00 UTC';warm.base={...warm.base,params:{...warm.base.params,printed:'2000-01-01 00:00 UTC'}};}
   const current=createOpening(app,h.core,warm,['tone change','template change'].includes(scenario)?f.base:null);
   await current.run();assert.equal(current.error,'');assert.ok(current.result);
@@ -161,7 +162,7 @@ test('real wasm minute boundary makes one retime and no second plan, including a
  const h=engine(f.project,f.pixels),ui=f.project.grainatlas_ui;
  const app={project:f.project,core:Promise.resolve(h.core),spots:ui.spots,printLabels:readLabelOptions(ui),grains:ui.grains,tone:ui.tone,readOnly:false,busy:false,dirty:false};
  try{
-  const warm=await prepareWarm(h.core,printFileParams(defaultPrintSheet(f.project),'Invented'),ui.grains,ui.tone,app,spotDisplay,readPrintEdits);
+  const warm=await prepareWarm(h.core,printFileParams(defaultPrintSheet(f.project),'Invented'),ui.grains,ui.tone,app,spotDisplay,readPrintEdits,presentedPrintEdits,presentedPrintPlan);
   warm.base.params.printed='2026-12-23 11:59 UTC';warm.result.plan.params.printed=warm.base.params.printed;
   const before=JSON.stringify(app.project),current=createOpening(app,h.core,warm);
   await Promise.all([current.run(),current.run()]);await current.run();

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {presentedPrintEdits,presentedPrintPlan,printPresentationParams,printPresentationReason,printCutMatches} from '../lib/print-presentation';
   import {idlePrintNotices} from '../lib/print-notices';
   import {idlePrintNeighbours} from '../lib/print-neighbours';
   import {PrintPageFrame} from '../lib/print-page-frame';
@@ -49,7 +50,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import PanZoom from '../lib/canvas/PanZoom.svelte';
   import SpotLabelOverlay from '../components/SpotLabelOverlay.svelte';
-  import { isSheetsStyle, pinLabel, spotDisplay, sheetGeometryControls, parseLabelSize } from '../lib/print-labels';
+  import { isSheetsStyle, pinLabel, sheetGeometryControls, parseLabelSize } from '../lib/print-labels';
   import type { SpotLabelReport } from '../lib/core/types';
 
   import PickListImport from '../components/PickListImport.svelte';
@@ -136,27 +137,23 @@
     if (destroyed || app.busy || editorPending || refreshPending || !result || !isSheetsStyle(style)) return;
     if (sheetMode === 'whole') { await generateSheets(); return; }
     if (!automaticPlan || geometryKey() !== renderedGeometry) return;
+    if (style === 'sheets' && !printCutMatches(automaticPlan, sheet, app.project?.print_items)) { await generateSheets(); return; }
     const token = ++displayRequest, key = displayKey(), c = controls();
     const generationKey = fingerprint(c);
     displayFailure = '';
     refreshPending = true;
     try {
-      const base = spotDisplay(automaticPlan, style === 'spots' || !!automaticPlan.params.template && sheet.spots !== 'none', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
-      const core = await app.core;
       const details = $state.snapshot(app.project?.sample_metadata ?? {});
-      if (app.project && JSON.stringify(base.meta.sample_metadata ?? {}) !== JSON.stringify(details)) {
+      const base = presentedPrintPlan(automaticPlan, $state.snapshot(sheet), style, $state.snapshot(app.project?.print_items), $state.snapshot(app.spots), $state.snapshot(app.printLabels), details);
+      const core = await app.core;
+      if (app.project && JSON.stringify(sheets?.plan.meta.sample_metadata ?? automaticPlan.meta.sample_metadata ?? {}) !== JSON.stringify(details)) {
         await core.loadProject(printProjectJson(app.project,app.spots,app.printLabels,value=>$state.snapshot(value)));
-        base.meta = { ...base.meta, sample_metadata: details };
       }
-      const rawDesign=$state.snapshot(app.project?.print_items);
-      const design=readItems(rawDesign);
-      base.params={...base.params,spots:sheet.spots,spot_names:sheet.spot_names,grain_labels:sheet.grain_labels,print_items:rawDesign,...(design?.template?{template:design.template}:{})};
-      if (style === 'spots') { delete base.params.template; delete base.params.print_items; base.params.planner_version = 2; base.params.grain_labels = true; }
       const stored = readPrintEdits(app.project?.print_sheets);
       const input = history.count ? makePrintEdits(base, $state.snapshot(history.edits), sheets?.plan ?? base, stored?.anchors, stored?.version === 3) : [];
-      const r = await core.printPlanRender(base, input, app.grains, $state.snapshot(publishedPrintTones(app)), pageIdx);
+      const r = await core.printPlanRender(base, presentedPrintEdits(base,input,app.project?.print_items), app.grains, $state.snapshot(publishedPrintTones(app)), pageIdx);
       if (destroyed || token !== displayRequest || key !== displayKey()) { if(r.job_id) await core.printTask(r.job_id,'cancel').catch(()=>{}); return; }
-      automaticPlan = base; showSheets(r,core); madeControls = c; madeWith = generationKey; renderedDisplay = key;
+      showSheets(r,core); madeControls = c; madeWith = generationKey; renderedDisplay = key;
     } catch (error) { displayFailure = key; app.error = String(error); }
     finally { await tick(); if (!destroyed) refreshPending = false; }
   }
@@ -275,6 +272,7 @@
   let thumbnailRetry = $state(0);
   let history = $state.raw(new StripHistory());
   let automaticPlan = $state.raw<SheetPlan | null>(null);
+  const presentedAutomaticPlan = $derived(automaticPlan ? presentedPrintPlan(automaticPlan, sheet, style, app.project?.print_items, app.spots, app.printLabels, app.project?.sample_metadata ?? {}) : null);
   let editMode = $state(false);
   let modeTouched=false;
   const savedEditMode=savedPrint?.version===2 || savedPrint?.version===3;
@@ -362,7 +360,7 @@
       if(closed)return;
       releaseOracle=installPrintPageOracle(()=>{
         if(!sheets || !automaticPlan || !app.project || !isSheetsStyle(style))throw Error('No current print sheet to verify');
-        return $state.snapshot({project:printProject(app.project,app.spots,app.printLabels),automaticPlan,style:style as 'sheets'|'spots',grains:app.grains,tone:publishedPrintTones(app),page:pageIdx});
+        return $state.snapshot({project:printProject(app.project,app.spots,app.printLabels),automaticPlan,shownPlan:sheets.plan,controls:sheet,style:style as 'sheets'|'spots',grains:app.grains,tone:publishedPrintTones(app),page:pageIdx});
       });
     });
     onDestroy(()=>{closed=true;releaseOracle?.();});
@@ -388,10 +386,11 @@
     watchQuality();
   }
   function cancelQuality() { qualityCancelled = true; quality?.stop(); qualityRevision++; }
-  const itemEnginePending = $derived(app.project?.print_items !== undefined && !!sheets && !('items' in sheets));
-  const exportBlocked = $derived(!viewportReady || itemEnginePending || openingState.busy || !!app.busy || stale || (!!madeWith && fingerprint() !== madeWith) || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
+  const itemEnginePending = $derived(style === 'sheets' && !!sheets && !!(sheet.template || app.project?.print_items !== undefined) && !('items' in sheets));
+  const presentationReason = $derived(sheets && isSheetsStyle(style) && sheetMode === 'grains' ? printPresentationReason(sheets.plan, sheet, style, app.project?.print_items) : '');
+  const exportBlocked = $derived(!!presentationReason || !viewportReady || itemEnginePending || openingState.busy || !!app.busy || stale || (!!madeWith && fingerprint() !== madeWith) || pending || !!sheets?.problems?.some(p => String(p.kind) !== 'unplaced'));
   const unplacedCount = $derived(sheets?.plan.unplaced?.length ?? 0);
-  const exportReason = $derived(!viewportReady ? (wantsStripEditing ? 'Wait for the strip preview' : 'Wait for the print preview') : openingState.busy ? 'Preparing print sheets' : itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : '');
+  const exportReason = $derived(presentationReason || (!viewportReady ? (wantsStripEditing ? 'Wait for the strip preview' : 'Wait for the print preview') : openingState.busy ? 'Preparing print sheets' : itemEnginePending ? 'Page design needs the updated print engine' : app.busy ? app.busy.label : stale ? 'Inputs changed; make sheets again' : pending ? 'Wait for the strip preview' : exportBlocked ? 'Fix strip problems before export' : unplacedCount ? `${unplacedCount} unplaced grains will not be printed` : ''));
   function controls(): PrintControls {
     return $state.snapshot({ params, sheet, style, sheetMode, orientation, wholeScale, grid, wholeArea, spotText, pick, spotLabels: app.printLabels });
   }
@@ -705,7 +704,7 @@
   async function generateSheets() {
     if (opening.busy) { if(opening.attempted!==fingerprint())regenerateRequested = true; return; }
     if (app.busy) return;
-    if (result && madeWith === fingerprint() && !stale) {
+    if (result && madeWith === fingerprint() && !stale && !presentationReason && !itemEnginePending) {
       if (screen?.stopped || screen?.error) screenRetry++;
       return;
     }
@@ -733,13 +732,7 @@
         stage('Loading print settings');
         const core = await job.wait(session); engine=core; check();releasePriority=core.prioritizePrint?.();timing.step('session');
         check();
-        const p = $state.snapshot(sheet) as SheetParams;
-        if (app.project?.print_items !== undefined) {
-          p.print_items = $state.snapshot(app.project.print_items);
-          const value = readItems(p.print_items);
-          if (value?.template) p.template=value.template;
-        }
-        if (style === 'spots') { delete p.template; delete p.print_items; p.planner_version = 2; p.grain_labels = true; }
+        const p = printPresentationParams($state.snapshot(sheet), style, $state.snapshot(app.project?.print_items));
         const name = app.pkg?.name ?? app.project?.package.name ?? 'grainatlas';
         p.spot_sizes_um = spotText.split(/[,\s]+/).map(Number).filter((v) => v > 0);
         const projectFile = app.projectPath?.path.split(/[/\\]/).pop() ?? `${name}.grainatlas`;
@@ -774,7 +767,9 @@
         // cut instead of planning again, with the same timestamp as main.
         if(warmed && warmed.result.plan.params.printed!==p.printed) {
           const previous=warmed;
-          const retimed=await tracked(core.printPlanRender({...previous.base,params:{...previous.base.params,printed:p.printed}},stored ?? [],app.grains,tones,0));
+          const retimedBase={...previous.base,params:{...previous.base.params,printed:p.printed}};
+          const retimedPlan=presentedPrintPlan(retimedBase,p,style,p.print_items,$state.snapshot(app.spots),$state.snapshot(app.printLabels),$state.snapshot(app.project?.sample_metadata ?? {}));
+          const retimed=await tracked(core.printPlanRender(retimedPlan,presentedPrintEdits(retimedPlan,stored ?? [],app.project?.print_items),app.grains,tones,0));
           previous.screen.release();warmedScreen=null;
           if(previous.result.job_id) {void core.printTask(previous.result.job_id,'cancel').catch(()=>{});jobs.delete(previous.result.job_id);}
           warmed={...previous,base:{...previous.base,params:{...previous.base.params,printed:p.printed}},result:retimed};
@@ -791,18 +786,19 @@
         if(!warmed)printUiWork.plans++;
         const request: Promise<WholeResult | SheetResult> = warmed ? Promise.resolve(warmed.result) : sheetMode === 'whole'
           ? core.printWhole({ ...wholePrintOptions(p, { areaId: wholeArea, orientation, scale: wholeScale, grid }), ...(style === 'spots' ? { print_spots: $state.snapshot(app.spots), print_labels: $state.snapshot(app.printLabels), print_grains: $state.snapshot(app.grains[wholeArea] ?? []) } : {}) }, tones)
-          : stored?.edits.length && previousPlan && p.template
-            ? core.printPlanRender({...$state.snapshot(previousPlan),params:{...p},print_spots:$state.snapshot(app.spots)}, [], app.grains, tones, 0)
+          : previousPlan && p.template && printCutMatches(previousPlan,p,app.project?.print_items) && (stored?.edits.length || generationGeometry === renderedGeometry)
+            ? core.printPlanRender(presentedPrintPlan({...$state.snapshot(previousPlan),params:{...previousPlan.params,...p}},p,style,p.print_items,$state.snapshot(app.spots),$state.snapshot(app.printLabels),$state.snapshot(app.project?.sample_metadata ?? {})), [], app.grains, tones, 0)
             : prepared ? core.printPlanRender({...prepared,params:p,meta:preparedMeta!}, [], app.grains,tones, 0)
             : core.printSheets(p, app.grains, tones, undefined, 0);
         const r = await tracked(request); check();timing.step('engine-reply');
         if (!r) return;
         if ('ownership' in r) {
-          r.plan = spotDisplay(r.plan, style === 'spots' || !!p.template && p.spots !== 'none', $state.snapshot(app.spots), $state.snapshot(app.printLabels));
+          const accepted = warmed?.base ?? r.plan;
+          const presented = presentedPrintPlan(accepted,p,style,p.print_items,$state.snapshot(app.spots),$state.snapshot(app.printLabels),$state.snapshot(app.project?.sample_metadata ?? {}));
           app.ownership = r.ownership;
           whole = null;
           const replayed = !warmed && (stored?.edits.length || style === 'spots')
-            ? await tracked(core.printPlanRender($state.snapshot(r.plan) as SheetPlan, (stored ?? []) as Parameters<typeof core.printPlanRender>[1], app.grains, tones, 0))
+            ? await tracked(core.printPlanRender($state.snapshot(presented) as SheetPlan, presentedPrintEdits(presented,stored ?? [],app.project?.print_items), app.grains, tones, 0))
             : r;
           if (replayed !== r && r.job_id) { await core.printTask(r.job_id,'cancel').catch(()=>{}); jobs.delete(r.job_id); }
           check();
@@ -813,7 +809,7 @@
           if (replayed?.dropped?.length) history.rebase(replayed.dropped.map(d => d.index));
           savedDrops = replayed.dropped ?? [];
           refusedDrops = [];
-          automaticPlan = warmed?.base ?? r.plan;
+          automaticPlan = accepted;
           showSheets({ ...replayed, dropped: [] },core);
           if(replayed.job_id) jobs.delete(replayed.job_id);
         } else {
@@ -1254,7 +1250,7 @@
     <div class="preview-paper">
     {#if sheets && automaticPlan && editorControls && isSheetsStyle(style) && sheetMode === 'grains'}
 
-        <StripEditor {viewportKey} onfit={fitted} {pageFrame} {screen} placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => editorPending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
+        <StripEditor {viewportKey} onfit={fitted} {pageFrame} {screen} placement={compactEditing} bind:this={stripEditor} onautomatic={()=>{sheet.planner_version=3;if(editor.arrange){editor.arrange=false;editMode=false;}}} base={presentedAutomaticPlan ?? automaticPlan} result={displaySheets ?? sheets} {urls} controls={editorControls} {history} bind:editorState={editor} storedDropped={savedDrops.length} bind:page={pageIdx} enabled={editMode && !moveLabels && !app.readOnly && editorPixelsReady} onresult={showSheets} onpending={v => editorPending = v} onchange={storeHistory} onrestored={historyRendered} onrefused={refusedDrop} />
 
     {/if}
     {#if result && visibleUrl && !stripEditing}

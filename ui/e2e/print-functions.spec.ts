@@ -280,3 +280,31 @@ test('arrange transforms, selection, alignment and automatic packing retain shar
   await action(page,'Auto-arrange',()=>page.getByTestId('arrange-toolbar').getByRole('button',{name:'Auto-arrange',exact:true}).click());
   await finishObservation(page,testInfo);
 });
+
+test('sheets → spots → sheets and Make retain header, spots and safe PDF readiness',async({page,context},testInfo)=>{
+ test.setTimeout(180_000);await openObserved(page,context);
+ const primitives=()=>page.getByTestId('page').evaluate(el=>{
+  const root=el.shadowRoot??el;
+  return {circles:root.querySelectorAll('circle').length,text:[...root.querySelectorAll('text')].map(t=>t.textContent),header:root.querySelector('[data-page-item="fact.total.value"]')?.textContent??''};
+ });
+ const before=await primitives();expect(before.circles).toBeGreaterThan(1);expect(before.text.length).toBeGreaterThan(6);expect(before.header).not.toBe('');
+ await expect(page.getByTestId('export-pdf')).toBeEnabled();
+ for(let n=0;n<2;n++) {
+  await action(page,'Grains with spots',()=>page.getByTestId('style-spots').click());
+  await action(page,'Return to print sheets',()=>page.getByTestId('style-sheets').click());
+  expect(await primitives()).toEqual(before);await expect(page.getByTestId('export-pdf')).toBeEnabled();
+  await action(page,'Make returned print sheets',()=>page.getByTestId('sheets').click());
+  expect(await primitives()).toEqual(before);await expect(page.getByTestId('export-pdf')).toBeEnabled();
+ }
+ await action(page,'Second page',()=>page.getByTestId('next-page').click());const second=await primitives();
+ await action(page,'Second page spots',()=>page.getByTestId('style-spots').click());
+ await action(page,'Second page sheets',()=>page.getByTestId('style-sheets').click());expect(await primitives()).toEqual(second);
+ await finishObservation(page,testInfo);
+ // Canvas intentionally has no print page; finish its frame observation first.
+ await action(page,'Spots before cached return',()=>page.getByTestId('style-spots').click());
+ const nav=page.getByRole('navigation',{name:'Screens'});
+ await nav.getByRole('button',{name:'Canvas',exact:true}).click();
+ await nav.getByRole('button',{name:'Print Layout',exact:true}).click();await settled(page);
+ await action(page,'Cached return to sheets',()=>page.getByTestId('style-sheets').click());
+ expect(await primitives()).toEqual(second);await expect(page.getByTestId('export-pdf')).toBeEnabled();
+});
