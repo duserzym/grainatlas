@@ -1,3 +1,5 @@
+import {snapshotPrintEdit,editText} from './core/print-edit-snapshot.ts';
+export {snapshotPrintEdit} from './core/print-edit-snapshot.ts';
 import { transportSnapshot } from './core/transport.ts';
 import type { Grain, PrintEdits, Project, SheetBand, SheetPlan, SheetRect, SheetStrip, StripEdit, StripKey } from './core/types.ts';
 import { keepProjectPrint } from './project-print.ts';
@@ -199,8 +201,8 @@ export class StripHistory {
   past: StripEdit[][] = [];
   get count() { return this.edits.length; }
   load(edits: StripEdit[]) {
-    if (JSON.stringify(this.edits) === JSON.stringify(edits)) return;
-    this.edits = transportSnapshot(edits); this.past = []; this.future = [];
+    if (this.edits.length===edits.length && this.edits.every((e,i)=>e===edits[i] || editText(e)===editText(edits[i]))) return;
+    this.edits = edits.map(snapshotPrintEdit); this.past = []; this.future = [];
   }
   push(edit: StripEdit) { this.past.push(this.edits); this.edits = [...this.edits, edit]; this.future = []; }
   undo() { const next = this.past.pop(); if (next) { this.future.push(this.edits); this.edits = next; } }
@@ -251,7 +253,8 @@ export function makePrintEdits(plan: SheetPlan, edits: StripEdit[], current: She
   // structuredClone cannot copy (notably the anchors from the previous save).
   // Geometry is an immutable engine result. Share it through history and recipes;
   // JSON normalization of the small editable envelope keeps the saved bytes exact.
-  const recipe = JSON.parse(JSON.stringify({ ...(version ? { version } : {}), params: plan.params, um_per_mm: plan.um_per_mm, edits, anchors }));
+  const recipe = JSON.parse(JSON.stringify({ ...(version ? { version } : {}), params: plan.params, um_per_mm: plan.um_per_mm, edits: [], anchors }));
+  recipe.edits = edits.map(snapshotPrintEdit);
   if (version === 3 && edits.length) recipe.base_plan = current.edit_base ?? plan.edit_base ?? plan;
   return recipe;
 }

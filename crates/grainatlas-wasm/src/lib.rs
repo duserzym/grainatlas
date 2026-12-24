@@ -427,3 +427,9 @@ pub fn print_crop_pixels(plan:&str,pixels:&[u8])->Result<Vec<u8>,JsError> {
 pub fn print_crop_pictures(w:usize,h:usize,pixels:&[u8],rect:&str,grains:&str)->Result<Vec<u8>,JsError> {
     grainatlas_core::layout::screen_crop::pictures(w,h,pixels,serde_json::from_str(rect).map_err(err)?,&serde_json::from_str::<Vec<grainatlas_core::segment::Grain>>(grains).map_err(err)?).map_err(err)
 }
+
+/// Optional phase measurements for the offline invented-mount benchmark.
+#[wasm_bindgen]
+pub fn print_work_timings(enabled:bool)->String {
+    serde_json::to_string(&grainatlas_core::layout::print_work::profile(if enabled {Some(now_ms)} else {None})).expect("print timings")
+}

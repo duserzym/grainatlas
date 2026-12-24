@@ -199,7 +199,7 @@ export class PrintScreen {
   }
   fail(error:unknown) {if(!this.disposed && !isCancellation(error)){this.error=error instanceof Error?error.message:String(error);this.notify();}}
   waitingForZoom(waiting:boolean) {
-    const label='Preparing sharper preview…',next=waiting?label:this.stage===label?'':this.stage;
+    const label='Loading more detail…',next=waiting?label:this.stage===label?'':this.stage;
     if(!this.disposed && this.stage!==next){this.stage=next;this.notify();}
   }
   updateItems(result: SheetResult) {
@@ -440,7 +440,7 @@ export class PrintScreen {
     const cached = this.sheets.get(page);
     if (cached && this.resolved(cached.svg)!==undefined) { this.stage=''; update(cached); if(hadStatus)this.notify(); return; }
     const release=this.core.prioritizePrint?.();
-    const timer = setTimeout(()=>{if(current()){this.stage=this.crops && !this.sharpReady(page) ? 'Waiting for mount images…' : `Preparing sheet ${page+1} of ${total}`;this.notify();}},150);
+    const timer = setTimeout(()=>{if(current()){this.stage=this.crops && !this.sharpReady(page) ? 'Loading mount images…' : `Preparing sheet ${page+1} of ${total}`;this.notify();}},150);
     try {
       const value=await this.loadPage(svg,page);
       if(current())update(value);

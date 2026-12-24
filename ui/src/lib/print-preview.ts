@@ -11,7 +11,7 @@ export function printPreview(v: PreviewInput): PreviewNotice | null {
   const sheets=(v.style==='sheets'||v.style==='spots')&&v.mode==='grains';
   const whole=(v.style==='sheets'||v.style==='spots')&&v.mode==='whole';
   if(v.loading) return {id:'print-loading',message:'Loading project…',quiet:true};
-  if(v.pixels) return {id:'print-loading',message:v.pixelsError?'Mount images stopped loading.':'Waiting for mount images…',quiet:true};
+  if(v.pixels) return {id:'print-loading',message:v.pixelsError?'Mount images stopped loading.':'Loading mount images…',quiet:true};
   if(whole && v.opening.busy) return {id:'print-opening',message:v.opening.stage,action:'stop-opening',label:'Cancel'};
   if(whole && v.opening.error) return {id:'print-opening-error',message:v.opening.error,action:'retry-opening',label:'Try again',alert:true};
   if(whole && v.opening.stopped) return {id:'print-stopped',message:'Sheet preview paused.',action:'retry-opening',label:'Resume preview'};
@@ -21,13 +21,13 @@ export function printPreview(v: PreviewInput): PreviewNotice | null {
   }
   if(!v.hasGrains) return {id:'print-no-grains',message:'No grains found yet. Open Area to find grains, or choose Whole area.'};
   if(!v.imagesReady && v.missingAreas) return {id:'print-loading',message:'Stitch all grain areas before making print sheets.'};
-  if(!v.imagesReady) return {id:'print-loading',message:'Waiting for mount images…',quiet:true};
+  if(!v.imagesReady) return {id:'print-loading',message:'Loading mount images…',quiet:true};
   if(v.opening.busy) return {id:'print-opening',message:v.opening.stage,action:'stop-opening',label:'Cancel'};
   if(v.opening.error) return {id:'print-opening-error',message:v.opening.error,action:'retry-opening',label:'Try again',alert:true};
   if(v.opening.stopped) return {id:'print-stopped',message:'Sheet preview paused.',action:'retry-opening',label:'Resume preview'};
   if(v.result && v.screen?.error) return {id:'print-opening-error',message:v.screen.error,action:'retry-screen',label:'Try again',alert:true};
   if(v.result && v.screen?.stopped) return {id:'print-preview-stopped',message:'Sheet preview paused.',action:'retry-screen',label:'Resume preview'};
-  if(v.result && v.screen?.stage) return {id:v.screen.stage==='Waiting for mount images…'?'print-loading':'print-screen-progress',message:v.screen.stage,action:'stop-screen',label:'Cancel'};
+  if(v.result && v.screen?.stage) return {id:v.screen.stage==='Loading mount images…'?'print-loading':'print-screen-progress',message:v.screen.stage,action:'stop-screen',label:'Cancel'};
   if(!v.result) return {id:'print-empty',message:v.readOnly?'Preview print sheets for this read-only project.':'Ready to make print sheets.',action:'retry-opening',label:'Make print sheets'};
   return null;
 }

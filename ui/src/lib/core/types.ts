@@ -600,7 +600,7 @@ export interface Finding {
 
 /** Resident core image buffers; pyramid excludes the shared base level. */
 export interface AreaMemory { base: number; source: number; pyramid: number; linear: number; coverage: number; work: number; small: number; total: number }
-export interface MemoryReport { areas: Record<string, AreaMemory>; total: number; budget: number; wasmBytes?: number }
+export interface MemoryReport { areas: Record<string, AreaMemory>; total: number; budget: number; print_replay?: number; print_replay_budget?: number; wasmBytes?: number }
 
 export interface AreaImageEdits {
   crop?: { kind: 'rect' | 'polygon'; points_um: [number, number][] };

@@ -1,3 +1,4 @@
+import {isPrintEditSnapshot} from './core/print-edit-snapshot.ts';
 import type { Project } from './core/types.ts';
 
 /** Project-level print presentation, independent of registered elements and pixels.
@@ -28,7 +29,9 @@ export function projectPrintRecipe(project: Project, previous?: PrintRecipe): Pr
     // A v3 base is an immutable engine result, shared with undo. Copy the small
     // envelope; serialization still owns the exact JSON boundary.
     const {base_plan,...small}=sheets;
-    const value=copyPrintJson({...recipe,print_sheets:small});
+    const edits=Array.isArray(small.edits) && small.edits.every(isPrintEditSnapshot) ? small.edits : undefined;
+    const value=copyPrintJson({...recipe,print_sheets:edits?{...small,edits:[]}:small});
+    if(edits)(value.print_sheets as Record<string,unknown>).edits=edits.slice();
     value.print_sheets=Object.freeze({...value.print_sheets!,base_plan});return value;
   }
   return copyPrintJson(recipe);

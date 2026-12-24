@@ -505,7 +505,7 @@
       }
       errors.delete(index);thumbnailError=errors.size ? `Could not load page thumbnails: ${[...errors].map(i=>i+1).join(', ')}.` : '';
     },url=>URL.revokeObjectURL(url),(index,error)=>{
-      errors.add(index);thumbnailError=`Could not load page thumbnail ${index+1}: ${error instanceof Error ? error.message : String(error)}. Reopen Edit layout to retry.`;
+      errors.add(index);thumbnailError=`Could not load page thumbnail ${index+1}: ${error instanceof Error ? error.message : String(error)}.`;
     },()=>new Promise(resolve=>{
       if('requestIdleCallback' in window)window.requestIdleCallback(()=>resolve(),{timeout:250});
       else setTimeout(resolve,32);
@@ -1246,7 +1246,7 @@
   <section class="preview" data-testid="layout-view" data-print-mode={printMode} data-print-ready={viewportReady && !pending && !openingState.busy} aria-busy={!viewportReady || pending || openingState.busy} bind:this={previewHost} tabindex="-1" aria-label="Print preview">
     {#if thumbnailError}<p class="glass panel preview-notice" role="alert" data-testid="print-thumbnail-error">{thumbnailError} <button onclick={()=>{thumbnailError='';thumbnailRetry++;}}>Retry thumbnails</button></p>{/if}
     {#if previewNotice}
-      <div class="glass panel preview-notice" class:quiet={previewNotice.quiet} class:floating={!!result && !!visibleUrl && !previewNotice.alert && (previewNotice.id==='print-loading' || previewNotice.id==='print-opening')} data-ui role={previewNotice.alert ? 'alert' : previewNotice.quiet ? undefined : 'status'} data-testid={previewNotice.id}>
+      <div class="glass panel preview-notice" class:quiet={previewNotice.quiet} class:floating={!!result && !!visibleUrl && !previewNotice.alert && ['print-loading','print-opening','print-screen-progress'].includes(previewNotice.id)} data-ui role={previewNotice.alert ? 'alert' : previewNotice.quiet ? undefined : 'status'} data-testid={previewNotice.id}>
         <p>{previewNotice.message}</p>
         {#if previewNotice.action}<button onclick={previewAction}>{previewNotice.label}</button>{/if}
       </div>
@@ -1276,7 +1276,7 @@
         <button class="icon" title="Fit (double-click)" aria-label="Fit" onclick={() => panzoom?.fitAll()}>Fit</button>
       </div>
     {/if}
-    {#if memoryLimited}<div class="preview-notice floating quiet" style:top="auto" style:bottom="0" role="status">Preview resolution limited by memory.</div>{/if}
+    {#if memoryLimited}<div class="preview-notice floating quiet" style:top="auto" style:bottom="0" role="status">Preview detail reduced to save memory. Prints and PDFs keep full detail.</div>{/if}
     </div>
   </section>
 </div>
@@ -1341,7 +1341,7 @@
   }
   .preview-notice {flex:none;align-self:stretch;margin:var(--space-2);padding:var(--space-2) var(--space-3);background:var(--panel-opaque);display:flex;align-items:center;gap:var(--space-2);}
   .preview-notice p {margin:0;flex:1;}
-  .preview-notice.quiet {font-size:var(--font-small);color:var(--muted);}
+  .preview-notice.quiet {font-size:.85em;color:var(--text-muted);}
   /* Short progress lines float over a shown page, so it does not move. */
   .preview-notice.floating {position:absolute;top:0;right:0;z-index:7;max-width:min(28rem,calc(100% - 2 * var(--space-2)));}
   .preview-paper {position:relative;flex:1;min-height:0;overflow:hidden;}

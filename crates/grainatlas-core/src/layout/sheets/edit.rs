@@ -195,31 +195,102 @@ pub fn apply_edits(plan: &SheetPlan, edits: &[StripEdit], areas: &[SheetArea], g
 fn apply_with_anchors(plan: &SheetPlan, edits: &[StripEdit], anchors: &[StripAnchor], areas: &[SheetArea], grains: &BTreeMap<String, Vec<Grain>>, modern: bool, replaying: bool) -> EditedPlan {
     apply_with_anchors_cached(plan,edits,anchors,areas,grains,modern,replaying,None)
 }
-/// One resumable checkpoint, bounded to 4 MiB by a conservative size estimate.
-#[derive(Default)]
-pub struct ReplayCache {pub(crate) source: std::sync::Arc<str>, pub(crate) skip_audit:bool, checkpoint: Option<Checkpoint>}
-#[derive(Clone)]
-struct Checkpoint {edits:Vec<StripEdit>,anchors:Vec<StripAnchor>,plan:SheetPlan,state:State,summary:EditSummary,applied:usize,dropped:Vec<DroppedEdit>}
-impl ReplayCache {
-    pub fn reset(&mut self) {self.checkpoint=None;}
-    pub fn retained_bytes(&self)->usize {self.checkpoint.as_ref().map_or(0, |v| checkpoint_bytes(&v.plan,&v.state,&v.edits))}
+/// Replay snapshots share the print cache's existing 64 MiB budget. Keep recent
+/// states and sparse recovery points; failed/branched lookups never consume them.
+pub const REPLAY_BUDGET: usize = 32 * 1024 * 1024;
+pub struct ReplayCache {
+    pub(crate) source: std::sync::Arc<str>,
+    pub(crate) skip_audit: bool,
+    checkpoints: std::collections::VecDeque<Checkpoint>,
+    bytes: usize,
+    budget: usize,
 }
-fn checkpoint_bytes(plan:&SheetPlan,state:&State,edits:&[StripEdit])->usize {
-    // Includes string capacities, trees, state maps and both plan snapshots.
-    (serde_json::to_vec(plan).map_or(usize::MAX/8,|v|v.len())+serde_json::to_vec(state.baseline.as_ref()).map_or(usize::MAX/8,|v|v.len()))*3
-        +state.samples.len()*256+state.original.len()*512+edits.len()*1024
+impl Default for ReplayCache {
+    fn default()->Self {Self {source:Default::default(),skip_audit:false,checkpoints:Default::default(),bytes:0,budget:4*1024*1024}}
+}
+#[derive(Clone)]
+struct Checkpoint {edits:Vec<StripEdit>,anchors:Vec<StripAnchor>,plan:SheetPlan,state:State,summary:EditSummary,applied:usize,dropped:Vec<DroppedEdit>,bytes:usize}
+impl ReplayCache {
+    pub(crate) fn use_print_budget(&mut self) {self.budget=REPLAY_BUDGET;}
+    pub fn reset(&mut self) {self.checkpoints.clear();self.bytes=0;}
+    pub fn retained_bytes(&self)->usize {self.bytes}
+    fn retain(&mut self, mut checkpoint:Checkpoint) {
+        checkpoint.bytes=checkpoint_bytes(&checkpoint);
+        if checkpoint.bytes>self.budget {return;}
+        // Replacing a prefix must also replace its diagnostics and exact state.
+        if let Some(i)=self.checkpoints.iter().position(|c| c.edits==checkpoint.edits && c.anchors==checkpoint.anchors && c.state.baseline==checkpoint.state.baseline) {
+            self.bytes-=self.checkpoints.remove(i).unwrap().bytes;
+        }
+        while self.bytes+checkpoint.bytes>self.budget || self.checkpoints.len()>=8 {
+            self.bytes-=self.checkpoints.pop_front().unwrap().bytes;
+        }
+        self.bytes+=checkpoint.bytes;self.checkpoints.push_back(checkpoint);
+    }
+}
+fn checkpoint_bytes(c:&Checkpoint)->usize {
+    let _timing=crate::layout::print_work::Span::new(1);
+    // Conservative allocation allowance for strings, trees and all owned plan
+    // snapshots. Charge the shared baseline in each checkpoint as an upper bound.
+    // Count actual variable-size edits/anchors, rather than a per-edit guess.
+    crate::layout::print_work::plan_encode();
+    let plan=serde_json::to_vec(&c.plan).map_or(usize::MAX/16,|v|v.len());
+    crate::layout::print_work::plan_encode();
+    let base=serde_json::to_vec(c.state.baseline.as_ref()).map_or(usize::MAX/16,|v|v.len());
+    let edits=c.edits.iter().map(edit_bytes).sum::<usize>()
+        +c.anchors.iter().map(|a| 256+a.key.area.len()+a.key.grains_hash.len()+a.grains.capacity()*32).sum::<usize>()
+        +c.dropped.iter().map(|d|128+d.reason.len()).sum::<usize>();
+    (plan+base+edits)*3+state_bytes(&c.state)
+}
+fn key_bytes(k:&StripKey)->usize {128+k.area.capacity()+k.grains_hash.capacity()}
+fn band_bytes(b:&SheetBand)->usize {
+    512+key_bytes(&b.key)+b.item_id.as_ref().map_or(0,String::capacity)+b.grains.capacity()*32
+        +b.cuts.capacity()*32+b.cut_sources.iter().map(|s|64+s.capacity()).sum::<usize>()
+        +b.repeated_um.as_ref().map_or(0,|v|v.capacity()*32)
+}
+fn state_bytes(s:&State)->usize {
+    s.samples.iter().map(|((area,_),sample)|256+area.capacity()+sample.capacity()).sum::<usize>()
+        +s.original.iter().map(|(k,v)|key_bytes(k)+128+v.capacity()*32).sum::<usize>()
+        +s.touched.iter().chain(s.edited.iter()).map(key_bytes).sum::<usize>()
+        +s.splits.iter().map(|r|512+key_bytes(&r.strip_key)+r.children.iter().map(key_bytes).sum::<usize>()
+            +band_bytes(&r.parent)+r.offsets.iter().map(|(k,_)|key_bytes(k)+32).sum::<usize>()).sum::<usize>()
+        +s.scales.keys().chain(s.order.iter()).map(|v|128+v.capacity()).sum::<usize>()
+        +s.counters.keys().map(|(a,b)|256+a.capacity()+b.capacity()).sum::<usize>()
+        +s.reasons.iter().map(|((a,_),v)|256+a.capacity()+v.capacity()).sum::<usize>()
+}
+fn edit_bytes(e:&StripEdit)->usize {
+    1024+match e {
+        StripEdit::Label{strip,text}=>key_bytes(strip)+text.capacity(),
+        StripEdit::Move{strip,..}|StripEdit::Separate{strip}|StripEdit::Hide{strip}|StripEdit::Show{strip}|StripEdit::Place{strip,..}=>key_bytes(strip),
+        StripEdit::Crop{band,..}|StripEdit::Split{band,..}=>key_bytes(band),
+        StripEdit::Join{band_a,band_b}=>key_bytes(band_a)+key_bytes(band_b),
+        StripEdit::Transform{pieces}=>pieces.iter().map(|p|256+key_bytes(&p.strip)).sum(),
+        StripEdit::AutoArrange{strips}|StripEdit::ScaleSection{strips,..}|StripEdit::Lock{target:LockTarget::Strips{strips},..}=>strips.iter().map(key_bytes).sum(),
+        StripEdit::OrderSamples{samples}=>samples.iter().map(|s|128+s.capacity()).sum(),
+        StripEdit::MoveGrains{area,grains,to}=>area.capacity()+grains.capacity()*32+match to {GrainDestination::Strip{strip}=>key_bytes(strip),_=>0},
+        StripEdit::UnplaceGrains{area,grains}=>area.capacity()+grains.capacity()*32,
+        StripEdit::ScaleSample{sample,..}=>sample.capacity(),
+        _=>0,
+    }
 }
 pub fn apply_edits_cached(plan:&SheetPlan,edits:&[StripEdit],areas:&[SheetArea],grains:&BTreeMap<String,Vec<Grain>>,cache:&mut ReplayCache)->EditedPlan {
     apply_with_anchors_cached(plan,edits,&[],areas,grains,false,false,Some(cache))
 }
 #[allow(clippy::too_many_arguments)]
 fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripAnchor],areas:&[SheetArea],grains:&BTreeMap<String,Vec<Grain>>,modern:bool,replaying:bool,mut cache:Option<&mut ReplayCache>)->EditedPlan {
+    let _timing=crate::layout::print_work::Span::new(0);
     if edits.is_empty() && cache.as_ref().is_some_and(|c|c.skip_audit) {
         return EditedPlan{plan:plan.clone(),applied:0,dropped:Vec::new(),problems:Vec::new(),left_off:plan.left_off.clone(),summary:EditSummary::default()};
     }
     let modern=modern || !plan.edited_sheets.is_empty() || !plan.unplaced.is_empty() || edits.iter().any(editor::is_new);
-    let resumed=cache.as_mut().and_then(|c|c.checkpoint.take()).filter(|c|
-        c.state.baseline.as_ref()==plan && c.anchors==anchors && c.state.replaying==replaying && c.state.modern==modern && edits.starts_with(&c.edits));
+    if let Some(cache)=&mut cache {
+        cache.checkpoints.retain(|c| c.state.baseline.as_ref()==plan && c.anchors==anchors
+            && c.state.replaying==replaying && c.state.modern==modern
+            && (edits.starts_with(&c.edits) || c.edits.starts_with(edits)));
+        cache.bytes=cache.checkpoints.iter().map(|c|c.bytes).sum();
+    }
+    let resumed=cache.as_ref().and_then(|c|c.checkpoints.iter().filter(|c|
+        c.state.baseline.as_ref()==plan && c.anchors==anchors && c.state.replaying==replaying && c.state.modern==modern && edits.starts_with(&c.edits))
+        .max_by_key(|c|c.edits.len()).cloned());
     let (mut plan,mut state,mut summary,mut applied,mut dropped,start)=if let Some(c)=resumed {
         crate::layout::print_work::replay(c.edits.len(),0);
         (c.plan,c.state,c.summary,c.applied,c.dropped,c.edits.len())
@@ -242,6 +313,11 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
         (plan,state,summary,applied,dropped,0)
     };
     for (index, saved) in edits.iter().enumerate().skip(start) {
+        if index>start && (index%32==0 || index+1==edits.len()) {
+            if let Some(cache)=&mut cache {
+                cache.retain(Checkpoint{edits:edits[..index].to_vec(),anchors:anchors.to_vec(),plan:plan.clone(),state:state.clone(),summary:summary.clone(),applied,dropped:dropped.clone(),bytes:0});
+            }
+        }
         crate::layout::print_work::replay(0,1);
         let matched;
         let edit = if anchors.is_empty() { saved } else {
@@ -294,8 +370,8 @@ fn apply_with_anchors_cached(plan:&SheetPlan,edits:&[StripEdit],anchors:&[StripA
             }
         }
     }
-    if let Some(cache)=&mut cache && checkpoint_bytes(&plan,&state,edits)<=4*1024*1024 {
-            cache.checkpoint=Some(Checkpoint{edits:edits.to_vec(),anchors:anchors.to_vec(),plan:plan.clone(),state:state.clone(),summary:summary.clone(),applied,dropped:dropped.clone()});
+    if let Some(cache)=&mut cache {
+        cache.retain(Checkpoint{edits:edits.to_vec(),anchors:anchors.to_vec(),plan:plan.clone(),state:state.clone(),summary:summary.clone(),applied,dropped:dropped.clone(),bytes:0});
     }
     // Validation uses the renderer's exact mapping and shared audit, without pixels.
     let problems=if cache.as_ref().is_some_and(|c|c.skip_audit){Vec::new()}else{render_plan_frames(&plan, areas, grains, &Ownership::default()).problems};

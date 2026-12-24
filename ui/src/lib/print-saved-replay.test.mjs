@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import {printBrowserFixture} from '../../../scripts/perf/print-browser-fixture.mjs';
+import {PrintRequestJson} from './core/print-transport.ts';
 const {PrintFrameMerge}=await import('./print-cache.ts');
 const {PrintOpening}=await import('./print-opening.ts');
 const {PrintJobs}=await import('./core/print-jobs.ts');
@@ -40,7 +41,7 @@ const harness=ts.transpileModule(`
 `,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText;
 const createOpening=new Function('PrintOpening','StripHistory','defaultPrintSheet','printFileParams','readPrintEdits','spotDisplay','readItems','printProjectJson',harness.replace('export function opening','function opening')+'\nreturn opening;')(PrintOpening,StripHistory,defaultPrintSheet,printFileParams,readPrintEdits,spotDisplay,readItems,printProjectJson);
 const worker=readFileSync(new URL('./core/worker.ts',import.meta.url),'utf8');
-const operation=(name,session)=>{const line=worker.split('\n').find(line=>line.startsWith(`  ${name}:`));return new Function('s','printGrains',`return (${line.trim().slice(name.length+2).replace(/,$/,'')});`)(()=>session,{map:JSON.stringify});};
+const operation=(name,session)=>{const line=worker.split('\n').find(line=>line.startsWith(`  ${name}:`));return new Function('s','printGrains','printJson',`return (${line.trim().slice(name.length+2).replace(/,$/,'')});`)(()=>session,{map:JSON.stringify},new PrintRequestJson());};
 function engine(project,pixels) {
  const session=new wasm.Session('Invented saved replay'),frames=new PrintFrameMerge(),jobs=new PrintJobs(),calls=[],plans=[];
  session.load_project(JSON.stringify(project));for(const a of project.areas)session.load_bundle_area(a.id,1600,2400,pixels);

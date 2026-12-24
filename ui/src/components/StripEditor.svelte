@@ -225,9 +225,9 @@
       for (const action of actions) if (action.op === 'unplace_grains') grainSelection = grainSelection.filter(g => g.area !== action.area || !action.grains.includes(g.grain));
       onresult(r); onchange(); revision++;
       if (destination !== undefined) page = Math.max(0, Math.min(destination, r.pages.length - 1));
-      if(unchanged && actions.some(a=>['transform','auto_arrange','repack'].includes(a.op))) { refuse('The pieces are already at the nearest allowed positions and sizes.'); return; }
+      if(unchanged && actions.some(a=>['transform','auto_arrange','repack'].includes(a.op))) { refuse('No change: the pieces are already as close to that as the page allows.'); return; }
       const op = actions[actions.length - 1];
-      if(op.op==='label' && (r.plan.params.planner_version ?? 0)>=2) {announce('Strip label saved for the piece list. This page design does not print strip labels.');return;}
+      if(op.op==='label' && (r.plan.params.planner_version ?? 0)>=2) {announce('Strip label saved. It is shown in the list only and is not printed on this layout.');return;}
       const emptied = emptyPages(r.plan).filter(i => !beforeEmpty.has(i));
       if (emptied.length) { announce(`Page ${emptied[0] + 1} is empty. Remove empty page is available in Pages.`); return; }
       announce(op.op === 'lock' ? (op.locked ? 'Layout locked' : 'Layout unlocked') : op.op === 'rerun' ? 'Unlocked layout updated; locked rows and sheets kept' : 'Layout updated');
@@ -393,5 +393,5 @@
   .edit-toolbar {position:absolute;top:0;left:0;right:0;height:2.8rem;z-index:6;display:flex;align-items:center;gap:var(--space-1);padding:var(--space-1);white-space:nowrap;overflow-x:auto;}
   .edit-toolbar :global(.layout-toolbar) {flex:1;min-width:0;flex-wrap:nowrap;border:0;padding:0;background:none;}
   .edit-toolbar :global(.chips) {display:none;}
-  .layout-status {position:absolute;bottom:var(--space-2);left:8rem;right:var(--space-2);z-index:4;padding:var(--space-1) var(--space-2);font-size:var(--font-small,12px);pointer-events:none;max-height:3rem;overflow:hidden;}
+  .layout-status {background:var(--panel-opaque);position:absolute;bottom:var(--space-2);left:8rem;right:var(--space-2);z-index:4;padding:var(--space-1) var(--space-2);font-size:var(--font-small,12px);pointer-events:none;max-height:3rem;overflow:hidden;}
 </style>

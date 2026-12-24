@@ -190,7 +190,7 @@ it('held sharp mount pictures show an explicit wait, and cancellation never beco
   try {
     const shown=screen.show(result.pages[0],0,1,()=>{});
     await vi.advanceTimersByTimeAsync(151);
-    expect(screen.stage).toBe('Waiting for mount images…');
+    expect(screen.stage).toBe('Loading mount images…');
     reject(new DOMException('Superseded crop','AbortError'));await shown;
     screen.fail(new DOMException('Superseded page','AbortError'));expect(screen.error).toBe('');
     screen.fail(new Error('503 invented tile'));expect(screen.error).toBe('503 invented tile');

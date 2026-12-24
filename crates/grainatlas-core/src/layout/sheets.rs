@@ -40,7 +40,7 @@ mod compact;
 pub mod items;
 pub mod item_fonts;
 pub mod edit;
-pub use edit::{UnplacedGrain, UnplacedReason, GrainDestination, LockTarget, StripAnchor, StripEdit, PrintEdits, EditedPlan, DroppedEdit, Problem, ProblemKind, LeftOff, LeftOffSummary, EditSummary, apply_edits};
+pub use edit::{REPLAY_BUDGET,UnplacedGrain, UnplacedReason, GrainDestination, LockTarget, StripAnchor, StripEdit, PrintEdits, EditedPlan, DroppedEdit, Problem, ProblemKind, LeftOff, LeftOffSummary, EditSummary, apply_edits};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

@@ -104,7 +104,7 @@
       <label class="field">Move to sheet <select aria-label="Move selected band to sheet" value="" onchange={e => { const sheet = Number(e.currentTarget.value); if (e.currentTarget.value && selected) edit({ op: 'place', strip: selected.key, sheet, row: sheetRows(plan, sheet).length, index: 0 }, sheet); }}><option value="">Choose a sheet</option>{#each plan.sheet_bodies as _, i}<option value={i}>{i + 1}</option>{/each}</select></label>
     {/if}
     <label class="field">Label <input aria-label="Strip label" disabled={!!stripRefusal(plan, selected)} value={selected.label} onchange={e => edit({ op: 'label', strip: selected.key, text: e.currentTarget.value })} /></label>
-    {#if (plan.params.planner_version ?? 0)>=2}<p class="faint small">This label names the piece in Arrange. This page design does not print strip labels.</p>{/if}
+    {#if (plan.params.planner_version ?? 0)>=2}<p class="faint small">Shown in the list only. It is not printed on this layout.</p>{/if}
     <div class="two">
       <button onclick={() => selected && edit({ op: selected.hidden ? 'show' : 'hide', strip: selected.key })}>{selected.hidden ? 'Show' : 'Hide'}</button>
       <button onclick={() => setSplit(!split)} disabled={!!selected.hidden} aria-pressed={split}>Split</button>

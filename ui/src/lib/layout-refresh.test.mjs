@@ -7,6 +7,7 @@ import { compile, compileModule } from 'svelte/compiler';
 import ts from 'typescript';
 import '../../../scripts/perf/store-loader.mjs';
 import { ImmutableGrainJson } from './core/transport.ts';
+import { PrintRequestJson } from './core/print-transport.ts';
 import { printBrowserFixture } from '../../../scripts/perf/print-browser-fixture.mjs';
 const { current } = await import('./store.svelte.ts');
 const { saveProject } = await import('./actions.ts');
@@ -77,7 +78,7 @@ test('server reopen and Edit keep new grains above a locked saved base and show 
   const ops={}, printGrains=new ImmutableGrainJson();
   for(const op of ['printSheets','printPlanRender']) {
     const line=worker.split('\n').find(line=>line.startsWith(`  ${op}:`));
-    ops[op]=new Function('s','printGrains',`return (${line.trim().slice(op.length+2).replace(/,$/,'')});`)(()=>session,printGrains);
+    ops[op]=new Function('s','printGrains','printJson',`return (${line.trim().slice(op.length+2).replace(/,$/,'')});`)(()=>session,printGrains,new PrintRequestJson());
   }
   app.core=Promise.resolve({printTask:async(job,action,page=0)=>session.print_task(job,action,page),blank:async name=>{session.free();session=new Session(name);},loadProject:async json=>session.load_project(json),saveProjectFile:async p=>{savedRecord=JSON.parse(JSON.stringify(p));},checkProject:async(p,labels)=>JSON.parse(session.check_project(JSON.stringify(p),JSON.stringify(labels))),printSheets:async(params,grains,tone)=>ops.printSheets({params,grains,tone}),printPlanRender:async(plan,edits,grains,tone)=>ops.printPlanRender({plan,edits,grains,tone})});
   app.stopNumbering();app.loadingProject=false;app.link.token='';app.link.syncAutomatically=false;app.link.syncOnSave=false;

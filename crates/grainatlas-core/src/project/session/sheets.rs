@@ -278,11 +278,13 @@ impl Session {
         validate_plan(&plan, &areas, &grains)?;
         let mut replay_cache=self.sheet_images.replay.lock().unwrap();
         replay_cache.skip_audit=true;
+        replay_cache.use_print_budget();
         if replay_cache.source!=geometry.source {replay_cache.reset();replay_cache.source=geometry.source.clone();}
         let mut edited = if edits.trim().is_empty() { sheets::apply_edits_cached(&plan, &[], &areas, &grains,&mut replay_cache) }
             else if edits.trim_start().starts_with('[') { sheets::apply_edits_cached(&plan, &serde_json::from_str::<Vec<sheets::StripEdit>>(edits).map_err(invalid)?, &areas, &grains,&mut replay_cache) }
             else { sheets::replay_cached(&plan, &serde_json::from_str::<sheets::PrintEdits>(edits).map_err(invalid)?, &areas, &grains,Some(&mut replay_cache)) };
         drop(replay_cache);
+        self.sheet_images.trim_images();
         if sheets::items::enabled(&edited.plan) && edited.plan.params.spots==sheets::SpotsMode::Placed && edited.plan.print_spots.is_none() {
             let ui=project.extra.get("grainatlas_ui");
             edited.plan.print_spots=ui.and_then(|v|v.get("spots")).map(|v|serde_json::from_value(v.clone()).map_err(invalid)).transpose()?;
@@ -316,7 +318,7 @@ impl Session {
         // values so a candidate cannot consume the displayed job's state.
         let frame_pages=incremental.then(||std::mem::take(&mut r.pages));
         let frame_items=incremental.then(||std::mem::take(&mut r.items));
-        let mut value = serde_json::to_value(&r).map_err(invalid)?;
+        let mut value = crate::layout::print_work::result_json(||serde_json::to_value(&r)).map_err(invalid)?;
         value["ownership"] = serde_json::to_value(own).map_err(invalid)?;
         ctl.check()?;
         if let Some(id) = ticket {
@@ -345,11 +347,11 @@ impl Session {
                     page_delta: bool,
                     frame_base: usize,
                 }
-                let json=serde_json::to_string(&Delta {rest:&value,
+                let json=crate::layout::print_work::result_json(||serde_json::to_string(&Delta {rest:&value,
                     pages:pages.as_array().unwrap().iter().enumerate().map(|(i,v)|changes.contains(&i).then_some(v)).collect(),
-                    items:items.as_array().unwrap().iter().enumerate().map(|(i,v)|changes.contains(&i).then_some(v)).collect(),page_delta:true,frame_base:frame_cache.published}).map_err(invalid)?;
+                    items:items.as_array().unwrap().iter().enumerate().map(|(i,v)|changes.contains(&i).then_some(v)).collect(),page_delta:true,frame_base:frame_cache.published})).map_err(invalid)?;
                 value["pages"]=pages;value["items"]=items; json
-            } else {serde_json::to_string(&value).map_err(invalid)?};
+            } else {crate::layout::print_work::result_json(||serde_json::to_string(&value)).map_err(invalid)?};
             if incremental {frame_cache.published=id;}
             if job.active.is_none() { *self.sheet_images.last.lock().unwrap() = Some(last_sheet); }
             job.insert(PrintJob { screen: BTreeMap::new(), items_dirty: false, id, next: 0, ready: false, sources: self.outputs.iter().map(|(id,o)| (id.clone(),(o.mosaic_json.w,o.mosaic_json.h,o.mosaic_json.sha256.clone()))).collect(), styles: areas.iter().zip(styles).map(|(a,style)| (a.rec.id.clone(),style)).collect(), plan: Some(cached_plan), grains, tone, full: BTreeMap::new(), result: value, fallback: None, pdf: None });
@@ -703,7 +705,17 @@ impl Default for BandImageCache {
     }
 }
 impl BandImageCache {
+    pub(super) fn replay_bytes(&self)->usize { self.replay.lock().unwrap().retained_bytes() }
     pub(super) fn clear(&self) { *self.geometry.lock().unwrap()=None; self.frames.lock().unwrap().clear(); *self.replay.lock().unwrap()=Default::default(); self.sequence.fetch_add(1, std::sync::atomic::Ordering::SeqCst); self.images.lock().unwrap().clear(); *self.last.lock().unwrap() = None; *self.job.lock().unwrap() = PrintJobs::default(); }
+    fn trim_images(&self) {
+        let budget=self.budget.saturating_sub(self.replay_bytes());
+        let mut cache=self.images.lock().unwrap();
+        let mut bytes:usize=cache.values().map(|v|v.image.0.len()).sum();
+        while bytes>budget {
+            let key=cache.iter().min_by_key(|(_,v)|v.used).map(|(k,_)|k.clone()).unwrap();
+            bytes-=cache.remove(&key).unwrap().image.0.len();
+        }
+    }
     fn image(&self, img: &crate::layout::AreaImage, rect: [f64; 4], style: &str, source: &std::sync::Arc<Vec<u8>>, grains: &[Grain], enhance: &EnhanceParams) -> (Vec<u8>, String) {
         let key = format!("{}:{:p}:{}:{}:{}:{:?}:{}", img.id, std::sync::Arc::as_ptr(source), img.w, img.h, img.um_per_px.to_bits(), rect.map(f64::to_bits), style);
         let used = self.clock.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -713,7 +725,7 @@ impl BandImageCache {
         let image = sheets::band_png(img, rect, grains, enhance);
         let mut cache = self.images.lock().unwrap();
         cache.retain(|_, v| v.source.strong_count() > 0 && (v.area != img.id || v.source.ptr_eq(&std::sync::Arc::downgrade(source))));
-        let budget = self.budget;
+        let budget = self.budget.saturating_sub(self.replay_bytes());
         if image.0.len() > budget { return image; }
         while cache.values().map(|v| v.image.0.len()).sum::<usize>() + image.0.len() > budget {
             let oldest = cache.iter().min_by_key(|(_, v)| v.used).map(|(k, _)| k.clone()).unwrap(); cache.remove(&oldest);

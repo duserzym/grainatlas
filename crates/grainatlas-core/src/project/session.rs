@@ -52,6 +52,8 @@ pub struct AreaMemory {
 
 #[derive(Debug, serde::Serialize)]
 pub struct MemoryReport {
+    pub print_replay: usize,
+    pub print_replay_budget: usize,
     pub areas: BTreeMap<String, AreaMemory>,
     pub total: usize,
     pub budget: usize,
@@ -176,6 +178,8 @@ impl Session {
             a.total = a.source + a.base + a.pyramid + a.linear + a.coverage + a.work + a.small;
         }
         MemoryReport {
+            print_replay: self.sheet_images.replay_bytes(),
+            print_replay_budget: crate::layout::sheets::REPLAY_BUDGET,
             total: areas.values().map(|a| a.total).sum(),
             areas,
             budget: self.heavy_budget,
