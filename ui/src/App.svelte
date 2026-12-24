@@ -40,6 +40,9 @@
   import StoredCopyDialog from './components/StoredCopyDialog.svelte';
   import ThemeSwitch from './components/ThemeSwitch.svelte';
   import CheckUpdatesButton from './components/CheckUpdatesButton.svelte';
+  import AccountButton from './components/AccountButton.svelte';
+  import AccountDialog from './components/AccountDialog.svelte';
+  import { accountDialog } from './lib/account.svelte';
   import { handleShellCommand } from './lib/shellcmd';
   import { hostedSync } from './lib/hosted-sync';
   import { reportHostedStatus } from './lib/hosted-actions';
@@ -148,6 +151,7 @@
     if (event.target instanceof Element && !event.target.closest('[data-testid="sync-chip"], [data-testid="sync-details"], [data-review-issues]')) syncDetailsOpen = false;
   }
   function headerKey(event: KeyboardEvent) {
+    if (accountDialog.open) return;
     if (event.key !== 'Escape' || (!syncDetailsOpen && !overflowOpen)) return;
     event.preventDefault(); event.stopPropagation();
     if (overflowOpen) overflowButton?.focus();
@@ -577,7 +581,15 @@
 {#if !isViewer && app.leaveEditPrompt}<LeaveEditDialog onchoose={app.leaveEditPrompt.answer} />{/if}
 
 <div class="ga-root app" class:viewer={isViewer} data-theme={app.theme}>
-  {#if !isViewer}<div class="project-tabs" hidden={menuCollapsed}><TabBar bind:this={tabBar} shortcuts={tabKeys} /></div>{/if}
+  {#if !isViewer}<AccountDialog />{/if}
+  {#if !isViewer}
+    <div class="project-tabs" hidden={menuCollapsed}>
+      <div class="project-tab-list"><TabBar bind:this={tabBar} shortcuts={tabKeys} /></div>
+      {#if !menuCollapsed}
+        <div class="project-account"><CheckUpdatesButton /><AccountButton /></div>
+      {/if}
+    </div>
+  {/if}
   {#key tabs.activeId}
   {#if !isViewer}<div class="glass header-region">
   <header class="topbar" class:compact={menuCollapsed} class:has-menu-toggle={app.screen === 'canvas'}>
@@ -597,7 +609,6 @@
     </nav>
     <SyncChip bind:detailsOpen={syncDetailsOpen} onreview={openIssueReview} />
     <div class="right">
-      <CheckUpdatesButton />
       {#if !narrowHeader}<ThemeSwitch />{/if}
       {#if app.storageWarning && hiddenStorageWarning === app.storageWarning}
         <button class="danger" onclick={() => (hiddenStorageWarning = null)} title={app.storageWarning} data-testid="storage-full">Storage full</button>
@@ -608,7 +619,10 @@
       <button class="icon overflow-toggle" bind:this={overflowButton} data-testid="header-overflow" aria-label="More project actions" title="More project actions" aria-expanded={overflowOpen} aria-controls={overflowOpen ? 'header-overflow-panel' : undefined} onclick={() => overflowOpen = !overflowOpen}>…</button>
     </div>
     {/if}
-    {#if menuCollapsed}<SyncChip bind:detailsOpen={syncDetailsOpen} onreview={openIssueReview} />{/if}
+    {#if menuCollapsed}
+      <SyncChip bind:detailsOpen={syncDetailsOpen} onreview={openIssueReview} />
+      <div class="right"><CheckUpdatesButton /><AccountButton compact={narrowHeader} /></div>
+    {/if}
     {#if app.screen === 'canvas'}
       <button class="menu-toggle" aria-expanded={!menuCollapsed} onclick={toggleMenu}
         aria-label={menuCollapsed ? 'Expand GrainAtlas menu' : 'Collapse GrainAtlas menu'}
@@ -716,7 +730,13 @@
     border-radius: var(--radius);
     z-index: 5;
   }
-  .project-tabs {min-width:0;}
+  .project-tabs { display:flex; align-items:center; min-width:0; }
+  .project-tabs[hidden] { display:none; }
+  .project-tab-list { flex:1; min-width:0; }
+  /* Match the tabs’ top margin without stretching their scroll container. */
+  .project-account { display:flex; align-items:center; gap:var(--space-2); flex:none; height:2rem;
+    margin-top:var(--space-2); margin-inline-end:calc(var(--space-2) + var(--space-4) + 1px); }
+  .project-account:has(:global(#check-updates-popover), :global(#whats-new)) { position:relative; z-index:65; }
   .topbar.has-menu-toggle:not(.compact) {padding-inline-end: 3rem;}
   .topbar.compact {
     margin-bottom: 0;
@@ -740,7 +760,7 @@
   .compact .menu-toggle {
     position: static;
     transform: none;
-    margin-inline-start: auto;
+    margin-inline-start: 0;
     width: 24px;
     height: 20px;
   }
@@ -782,8 +802,14 @@
   .topbar :global(button:not(.menu-toggle)) { height:2rem; white-space:nowrap; }
   .topbar :global([data-testid="theme-switch"]) { height:2rem; align-items:center; }
   .topbar :global([data-testid="theme-switch"] button) { height:calc(2rem - 2px); }
+  /* The project name needs this room more than the app name does. */
+  @container (max-width: 1300px) {
+    .brand:has(.pkgname) .brand-label { display:none; }
+  }
   @container (max-width: 1100px) {
     .brand-label, .mark { display:none; }
+    .pkgname { max-width:22ch; }
+    .project-account { margin-inline-end:calc(2 * var(--space-2) + 1px); }
     .topbar { gap:var(--space-1); padding-inline:var(--space-2); }
     .tab { padding-inline:var(--space-1); font-size:0.8rem; }
     .right > button { padding-inline:var(--space-2); font-size:0.8rem; }

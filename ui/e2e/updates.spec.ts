@@ -95,9 +95,9 @@ for (const viewport of [{ width: 1512, height: 982 }, { width: 1440, height: 900
           expect(bounds).not.toBeNull();
           controlWidth ??= bounds!.width;
           expect(bounds!.width).toBe(controlWidth);
-          // The header's groups must retain their space beside the merged control.
+          // The tab strip's groups must retain their space beside the merged control.
           expect(await check.evaluate(button => {
-            const groups = Array.from(button.closest('.topbar')!.children)
+            const groups = Array.from(button.closest('.project-tabs')!.children)
               .map(child => child.getBoundingClientRect()).filter(box => box.width && box.height);
             return groups.every((box, index) => box.left >= 0 && box.right <= innerWidth
               && (index === 0 || box.left >= groups[index - 1].right));

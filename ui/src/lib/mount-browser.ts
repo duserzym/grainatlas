@@ -1,3 +1,4 @@
+import type { AccountResult } from './account-state.ts';
 import type { MountOut } from './upbdb.ts';
 import { sameId, type RecentEntry } from './deeplink.ts';
 import type { Draft, DraftStorage } from './drafts.ts';
@@ -50,7 +51,7 @@ export async function writeCache(storage: MirrorStorage, key: string, cache: Mou
 export function hideMountCache(resetIdentity = true) {
   sessionEpoch++;
   revisionReads.clear();
-  if (resetIdentity) sessionReads.clear();
+  if (resetIdentity) { sessionReads.clear(); accountReads.clear(); }
   oversightSession.clear();
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(SERVER_SESSION_CHANGED));
 }
@@ -140,6 +141,7 @@ export function startLayout(value: { recentWidth?: number; tileSize?: string; st
 
 /** Only the connect and idle intervals are bounded; a progressing transfer has no total deadline. */
 export async function readResponse(url: string, init: RequestInit = {}): Promise<Response> {
+  const epoch = sessionEpoch;
   const controller = new AbortController();
   let timer = setTimeout(() => controller.abort(), 8000);
   const reset = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), 15000); };
@@ -151,7 +153,16 @@ export async function readResponse(url: string, init: RequestInit = {}): Promise
     const reader = r.body.getReader();
     const chunks: Uint8Array[] = [];
     while (true) { const part = await reader.read(); if (part.done) break; chunks.push(part.value); reset(); }
-    return new Response(new Blob(chunks as BlobPart[]), { status: r.status, statusText: r.statusText, headers: r.headers });
+    const response = new Response(new Blob(chunks as BlobPart[]), { status: r.status, statusText: r.statusText, headers: r.headers });
+    const token = new Headers(init.headers).get('Authorization')?.replace(/^Bearer /, '');
+    // Reuse existing failures after transfer completion; never change the response or credential.
+    if (token && (response.status === 401 || response.status >= 500)) void response.clone().text().then(body =>
+      { if (epoch === sessionEpoch) reportAccountIdentity(url.split('/v1/')[0], token, { state: response.status === 401 ? 'expired' : 'offline', detail: `Database ${response.status}: ${body.slice(0, 180)}` }); });
+    return response;
+  } catch (error) {
+    const token = new Headers(init.headers).get('Authorization')?.replace(/^Bearer /, '');
+    if (token && epoch === sessionEpoch) reportAccountIdentity(url.split('/v1/')[0], token, { state: 'offline', detail: `Cannot reach ${url.split('/v1/')[0]}: ${error instanceof Error ? error.message : String(error)}` });
+    throw error;
   } finally { clearTimeout(timer); console.debug('Mount browser request', new URL(url).pathname, Math.round(performance.now() - started), 'ms'); }
 }
 export async function checkedJson<T>(response: Response): Promise<T> {
@@ -162,14 +173,64 @@ async function identityKey(server: string, token: string) {
   return `mirror-bindings/${await serverMirrorId(server)}/${await hash(token)}.json`;
 }
 /** Resolve only this credential's established mirror binding, without a network read. */
-export async function boundMirror(server: string, token: string, storage: MirrorStorage): Promise<BrowserAccount | null> {
+export async function boundAccountCache(server: string, token: string, storage: MirrorStorage): Promise<MountCache | null> {
   if (!server || !token) return null;
   try {
     const binding = JSON.parse(await storage.getItem(await identityKey(server, token)) ?? 'null');
     if (!binding) return null;
     const cache = await readCache(storage, cacheKey(binding.mirrorId, binding.accountId));
-    return cache.account && cache.account.id === binding.accountId ? cache.account : null;
+    return cache.account && cache.account.id === binding.accountId ? cache : null;
   } catch { return null; }
+}
+export async function boundMirror(server: string, token: string, storage: MirrorStorage): Promise<BrowserAccount | null> {
+  return (await boundAccountCache(server, token, storage))?.account ?? null;
+}
+/** Shared light /me read: the header never downloads labs, mounts or server metadata. */
+const accountListeners = new Set<(server: string, token: string, result: AccountResult) => void>();
+export function onAccountIdentity(listener: (server: string, token: string, result: AccountResult) => void) {
+  accountListeners.add(listener);
+  return () => { accountListeners.delete(listener); };
+}
+function reportAccountIdentity(server: string, token: string, result: AccountResult) {
+  for (const listener of accountListeners) listener(server, token, result);
+}
+interface IdentityRead { response: Response; identity: AccountResult }
+const accountReads = new Map<string, { token: string; pending: boolean; result: Promise<IdentityRead> }>();
+export async function accountIdentityResult(response: Response, saved?: Pick<BrowserAccount, 'display_name'>): Promise<AccountResult> {
+  if (response.status === 304 && saved) return { state: 'signed_in', name: saved.display_name };
+  if (!response.ok) return { state: response.status === 401 || response.status === 403 ? 'expired' : 'offline',
+    detail: `Database ${response.status}: ${(await response.text()).slice(0, 180)}` };
+  const me = await response.json();
+  // Addresses and login handles never substitute for a display name in the header.
+  return { state: 'signed_in', name: typeof me.display_name === 'string' ? me.display_name : '' };
+}
+function identityRead(server: string, token: string, saved: Pick<MountCache, 'account' | 'meEtag'>, refresh: boolean): Promise<IdentityRead> {
+  const previous = accountReads.get(server);
+  if (previous?.token === token && (!refresh || previous.pending)) return previous.result;
+  const entry = { token, pending: true, result: null as unknown as Promise<IdentityRead> };
+  entry.result = (async () => {
+    // Retain the last ETag/name for this credential only, including standalone header checks.
+    const prior = previous?.token === token ? await previous.result.catch(() => null) : null;
+    const etag = prior && (prior.response.ok || prior.response.status === 304) ? prior.response.headers.get('ETag') || saved.meEtag : saved.meEtag;
+    const cached = prior?.identity.state === 'signed_in' ? { display_name: prior.identity.name ?? '' } : saved.account;
+    try {
+      const response = await readResponse(`${server}/v1/accounts/me`, { headers: { Authorization: `Bearer ${token}`, ...(etag ? { 'If-None-Match': etag } : {}) } });
+      const identity = await accountIdentityResult(response.clone(), cached);
+      if (accountReads.get(server) === entry) reportAccountIdentity(server, token, identity);
+      return { response, identity };
+    } catch (error) {
+      if (accountReads.get(server) === entry) reportAccountIdentity(server, token, { state: 'offline', detail: `Cannot reach ${server}: ${error instanceof Error ? error.message : String(error)}` });
+      throw error;
+    }
+  })().finally(() => { entry.pending = false; });
+  accountReads.set(server, entry);
+  return entry.result;
+}
+export async function readAccountIdentity(server: string, token: string, saved: Pick<MountCache, 'account' | 'meEtag'> = {}): Promise<Response> {
+  return (await identityRead(server, token, saved, false)).response.clone();
+}
+export async function checkAccountIdentity(server: string, token: string, saved: Pick<MountCache, 'account' | 'meEtag'> = {}, refresh = true): Promise<AccountResult> {
+  return (await identityRead(server, token, saved, refresh)).identity;
 }
 // Retain fulfilled and rejected reads until sign-out/credential change. Store the
 // promise before any await so concurrent consumers share the same network work.
@@ -180,7 +241,7 @@ function sessionIdentity(server: string, token: string, saved: MountCache) {
   if (previous?.token === token) return previous.result;
   const auth = { Authorization: `Bearer ${token}` };
   const result = Promise.all([
-    readResponse(`${server}/v1/accounts/me`, { headers: { ...auth, ...(saved.meEtag ? { 'If-None-Match': saved.meEtag } : {}) } }),
+    readAccountIdentity(server, token, saved),
     // Older servers need not provide /server. /me still checks authentication.
     readResponse(`${server}/v1/server`, { headers: { ...auth, ...(saved.serverEtag ? { 'If-None-Match': saved.serverEtag } : {}) } }).catch(() => undefined),
   ]);
@@ -241,6 +302,10 @@ export async function browserAccount(server: string, token: string, storage: Mir
     current();
     return account;
   } catch (e) {
+    if (epoch === sessionEpoch) {
+      const detail = e instanceof Error ? e.message : String(e);
+      reportAccountIdentity(server, token, { state: /^Database (401|403):/.test(detail) ? 'expired' : 'offline', detail });
+    }
     // A refusal never revives the mirror. Network failures can use this credential's binding.
     if (!(e instanceof Error && /^Database \d/.test(e.message)) && saved.account && epoch === sessionEpoch) return saved.account;
     throw e;
@@ -252,6 +317,7 @@ export function observeServerToken(server: string | null, token: string | null) 
   const key = mirrorServer(server), previous = observedTokens.get(key);
   if (previous !== undefined && previous !== token) {
     sessionReads.delete(key);
+    accountReads.delete(key);
     hideMountCache(false);
   }
   observedTokens.set(key, token);
